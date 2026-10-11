@@ -986,6 +986,83 @@ test("fixed-port classification rejects redirects as unrelated", async () => {
   });
 });
 
+test("fixed-port classification names a Core from another state directory", async () => {
+  await withStateDir(async (stateDir) => {
+    const configuredPort = 4313;
+    // The default Core port is fixed, so this is what a second `OPENSAC_DIR`
+    // hits while the first directory's Core is alive: the message has to name
+    // the real tenant and carry the repair, not send the user after a foreign
+    // binary.
+    let probed = "";
+    const error = await assertRejects(
+      () =>
+        startCoreCommand(
+          options({ stateDir, config: config({ port: configuredPort }) }),
+          {
+            acquireLock: () => ({ release: () => {} }),
+            registry: { write: () => {}, remove: () => {} },
+            server: {
+              start: () => {
+                throw new nodeRuntime.errors.AddrInUse();
+              },
+            },
+            probeCoreHealthEndpoint: async (url) => {
+              probed = url;
+              return true;
+            },
+          },
+        ),
+      Error,
+    );
+    assertEquals(probed, `http://127.0.0.1:${configuredPort}`);
+    assert(
+      error.message.includes("another OpenSAC Core"),
+      `unexpected message: ${error.message}`,
+    );
+    assert(
+      error.message.includes("core.port"),
+      `message lacks the repair: ${error.message}`,
+    );
+    assertEquals(error.message.includes("unrelated process"), false);
+  });
+});
+
+test("fixed-port classification keeps unrelated for an answering endpoint we already registered", async () => {
+  await withStateDir(async (stateDir, paths) => {
+    const configuredPort = 4314;
+    // A registration for this endpoint is ours to explain: whatever answers is
+    // our own stale/broken Core, so the foreign-Core wording must not appear
+    // and the health probe must never run.
+    await new CoreRegistry(paths).write(registration(configuredPort));
+    let probes = 0;
+    const error = await assertRejects(
+      () =>
+        startCoreCommand(
+          options({ stateDir, config: config({ port: configuredPort }) }),
+          {
+            acquireLock: () => ({ release: () => {} }),
+            registry: { write: () => {}, remove: () => {} },
+            server: {
+              start: () => {
+                throw new nodeRuntime.errors.AddrInUse();
+              },
+            },
+            probeCoreHealthEndpoint: async () => {
+              probes++;
+              return true;
+            },
+          },
+        ),
+      Error,
+    );
+    assertEquals(probes, 0);
+    assert(
+      error.message.includes("unrelated process"),
+      `unexpected message: ${error.message}`,
+    );
+  });
+});
+
 // Keep the imported production version visible in this focused suite: the
 // command must use the same version source as the process entry point unless
 // a test explicitly supplies a deterministic override.
