@@ -41,6 +41,7 @@ import {
   type CoreTransientPromptResult,
 } from "./runtime.ts";
 import { CoreSessionNotResidentError } from "./runtime_protocol.ts";
+import { nodeReentryScript } from "./node_entry.ts";
 import {
   Builder,
   type SessionRuntime,
@@ -1599,7 +1600,11 @@ function openSACLauncherCommand(): { command: string; args: string[] } {
   if (name === "node" || name.startsWith("node.")) {
     return {
       command: process.execPath,
-      args: [fileURLToPath(new URL("../main.ts", import.meta.url))],
+      args: [
+        nodeReentryScript(
+          fileURLToPath(new URL("../main.ts", import.meta.url)),
+        ),
+      ],
     };
   }
   return { command: executable, args: [] };

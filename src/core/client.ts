@@ -13,6 +13,7 @@ import {
   registrationMatchesConfiguredEndpoint,
   registrationUrl,
 } from "./endpoint.ts";
+import { nodeReentryScript } from "./node_entry.ts";
 import { CorePaths } from "./paths.ts";
 import {
   CORE_ERROR_SESSION_NOT_RESIDENT,
@@ -2686,7 +2687,10 @@ function sanitizeLauncherOutput(value: string, secrets: string[] = []): string {
 export function defaultLauncherArgs(executable: string): string[] {
   const executableName = basename(executable).toLowerCase();
   if (executableName === "node" || executableName.startsWith("node.")) {
-    return [fileURLToPath(new URL("./main.ts", import.meta.url)), "core"];
+    return [
+      nodeReentryScript(fileURLToPath(new URL("./main.ts", import.meta.url))),
+      "core",
+    ];
   }
   return ["core"];
 }

@@ -18,6 +18,7 @@ import { createCoreClientTUIService } from "../tui/core_service.ts";
 import { type Settings } from "../config/mod.ts";
 import { configDir } from "../config/mod.ts";
 import { CoreClient } from "../core/client.ts";
+import { nodeReentryScript } from "../core/node_entry.ts";
 import { resolveCoreConfig } from "../core/config.ts";
 import { CORE_PROTOCOL_VERSION } from "../core/server.ts";
 import { current as appVersionCurrent } from "../version/version.ts";
@@ -316,7 +317,9 @@ async function reloadProcess(): Promise<void> {
     {
       args: isNode
         ? [
-            fileURLToPath(new URL("../main.ts", import.meta.url)),
+            nodeReentryScript(
+              fileURLToPath(new URL("../main.ts", import.meta.url)),
+            ),
             ...nodeRuntime.args,
           ]
         : nodeRuntime.args,
