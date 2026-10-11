@@ -424,7 +424,7 @@ test("final review: wildcard listeners expose connectable loopback URLs", async 
 });
 
 test("final review: source launcher uses the Node entrypoint", () => {
-  const args = defaultLauncherArgs(nodeRuntime.execPath());
+  const args = defaultLauncherArgs(nodeRuntime.execPath(), []);
   // The source launcher runs the repository entrypoint; Node needs no
   // permission flags, so there must be no `--allow-*` arguments.
   assertEquals(args.at(-1), "core");

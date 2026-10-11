@@ -47,7 +47,8 @@ export const coreBoundaryAllowlist: Record<string, string> = {
     "Core Runtime Host event and reverse-request stream",
   "src/core/server.ts": "Core HTTP transport and listener lifecycle",
   "src/core/main.ts": "Dedicated Core process entrypoint",
-  "src/core/node_entry.ts": "Node child re-entry script resolution",
+  "src/core/node_entry.ts":
+    "Node child re-entry script and loader-flag resolution",
 };
 
 const ACP_BRIDGE_FILE = /^src\/acp\/bridge(?:_[^/]+)?\.ts$/;
