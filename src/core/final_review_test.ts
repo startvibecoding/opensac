@@ -89,13 +89,36 @@ async function waitFor(
   throw new Error(`timed out waiting for ${description}`);
 }
 
-async function exists(filePath: string): Promise<boolean> {
+/**
+ * Reads a child's result file once it holds a complete JSON payload. A child
+ * writes the file with a single `writeTextFile`, so waiting on file existence
+ * alone can observe it between the truncate and the write and then parse an
+ * empty document.
+ */
+async function waitForResultFile(
+  filePath: string,
+  description: string,
+): Promise<{ url: string }> {
+  let result: { url: string } | null = null;
+  await waitFor(async () => {
+    result = await readResultFile(filePath);
+    return result !== null;
+  }, description);
+  if (result === null) throw new Error(`missing ${description}`);
+  return result;
+}
+
+async function readResultFile(
+  filePath: string,
+): Promise<{ url: string } | null> {
   try {
-    await nodeRuntime.lstat(filePath);
-    return true;
-  } catch (error) {
-    if (error instanceof nodeRuntime.errors.NotFound) return false;
-    throw error;
+    const text = await nodeRuntime.readTextFile(filePath);
+    if (text === "") return null;
+    const parsed = JSON.parse(text) as { url?: unknown };
+    return typeof parsed.url === "string" ? { url: parsed.url } : null;
+  } catch {
+    // Not written yet, or still mid-write: the caller retries.
+    return null;
   }
 }
 
@@ -289,10 +312,7 @@ test("final review: two processes reuse a healthy Core before and after lock acq
       stderr: "null",
     }).spawn();
     try {
-      await waitFor(async () => await exists(holdResult), "first Core process");
-      const first = JSON.parse(await nodeRuntime.readTextFile(holdResult)) as {
-        url: string;
-      };
+      const first = await waitForResultFile(holdResult, "first Core process");
       const reused = await runLifecycleProcess(
         lifecycle.script,
         "reuse",
@@ -361,13 +381,10 @@ test("final review: fixed-port processes reuse a healthy Core", async () => {
       stderr: "null",
     }).spawn();
     try {
-      await waitFor(
-        async () => await exists(holdResult),
+      const first = await waitForResultFile(
+        holdResult,
         "fixed-port Core process",
       );
-      const first = JSON.parse(await nodeRuntime.readTextFile(holdResult)) as {
-        url: string;
-      };
       const reused = await runLifecycleProcess(
         lifecycle.script,
         "reuse",

@@ -32,19 +32,19 @@ const REENTRY_EXEC_FLAGS = new Set([
   "--loader",
 ]);
 
-// Flags whose separate value is a module specifier resolved against the process
-// cwd. Children may be spawned with a different cwd (an MCP server runs in its
-// session work directory), so a relative specifier would silently miss.
+// Flags whose separate value is a module specifier. Path-like values are
+// resolved against the process cwd, because children may be spawned with a
+// different cwd (an MCP server runs in its session work directory) and a
+// relative path would silently miss.
 const PATH_TAKING_EXEC_FLAGS = new Set(["--import", "--require", "--loader"]);
 
 function resolveModuleSpecifier(value: string): string {
-  if (
-    value.startsWith("file://") ||
-    value.startsWith("node:") ||
-    isAbsolute(value)
-  ) {
-    return value;
-  }
+  // A URL or builtin specifier is already fully qualified.
+  if (value.startsWith("file://") || value.startsWith("node:")) return value;
+  // A bare package specifier (`tsx`, `@scope/loader`) has to stay bare: Node
+  // resolves it from the child's own module paths, and resolving it against
+  // this process's cwd would invent a path that does not exist.
+  if (!isAbsolute(value) && !value.startsWith(".")) return value;
   return resolve(nodeRuntime.cwd(), value);
 }
 

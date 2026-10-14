@@ -1,5 +1,6 @@
 import { runtime } from "../platform/runtime.ts";
 import type { Conn, NetAddr } from "../platform/runtime.ts";
+import { resolve as resolvePath } from "../compat/path.ts";
 import { assert, assertEquals, assertRejects } from "../compat/assert.ts";
 import { type ResolvedCoreConfig } from "./config.ts";
 import { CorePaths } from "./paths.ts";
@@ -41,13 +42,24 @@ test("Core launcher resolves the Node entrypoint", () => {
 test("Core launcher forwards the parent's loader flags to the Node child", () => {
   const nodeEntrypoint = new URL("./main.ts", import.meta.url).pathname;
   // A source checkout only runs because `--import` registers the `.tsx`
-  // transpiler; dropping it makes the Core child die during module load.
+  // transpiler; dropping it makes the Core child die during module load. A
+  // relative specifier is resolved against this cwd because the child may run
+  // elsewhere, while a debugger/profiler flag is filtered out so the child can
+  // never fight its parent for a port or a profile file.
+  const preload = resolvePath(runtime.cwd(), "./scripts/test/preload.mjs");
   assertEquals(
     defaultLauncherArgs("/usr/local/bin/node", [
+      "--inspect=127.0.0.1:9229",
       "--import",
       "./scripts/test/preload.mjs",
     ]),
-    ["--import", "./scripts/test/preload.mjs", nodeEntrypoint, "core"],
+    ["--import", preload, nodeEntrypoint, "core"],
+  );
+  // A bare package specifier stays bare: rewriting it against this process's
+  // cwd would invent a path that does not exist.
+  assertEquals(
+    defaultLauncherArgs("/usr/local/bin/node", ["--import", "tsx"]),
+    ["--import", "tsx", nodeEntrypoint, "core"],
   );
 });
 

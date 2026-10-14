@@ -73,6 +73,24 @@ test("nodeReentryExecArgs makes a relative module specifier absolute", () => {
   ]);
 });
 
+test("nodeReentryExecArgs keeps a bare module specifier bare", () => {
+  // `node --import tsx` is a common way to run TypeScript. The child resolves a
+  // package from its own module paths, so rewriting the value against this
+  // process's cwd would invent a path that does not exist.
+  assertEquals(nodeReentryExecArgs(["--import", "tsx"]), ["--import", "tsx"]);
+  assertEquals(nodeReentryExecArgs(["--import=tsx/esm"]), ["--import=tsx/esm"]);
+  assertEquals(nodeReentryExecArgs(["--loader", "@scope/loader"]), [
+    "--loader",
+    "@scope/loader",
+  ]);
+  // Path-like values are still resolved: the child may run in another cwd.
+  const expected = resolve(nodeRuntime.cwd(), "./preload.mjs");
+  assertEquals(nodeReentryExecArgs(["--require", "./preload.mjs"]), [
+    "--require",
+    expected,
+  ]);
+});
+
 test("nodeReentryArgs prefixes the entry script with the loader flags", () => {
   const entry = fileURLToPath(new URL("./main.ts", import.meta.url));
   assertEquals(nodeReentryArgs(entry, ["--import", "/abs/preload.mjs"]), [

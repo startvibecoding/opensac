@@ -2684,9 +2684,16 @@ function sanitizeLauncherOutput(value: string, secrets: string[] = []): string {
   return sanitized.replace(/\s+/g, " ").trim().slice(0, 1_000);
 }
 
+/**
+ * Argument vector for a Core child. `execArgs` is the raw Node flag list of
+ * the calling process (defaults to this process's `execArgv`) and is filtered
+ * here, so only module-resolution flags are ever forwarded: a parent
+ * `--inspect`/`--test`/`--cpu-prof` flag must not make the child fight its
+ * parent for a port or a profile file.
+ */
 export function defaultLauncherArgs(
   executable: string,
-  execArgs: readonly string[] = nodeReentryExecArgs(),
+  execArgs: readonly string[] = process.execArgv,
 ): string[] {
   const executableName = basename(executable).toLowerCase();
   if (executableName === "node" || executableName.startsWith("node.")) {
@@ -2694,7 +2701,7 @@ export function defaultLauncherArgs(
     // source checkout only runs on Node because `--import` registers the `.tsx`
     // transpiler, and the Core host is one import away from needing one.
     return [
-      ...execArgs,
+      ...nodeReentryExecArgs(execArgs),
       nodeReentryScript(fileURLToPath(new URL("./main.ts", import.meta.url))),
       "core",
     ];
