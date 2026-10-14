@@ -13,6 +13,7 @@ import {
   registrationMatchesConfiguredEndpoint,
   registrationUrl,
 } from "./endpoint.ts";
+import { nodeReentryExecArgs, nodeReentryScript } from "./node_entry.ts";
 import { CorePaths } from "./paths.ts";
 import {
   CORE_ERROR_SESSION_NOT_RESIDENT,
@@ -2683,10 +2684,20 @@ function sanitizeLauncherOutput(value: string, secrets: string[] = []): string {
   return sanitized.replace(/\s+/g, " ").trim().slice(0, 1_000);
 }
 
-export function defaultLauncherArgs(executable: string): string[] {
+export function defaultLauncherArgs(
+  executable: string,
+  execArgs: readonly string[] = nodeReentryExecArgs(),
+): string[] {
   const executableName = basename(executable).toLowerCase();
   if (executableName === "node" || executableName.startsWith("node.")) {
-    return [fileURLToPath(new URL("./main.ts", import.meta.url)), "core"];
+    // The child must inherit the loader flags the parent was started with: a
+    // source checkout only runs on Node because `--import` registers the `.tsx`
+    // transpiler, and the Core host is one import away from needing one.
+    return [
+      ...execArgs,
+      nodeReentryScript(fileURLToPath(new URL("./main.ts", import.meta.url))),
+      "core",
+    ];
   }
   return ["core"];
 }

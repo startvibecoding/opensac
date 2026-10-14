@@ -31,11 +31,24 @@ import { test } from "#testing";
 
 test("Core launcher resolves the Node entrypoint", () => {
   const nodeEntrypoint = new URL("./main.ts", import.meta.url).pathname;
-  assertEquals(defaultLauncherArgs("/usr/local/bin/node"), [
+  assertEquals(defaultLauncherArgs("/usr/local/bin/node", []), [
     nodeEntrypoint,
     "core",
   ]);
   assertEquals(defaultLauncherArgs("/usr/local/bin/opensac"), ["core"]);
+});
+
+test("Core launcher forwards the parent's loader flags to the Node child", () => {
+  const nodeEntrypoint = new URL("./main.ts", import.meta.url).pathname;
+  // A source checkout only runs because `--import` registers the `.tsx`
+  // transpiler; dropping it makes the Core child die during module load.
+  assertEquals(
+    defaultLauncherArgs("/usr/local/bin/node", [
+      "--import",
+      "./scripts/test/preload.mjs",
+    ]),
+    ["--import", "./scripts/test/preload.mjs", nodeEntrypoint, "core"],
+  );
 });
 
 const TEST_VERSION = "0.1.0-client-test";

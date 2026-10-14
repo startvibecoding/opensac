@@ -23,6 +23,7 @@ import {
 } from "../core/client.ts";
 import { type CoreShutdownResult } from "../core/protocol.ts";
 import {
+  formatCoreHostForUrl,
   registrationConnectHost,
   registrationMatchesConfiguredEndpoint,
 } from "../core/endpoint.ts";
@@ -187,6 +188,14 @@ export interface CoreCommandDependencies {
   probeRegisteredCore?: (
     paths: CorePaths,
     config: ResolvedCoreConfig,
+  ) => MaybePromise<boolean>;
+  /**
+   * Optional unauthenticated `GET /health` probe of a bare endpoint, used only
+   * to *explain* a fixed-port bind failure. It never authorizes reuse.
+   */
+  probeCoreHealthEndpoint?: (
+    url: string,
+    signal?: AbortSignal,
   ) => MaybePromise<boolean>;
   /** Version used when options.version is absent. */
   version?: string;
@@ -2216,8 +2225,78 @@ async function portConflictError(
   }
   const message = healthy
     ? `Core port ${endpoint} is occupied by a healthy registered Core`
-    : `Core port ${endpoint} is already in use by an unrelated process`;
+    : await foreignCorePortMessage(endpoint, config, paths, deps, signal);
   return new Error(message, { cause: error });
+}
+
+// A bind failure the registered-Core probe cannot explain is reported as an
+// unrelated process, unless a healthy OpenSAC Core answers on that endpoint.
+// The default Core port is fixed, so a second state directory (`OPENSAC_DIR`, a
+// CI sandbox, a developer's isolated config) reaches this path with the first
+// directory's Core alive: telling the user to hunt for a foreign binary is
+// wrong, and the only repair is a distinct `core.port` for this directory.
+const CORE_HEALTH_PROBE_TIMEOUT_MS = 2_000;
+
+async function foreignCorePortMessage(
+  endpoint: string,
+  config: ResolvedCoreConfig,
+  paths: CorePaths,
+  deps: CoreCommandDependencies,
+  signal?: AbortSignal,
+): Promise<string> {
+  const unrelated = `Core port ${endpoint} is already in use by an unrelated process`;
+  let ownRegistration: CoreRegistration | undefined;
+  try {
+    ownRegistration = await new CoreRegistry(paths).read();
+  } catch {
+    ownRegistration = undefined;
+  }
+  // A registration claiming this endpoint is ours to explain: whatever answers
+  // is our own (broken or stale) Core, never a different one.
+  if (
+    ownRegistration !== undefined &&
+    registrationMatchesConfiguredEndpoint(ownRegistration, config)
+  ) {
+    return unrelated;
+  }
+  const probe = deps.probeCoreHealthEndpoint ?? defaultCoreHealthProbe;
+  let answersAsCore = false;
+  try {
+    answersAsCore = await probe(
+      `http://${formatCoreHostForUrl(config.host)}:${config.port}`,
+      signal,
+    );
+  } catch {
+    answersAsCore = false;
+  }
+  return answersAsCore
+    ? `Core port ${endpoint} is held by another OpenSAC Core using a different state directory; set "core.port" (0 = OS-assigned) in this directory's settings.json to run a separate Core`
+    : unrelated;
+}
+
+/**
+ * Best-effort `GET /health` against a Core endpoint. A redirect is not a Core
+ * answer, and any transport trouble simply leaves the `unrelated process`
+ * wording: this only sharpens a diagnostic message.
+ */
+async function defaultCoreHealthProbe(
+  url: string,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  const budget = AbortSignal.timeout(CORE_HEALTH_PROBE_TIMEOUT_MS);
+  const combined =
+    signal === undefined ? budget : AbortSignal.any([signal, budget]);
+  try {
+    const response = await fetch(`${url}/health`, {
+      signal: combined,
+      redirect: "manual",
+    });
+    if (!response.ok || response.redirected) return false;
+    const body: unknown = await response.json();
+    return isObject(body) && body.healthy === true;
+  } catch {
+    return false;
+  }
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
