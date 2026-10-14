@@ -3,6 +3,7 @@ import type { ReactElement } from "react";
 import { render } from "ink";
 import { App } from "./app.tsx";
 import { AppController } from "./app_controller.ts";
+import { renderMarkdown, renderStreamingMarkdown } from "./markdown.ts";
 import { EVENT_TEXT_DELTA, EVENT_TURN_END } from "../agentruntime/events.ts";
 import { Translator } from "./i18n.ts";
 import { stripANSI } from "./renderutil.ts";
@@ -51,6 +52,16 @@ class FakeStdout {
     return 1;
   }
 }
+
+test("markdown helpers delegate to tsm", () => {
+  assertEquals(renderMarkdown("# Hi", 40).includes("# Hi"), true);
+  const completed = renderMarkdown("Hello **world**", 40);
+  assertEquals(completed.includes("world"), true);
+  assertEquals(completed.includes("**"), false);
+  // A partially streamed block goes through the speculative renderer.
+  const streaming = renderStreamingMarkdown("Hel", 40);
+  assertEquals(streaming.includes("Hel"), true);
+});
 
 test("assistant markdown rows stay within the TUI width", async () => {
   const controller = new AppController(new Translator("en"), {

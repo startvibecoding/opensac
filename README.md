@@ -50,11 +50,12 @@ Ported packages (all type-checked, linted, and tested):
 | `bootstrap` | `src/bootstrap` | provider bridge wiring `Builder.withProviderByName` to `src/provider` (builder hook deferred to `src/agent`) |
 
 TUI framework decision: the Go `bubbletea`/`lipgloss` TUI is replaced by **Ink
-(`ink@^5`) + React 18 (`react@^18`)**. `src/tui` holds the toolchain smoke test
-plus the scrollback/streaming skeleton (`markdown.ts` + `transcript.tsx`:
-completed blocks go to the terminal's own scrollback via `<Static>`, so
-selection/copy/wheel use the terminal natively; only the active streaming block
-stays in the managed view). See
+(`ink@^5`) + React 18 (`react@^18`)**. `src/tui/app.tsx` renders the
+transcript: completed rows go to the terminal's own scrollback via `<Static>`
+(admitted append-only, keyed by a stable row id, because Ink advances by emitted
+item count rather than by React key), so selection/copy/wheel use the terminal
+natively; only the active streaming rows stay in the managed view. `markdown.ts`
+wraps `src/tsm` for those rows. See
 [`docs/proposal/go-to-typescript-migration.md`](docs/proposal/go-to-typescript-migration.md).
 
 The streaming-Markdown renderer `github.com/startvibecoding/GoStreamingMarkdown`

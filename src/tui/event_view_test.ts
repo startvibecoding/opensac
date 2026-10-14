@@ -183,3 +183,52 @@ test({
     instance.unmount();
   },
 });
+
+test({
+  name: "a row that finishes after a later row appends instead of reordering",
+  sanitizeOps: false,
+  sanitizeResources: false,
+  async fn() {
+    const c = new AppController(new Translator("en"), {
+      onMessage: () => {},
+      scheduleRender: () => {},
+    });
+    c.addMessage("user: hello", "plain");
+    // A running tool row below the active slot is withheld from scrollback, so
+    // the assistant row after it is emitted first.
+    c.store.appendToolExecutionStart("call-1", "bash", {
+      command: "echo deferred",
+    });
+    c.addMessage("assistant: later row", "plain");
+
+    const view = () => App({ controller: c, compactMode: true, width: 80 });
+    const stdout = new FakeStdout();
+    const instance = render(view(), {
+      stdout: stdout as unknown as NodeJS.WriteStream,
+      exitOnCtrlC: false,
+      patchConsole: false,
+    });
+    await sleep(30);
+    assert(stripANSI(stdout.output).includes("assistant: later row"));
+
+    // The tool now settles: its row sorts before the already emitted assistant
+    // row in source order. Ink's <Static> advances by emitted item count
+    // rather than comparing React keys, so handing it a reordered array would
+    // reprint the tail. Admission has to append instead.
+    c.store.appendToolResult({
+      toolCallID: "call-1",
+      toolName: "bash",
+      toolResult: "[stdout]\nDEFERRED_ROW_MARKER\n[exit_code]\n0",
+    });
+    instance.rerender(view());
+    await sleep(30);
+    const out = stripANSI(stdout.output);
+    assertEquals(count(out, "assistant: later row"), 1, out);
+    assertEquals(count(out, "DEFERRED_ROW_MARKER"), 1, out);
+    assert(
+      out.indexOf("DEFERRED_ROW_MARKER") > out.indexOf("assistant: later row"),
+      out,
+    );
+    instance.unmount();
+  },
+});
