@@ -45,12 +45,6 @@ export function esmPanelWidth(terminalWidth: number): number {
   return width < 1 ? 1 : width;
 }
 
-/** Content width after the modal's horizontal padding (4 columns). */
-export function esmPanelContentWidth(width: number): number {
-  const w = width - 4;
-  return w < 1 ? 1 : w;
-}
-
 /** The "now" line: phase activity plus the live sub-agent detail. */
 export function esmPanelNow(
   obj: Objective,

@@ -22,7 +22,6 @@ import {
 } from "../agentruntime/events.ts";
 import { AppController } from "./app_controller.ts";
 import { renderHeader } from "./header.ts";
-import { displayWidth } from "./formatters.ts";
 import { type ToolResultEntry, TranscriptStore } from "./transcript_store.ts";
 import type { Translator } from "./i18n.ts";
 import { formatToolGroup, formatToolRow } from "./tool_row_format.ts";
@@ -529,24 +528,9 @@ function store_end(controller: AppController): number {
   return controller.store.messages.length;
 }
 
+/** Clips a rendered block to its last `maxLines` lines. */
 function clip(text: string, maxLines = 6): string {
   const lines = text.split("\n");
   if (lines.length <= maxLines) return text;
   return lines.slice(lines.length - maxLines).join("\n") + "\n";
-}
-
-/** Exposed for tests: grid width check of the rendered header. */
-export function headerWidth(props: AppProps): number {
-  if (!props.header) return 0;
-  return Math.max(
-    ...renderHeader(
-      props.width ?? 80,
-      props.header.version,
-      props.header.providerName,
-      props.header.modelName,
-      props.header.cwd,
-    )
-      .split("\n")
-      .map(displayWidth),
-  );
 }

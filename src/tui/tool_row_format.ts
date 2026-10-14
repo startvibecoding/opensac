@@ -14,7 +14,6 @@ import {
   type ToolExecutionState,
 } from "../agentruntime/events.ts";
 import { type FileDiff } from "../tools/io_helpers.ts";
-import { compactBashOutput } from "./formatters.ts";
 import type { Translator } from "./i18n.ts";
 import { formatDetailedActivityTool } from "./activity.ts";
 import { planProgress, planTitle, renderTaskPlanLines } from "./plan_view.ts";
@@ -428,34 +427,7 @@ export function formatToolRow(
   return completedLine(tr, input, false);
 }
 
-/** Builds the default per-tool summary (used by the transcript store). */
-export function defaultToolSummary(
-  tr: Translator,
-  toolName: string,
-  result: string,
-  diff?: FileDiff,
-): string {
-  switch (toolName) {
-    case "bash":
-    case "ls":
-      return compactBashOutput(result);
-    case "read":
-      return tr.text("tool.result.lines", result.split("\n").length);
-    case "write":
-    case "edit":
-      if (diff !== undefined) {
-        return `(+${diff.added} -${diff.deleted})`;
-      }
-      break;
-  }
-  const first =
-    result
-      .split("\n")
-      .find((l) => l.trim() !== "")
-      ?.trim() ?? "";
-  return truncateRaw(first, 50);
-}
-
+/** Truncates raw text to `max` runes with an ellipsis. */
 function truncateRaw(s: string, max: number): string {
   const runes = Array.from(s);
   return runes.length <= max ? s : runes.slice(0, max - 3).join("") + "...";
