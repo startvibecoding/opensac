@@ -68,6 +68,12 @@ export interface PendingApproval {
   approvalID: string;
   toolName: string;
   args?: Record<string, unknown>;
+  /**
+   * ISO instant the Runtime auto-rejects this approval at, when the Core grants
+   * a decision deadline. The panel shows it so a user who stepped away is not
+   * surprised by the Runtime's own terminal state.
+   */
+  expiresAt?: string;
 }
 
 export interface PendingQuestion {
@@ -162,6 +168,12 @@ export class AppController {
 
   readonly approvalQueue: PendingApproval[] = [];
   readonly questionQueue: PendingQuestion[] = [];
+  /**
+   * The Runtime's decision deadlines for requests this front end has seen, by
+   * canonical request id. The Core owns the value; the controller only keeps it
+   * long enough to attach it to the panel that shows the request.
+   */
+  readonly #decisionDeadlines = new Map<string, string>();
   /** Currently displayed approval, if any. */
   shownApproval: PendingApproval | undefined;
   shownQuestion: PendingQuestion | undefined;
@@ -421,12 +433,24 @@ export class AppController {
     }
   }
 
+  /**
+   * Records the Runtime's deadline for one decision request. Called by the
+   * projection before the request reaches the panel, so the deadline shown is
+   * the one the Runtime enforces rather than a front-end guess.
+   */
+  noteDecisionDeadline(requestId: string, expiresAt: string | undefined): void {
+    if (requestId === "" || expiresAt === undefined || expiresAt === "") return;
+    this.#decisionDeadlines.set(requestId, expiresAt);
+  }
+
   #handleApprovalRequest(event: Event): void {
+    const expiresAt = this.#decisionDeadlines.get(event.approvalId ?? "");
     const next: PendingApproval = {
       agentID: event.agentId,
       approvalID: event.approvalId ?? "",
       toolName: event.approvalTool ?? "",
       args: event.approvalArgs,
+      ...(expiresAt === undefined ? {} : { expiresAt }),
     };
     if (this.shownApproval?.approvalID === next.approvalID) {
       this.#cb.scheduleRender();

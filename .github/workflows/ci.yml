@@ -60,3 +60,10 @@ jobs:
       # here so a broken build pipeline fails CI rather than a release.
       - name: Build the Node package
         run: npm run build:node
+
+      # The plugin contract is proven against what users install, not against
+      # the source tree it was developed beside (proposal §10 P3). The test
+      # skips itself when the bundle is absent, so this step is what makes it
+      # run: install a fixture plugin, discover and trust it, remove it.
+      - name: Plugin contract against the published package
+        run: node --import ./scripts/test/preload.mjs --test src/agentruntime/plugin/published_contract_test.ts

@@ -17,6 +17,8 @@ import {
   acpDecisionDeadlineMarks,
   AcpServer,
   type AcpServerSink,
+  defaultPermissionTimeoutMs,
+  defaultQuestionTimeoutMs,
   workspaceAdditionalDirectoryLimit,
 } from "./server.ts";
 import { type ACPRPCRequest } from "./wire.ts";
@@ -36,6 +38,7 @@ import {
   TASK_SUCCESS,
 } from "../agent/events.ts";
 import { run as doctorRun } from "../doctor/doctor.ts";
+import { defaultSettings } from "../config/settings.ts";
 import { test } from "#testing";
 
 /** A synchronous in-memory sink, the port of the Go `syncedBuffer` fixture. */
@@ -723,4 +726,47 @@ test("handleDoctor rejects a relative cwd", () => {
   server.handleDoctor(rpc(1, "opensac/doctor", { cwd: "relative" }));
   const message = parseMessages(output.toString())[0];
   assertEquals((message.error as Record<string, unknown>).code, -32602);
+});
+
+test("ACP feeds its negotiated timeout into the shared deadline owner", () => {
+  const server = createFixtureServer(new SyncBuffer());
+  // Nothing negotiated and no settings: the product default applies, and it is
+  // the same number the Runtime owner uses everywhere else.
+  assertEquals(
+    server.decisionDeadlineMs(DECISION_APPROVAL).timeoutMs,
+    defaultPermissionTimeoutMs,
+  );
+  assertEquals(server.effectiveQuestionTimeoutMs(), defaultQuestionTimeoutMs);
+  // A client-negotiated value wins, and its instant is the owner's answer.
+  server.permissionTimeoutMs = 1_000;
+  const negotiated = server.decisionDeadlineMs(DECISION_APPROVAL);
+  assertEquals(negotiated.timeoutMs, 1_000);
+  assertEquals(negotiated.source, "requested");
+  assert(negotiated.expiresAt !== undefined);
+  assert(negotiated.expiresAt.getTime() > Date.now());
+  // The question kind keeps its own negotiated value.
+  server.questionTimeoutMs = 2_000;
+  assertEquals(server.decisionDeadlineMs(DECISION_QUESTION).timeoutMs, 2_000);
+  // A negative value is an explicit "no deadline", not a fallback to default.
+  server.permissionTimeoutMs = -1;
+  assertEquals(server.effectivePermissionTimeoutMs(), 0);
+  assertEquals(
+    server.decisionDeadlineMs(DECISION_APPROVAL).expiresAt,
+    undefined,
+  );
+});
+
+test("settings decide the ACP deadline when the client negotiated none", () => {
+  const server = createFixtureServer(new SyncBuffer());
+  server.settings = defaultSettings();
+  server.settings.decision = { timeoutMs: 90_000 };
+  assertEquals(server.effectivePermissionTimeoutMs(), 90_000);
+  assertEquals(server.effectiveQuestionTimeoutMs(), 90_000);
+  // A negotiated value still outranks settings, so a client can ask for less.
+  server.permissionTimeoutMs = 500;
+  assertEquals(server.effectivePermissionTimeoutMs(), 500);
+  // An explicit disable in settings wins over the product default.
+  server.settings.decision = { timeoutMs: -1 };
+  server.permissionTimeoutMs = 0;
+  assertEquals(server.effectivePermissionTimeoutMs(), 0);
 });

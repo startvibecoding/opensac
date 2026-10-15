@@ -46,6 +46,10 @@ export const coreBoundaryAllowlist: Record<string, string> = {
   "src/core/event_stream.ts":
     "Core Runtime Host event and reverse-request stream",
   "src/core/server.ts": "Core HTTP transport and listener lifecycle",
+  "src/core/ticket.ts":
+    "One-time WebSocket upgrade tickets for authenticated event sockets",
+  "src/core/static_assets.ts":
+    "Static asset serving injected by the opensac web entry (no protocol semantics)",
   "src/core/main.ts": "Dedicated Core process entrypoint",
   "src/core/node_entry.ts":
     "Node child re-entry script and loader-flag resolution",
@@ -126,6 +130,19 @@ const DIRECT_SQL_CALL =
 
 const NEW_AGENT = /\bnew\s+(Agent|AgentLoop)\s*\(/;
 
+// The canonical observation bus is Runtime-owned (P1c, proposal §6.2):
+// `src/agentruntime/event_hub.ts` publishes it from the one place the Runtime
+// consumes the Agent event stream. Adapters and tools subscribe to the hub of
+// the run they observe; constructing a second bus would create a competing
+// event producer and break the one-event-semantic-model invariant.
+const NEW_EVENT_HUB = /\bnew\s+RuntimeEventHub\s*\(/;
+
+// The anonymous registry-mutator bridge (P1d, proposal §7): tools must arrive as
+// named `RegistryContribution`s so they have identity, an exact inverse, and an
+// ordering guarantee. The bridge definition lives in `src/agentruntime/registry.ts`;
+// every other production call site is a new caller and is rejected.
+const REGISTRY_MUTATOR_CALL_SITE = /\bmutators\s*:/;
+
 // TUI/CLI front-end ownership (Task 6/7 of the TUI service abstraction): the
 // interactive and print entries are thin `TUIService`/Core Client projections.
 // They may never depend on Agent, SessionRuntime, session-lifecycle/fork,
@@ -188,6 +205,21 @@ export const TUI_ENTRY_FILES = [
 const BARE_CREATE_SESSION = /(?<![.\w$])createSession\s*\(/;
 
 /** Reports whether a production file belongs to the TUI/CLI front-end graph. */
+/**
+ * The vendored WebUI presentation layer (W1, extended with the W2 markdown
+ * chain). It is a copy of a third-party tree, so it may only import its own
+ * files, the reviewed web runtime recorded in `webui/vendored/manifest.json`
+ * (react, react-dom, clsx, katex, shiki, the micromark/mdast pipeline, and the
+ * two upstream dsh packages the build aliases onto vendored copies), and the
+ * lazy `@shikijs/langs/*` grammars. Importing `src/` would drag Runtime modules
+ * into a front end that must stay a pure projection (proposal §12.4); the
+ * external set itself is enforced by `webui/storyboard_test.ts` against the
+ * manifest, which the vendoring script derives from upstream.
+ */
+export function isWebuiPath(rel: string): boolean {
+  return toSlash(rel).startsWith("webui/");
+}
+
 export function isTuiFrontendPath(rel: string): boolean {
   const slash = toSlash(rel);
   return (
@@ -252,6 +284,16 @@ function isDatabaseOwner(rel: string): boolean {
 
 function isAgentRuntime(rel: string): boolean {
   return toSlash(rel).startsWith("src/agentruntime/");
+}
+
+/**
+ * The reviewed plugin boundary (P2): the only production package allowed to
+ * import a module whose specifier is computed at run time, because loading a
+ * plugin means importing a user path. Everything else must keep literal
+ * specifiers so the bundle's dependency graph stays reviewable.
+ */
+export function isPluginPackage(rel: string): boolean {
+  return toSlash(rel).startsWith("src/agentruntime/plugin/");
 }
 
 function isAgentPackage(rel: string): boolean {
@@ -610,6 +652,28 @@ function scanFile(rel: string, src: string): Violation[] {
     }
   }
 
+  if (isWebuiPath(rel)) {
+    for (const specifier of importSpecifiers(src)) {
+      const target = resolveImportTarget(rel, specifier);
+      if (
+        target !== undefined &&
+        (target === "src" || target.startsWith("src/"))
+      ) {
+        add(
+          `WebUI imports runtime module ${specifier}; the front end is a Core projection and may only consume projected values`,
+        );
+      }
+    }
+    // The canonical event vocabulary is single-sourced (proposal §12.3 finding
+    // 1): a front end may consume `sdk/events` but must never define its own
+    // event constants, which is how hand-copied numbers get in.
+    if (/\b(?:const|let|var)\s+EVENT_[A-Z0-9_]+\s*(?::[^=]+)?=/.test(src)) {
+      add(
+        "WebUI defines its own EVENT_* constant; consume the canonical vocabulary from sdk/events instead",
+      );
+    }
+  }
+
   if (isTuiFrontendPath(rel)) {
     const slash = toSlash(rel);
     const banned =
@@ -713,6 +777,28 @@ function scanFile(rel: string, src: string): Violation[] {
       `direct new ${
         match?.[1] ?? "Agent"
       }; use SessionRuntime.BuildAgent/BuildTransientAgent`,
+    );
+  }
+  // Core files already carry their own dynamic-import rule, so this global
+  // rule skips them to avoid reporting the same offense twice.
+  if (
+    !isPluginPackage(rel) &&
+    !isCorePath(rel) &&
+    hasNonLiteralDynamicImport(src)
+  ) {
+    add(
+      "non-literal dynamic import is restricted to src/agentruntime/plugin/** (the plugin loader); use a literal module specifier",
+    );
+  }
+
+  if (NEW_EVENT_HUB.test(src)) {
+    add(
+      "direct new RuntimeEventHub; the observation bus is Runtime-owned, subscribe to the run's hub",
+    );
+  }
+  if (REGISTRY_MUTATOR_CALL_SITE.test(src)) {
+    add(
+      "anonymous registry mutators were removed; contribute named RegistryContributions instead",
     );
   }
   for (const name of callNames(src, CANONICAL_RUN_PERSISTENCE)) {

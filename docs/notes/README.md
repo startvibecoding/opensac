@@ -15,4 +15,20 @@
 | 文件 | 切片 | 主题 |
 |---|---|---|
 | `p1-hook-chain.md` | P1a | 工具钩子链与可逆注册的设计与等价性证明 |
+| `p1b-agent-manager-hook-chain.md` | P1b | agent_manager 装配点迁入同一条链（跨入口共门） |
+| `p1c-event-hub.md` | P1c | canonical 观察事件多播（只读总线与故障隔离） |
+| `p1d-contributions-dogfood.md` | P1d | 命名贡献门（browser/ACP 内置 dogfood）与守卫新规则 |
+| `p2a-plugin-loader.md` | P2a | 仓外装载：SDK 契约、PluginHost、trust 与 dynamic-import 守卫 |
+| `p2b-discovery-wiring.md` | P2b/c | 发现源三层叠加、`settings.json` `plugins` 段、贡献进 Runtime 的接线 |
+| `w1-vendored-primitives.md` | W1 | dsh token/primitives vendored 移植与还原断言 |
+| `w1.5-opensac-web-entry.md` | W1.5 | `opensac web`：WebUI 与 Core 同源伺服 |
+| `w2a-sdk-events-client-identity.md` | W2a | SDK 事件词汇、client 身份双通道与 WebUI Core 客户端 |
+| `w2-conversation-screen.md` | W2 | 对话屏：行折叠纯函数、React-free store、队列与草稿 |
+| `w2b-markdown-chain.md` | W2b | markdown 链 vendored（含两个 dsh util 包与 React 进 bundle）与助手文本真 markdown |
+| `w3-interception-screen.md` | W3 | 拦截屏：Core 决策投影面、两条答题路径汇合、每 run 恰一终态 |
 | `w0-webui-vendor-spike.md` | W0 | dsh UI 剥壳 spike 与 Core 线契约实测发现 |
+| `w5-ws-ticket-and-packaging.md` | W5 | 认证事件 socket 的一次性 ticket 与安装包 WebUI 分发 |
+| `w4-shell-and-management.md` | W4 | WebUI 壳层：会话侧栏、设置/模型屏、`manage.plugins.list` 投影、前端类型检查进门；顺带修掉 replay 信封误读与 `mutators` 桥删除 |
+| `decision-deadline-owner.md` | W3/W5 待续 | 待决 deadline 的唯一 owner：一个纯函数 resolver → RuntimeRun 铸 instant → durable 记录 → Core/TUI/WebUI 只做投影 |
+| `plugin-hook-guards.md` | §6.5 | 插件钩子的 host 侧不变式：执行预算、上下文/返回体积上限、故障隔离与隔离后禁言 |
+| `plugin-npm-channel.md` | §8/P3 | `opensac plugin install <npm-spec>`：npm 解析、`--ignore-scripts`、先校验后落盘再授信 |

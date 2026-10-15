@@ -19,6 +19,10 @@ export default tseslint.config(
       "src/skills/builtin/",
       "src/stats/dashboard.html",
       "skills/",
+      // Vendored third-party presentation layer and its build output: reviewed
+      // by the vendoring script's byte-level assertions, not by this config.
+      "webui/vendored/",
+      "webui/dist/",
     ],
   },
   js.configs.recommended,

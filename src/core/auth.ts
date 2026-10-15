@@ -1,4 +1,5 @@
 import { type ResolvedCoreConfig } from "./config.ts";
+import { type CoreTicketAuthority, CORE_TICKET_PARAM } from "./ticket.ts";
 
 /** The HTTP header carrying the Core password. */
 export const CORE_AUTH_HEADER = "Authorization" as const;
@@ -11,6 +12,50 @@ export const CORE_AUTH_HEADER = "Authorization" as const;
  * must not import the client (the client already imports the server).
  */
 export const CORE_CLIENT_ID_HEADER = "x-opensac-client-id" as const;
+
+/**
+ * The WebSocket subprotocol prefix that carries a client id on the `/events`
+ * upgrade.
+ *
+ * A browser cannot set request headers on a WebSocket, so the identity a front
+ * end already uses on its JSON-RPC channel travels as an offered subprotocol
+ * instead: `new WebSocket(url, ["opensac-client-id.<id>"])`. The upgrade echoes
+ * the token, and the server reads it back from the request headers. This is what
+ * keeps one browser tab one Core client (proposal §12.3 finding 3).
+ */
+export const CORE_CLIENT_ID_SUBPROTOCOL_PREFIX = "opensac-client-id." as const;
+
+/**
+ * Extracts a client id offered as a WebSocket subprotocol. Returns an empty
+ * string when the request offers no such token.
+ */
+export function extractSubprotocolClientId(request: Request): string {
+  const offered = request.headers.get("sec-websocket-protocol") ?? "";
+  for (const token of offered.split(",")) {
+    const value = token.trim();
+    if (value.startsWith(CORE_CLIENT_ID_SUBPROTOCOL_PREFIX)) {
+      return value.slice(CORE_CLIENT_ID_SUBPROTOCOL_PREFIX.length).trim();
+    }
+  }
+  return "";
+}
+
+/**
+ * Extracts a one-time WebSocket ticket from the request query.
+ *
+ * A ticket is the only credential the Core accepts from a query string, and it
+ * is accepted only on the `/events` upgrade: a password never travels this way
+ * (proposal §12.3 finding 2).
+ */
+export function extractCoreTicket(request: Request): string {
+  let query: URLSearchParams;
+  try {
+    query = new URL(request.url).searchParams;
+  } catch {
+    return "";
+  }
+  return query.get(CORE_TICKET_PARAM)?.trim() ?? "";
+}
 
 /** Extracts a password from the Core Bearer authentication header. */
 export function extractCorePassword(request: Request): string {
@@ -59,6 +104,35 @@ export class CoreAuth {
       matched |= equal ? 1 : 0;
     }
     return matched === 1;
+  }
+
+  /**
+   * Authenticates a WebSocket upgrade against the resolved configuration.
+   *
+   * The header path is unchanged; the difference is the fallback. A browser (and
+   * Node's global `WebSocket`) cannot set an Authorization header on an upgrade,
+   * so a client that already proved itself over `/rpc` may present the one-time
+   * ticket `core.ticket` minted for it. The returned identity is the ticket's
+   * client, which keeps the upgrade and the RPC channel one Core client
+   * (proposal §12.3 finding 3); without a ticket there is no identity here and
+   * the caller falls back to the subprotocol or a generated id.
+   *
+   * Rejection is always a rejection: a bad ticket never degrades into an
+   * anonymous client, because that would hand an unauthorized caller a socket.
+   */
+  static authenticateUpgrade(
+    request: Request,
+    config: ResolvedCoreConfig,
+    tickets?: CoreTicketAuthority,
+  ): { authenticated: boolean; clientId?: string } {
+    if (!config.auth) return { authenticated: true };
+    if (CoreAuth.authenticate(request, config)) return { authenticated: true };
+    if (tickets === undefined) return { authenticated: false };
+    const ticket = extractCoreTicket(request);
+    if (ticket === "") return { authenticated: false };
+    const clientId = tickets.consume(ticket);
+    if (clientId === undefined) return { authenticated: false };
+    return { authenticated: true, clientId };
   }
 }
 

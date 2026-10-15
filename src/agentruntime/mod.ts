@@ -20,6 +20,8 @@ export * from "./session_executor.ts";
 export * from "./session_run.ts";
 export * from "./session_source.ts";
 export * from "./tool_fence.ts";
+export * from "./tool_hook_chains.ts";
+export * from "./event_hub.ts";
 export * from "./agent_manager.ts";
 export * from "./session_options.ts";
 export * from "./tool_policy.ts";

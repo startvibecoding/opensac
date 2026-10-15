@@ -95,12 +95,16 @@ export interface CoreClientsResult {
   clients: CoreClientConnection[];
 }
 
+/** Result of `core.ticket`: a one-time credential for the event socket. */
+export type { CoreTicketResult } from "./ticket.ts";
+
 /** Method names understood by the initial Core protocol. */
 export const CORE_METHODS = {
   health: "core.health",
   info: "core.info",
   shutdown: "core.shutdown",
   clientsList: "core.clients.list",
+  ticket: "core.ticket",
 } as const;
 
 type CoreRpcObject = Record<string, unknown>;

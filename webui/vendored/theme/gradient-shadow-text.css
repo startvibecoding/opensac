@@ -1,0 +1,275 @@
+body {
+  --osaw-linear-gradient-think: linear-gradient(180deg, #fff 20.19%, rgba(255, 255, 255, 0) 100%);
+  --osaw-linear-think-select: linear-gradient(180deg, #f5f6f7 20.19%, rgba(245, 246, 247, 0) 100%);
+  /* 阴影 */
+  --osaw-shadow-lv1: 0 2px 4px 0 rgba(0, 0, 0, 0.05);
+  --osaw-shadow-lv1-blur: 0 4px 12px 0 rgba(0, 0, 0, 0.02);
+  --osaw-shadow-lv2: 0 4px 12px 0 rgba(0, 0, 0, 0.02), 0 2px 8px 0 rgba(0, 0, 0, 0.04);
+  --osaw-shadow-lv3:
+    0 0 1px 0 rgba(0, 0, 0, 0.2), 0 0 4px 0 rgba(0, 0, 0, 0.02), 0 12px 32px 0 rgba(0, 0, 0, 0.08);
+  /* Elevation：浮层/面板/面型按钮的描边+投影三件套。0.5px 发丝描边画在
+     box-shadow 里（组件配 border: 0，不占布局），叠两层极淡柔光；深色主题下
+     柔光几乎不可见，由描边承担分离。描边颜色经 --osaw-elevation-stroke-color
+     间接，组件可重绑（菜单面重绑最浅的 l1、输入框重绑 l2，输入框的
+     workspace-trigger 态置 transparent 只保留柔光）。soft 供输入框：更大
+     模糊、更低透明度的柔光。默认色只声明在 body 上，让表面的重绑沿继承
+     传给真正消费投影的后代。 */
+  --osaw-elevation-stroke-color: var(--osaw-alias-border-l4);
+  /* Blocking masks dim the page; menu backgrounds retain their blur. */
+  --osaw-mask-blur: none;
+  --osaw-menu-backdrop-filter: blur(40px) saturate(150%);
+}
+
+body[data-ds-dark-theme] [data-menu-material] {
+  --osaw-elevation-stroke-color: var(--osaw-alias-border-l3);
+}
+
+/* 派生 elevation 值逐元素声明而非从 body 继承：继承传下来的是在 body 上就
+   已替换完 var() 的值，组件重绑 --osaw-elevation-stroke-color 将无法进入
+   var(--osaw-elevation-*)；逐元素声明让每个元素按自己看到的描边色重新替换
+   （同 scrollbar.css 对 --osa-scrollbar-thumb 的处理）。 */
+body,
+body * {
+  --osaw-elevation-stroke: 0 0 0 0.5px var(--osaw-elevation-stroke-color);
+  --osaw-elevation-panel:
+    var(--osaw-elevation-stroke), 0 3px 8px 0 rgba(0, 0, 0, 0.03), 0 0 16px 0 rgba(0, 0, 0, 0.02);
+  --osaw-elevation-prominent:
+    var(--osaw-elevation-stroke), 0 3px 8px 0 rgba(0, 0, 0, 0.04), 0 0 20px 0 rgba(0, 0, 0, 0.05);
+  --osaw-elevation-soft:
+    var(--osaw-elevation-stroke), 0 4px 16px 0 rgba(0, 0, 0, 0.03), 0 0 24px 0 rgba(0, 0, 0, 0.03);
+}
+
+body[data-ds-dark-theme] {
+  --osaw-linear-gradient-think: linear-gradient(180deg, #151517 20.19%, rgba(21, 21, 23, 0) 100%);
+  --osaw-linear-think-select: linear-gradient(180deg, #232325 20.19%, rgba(35, 35, 37, 0) 100%);
+}
+
+/* ---------- 字体 ---------- */
+/* 由 @deepseek-figma-plugin/custom-variable-name 插件导出 */
+/* Markdown 阶梯整体按 0.875（正文 16 → 14）等比缩放，四舍五入到整数像素；
+   重新从 Figma 导出时需要保留这一缩放。 */
+/* Bootstrap and ThemePresenter set the integer content size on body (10–22px,
+   default 14px). Headings and body variants share its pixel delta. Secondary
+   text uses size − 1 through 14px, then size − 2: 10→9, 14→13, 15→13, 22→20.
+   max(13px, ...) selects the delta, not a font-size floor. Small typography keeps a
+   fixed size; code typography follows the separate code size setting. */
+body {
+  --osa-content-font-delta: calc(var(--osa-content-font-size, 14px) - 14px);
+  --osa-content-font-size-secondary: min(calc(var(--osa-content-font-size, 14px) - 1px), max(13px, calc(var(--osa-content-font-size, 14px) - 2px)));
+  --osa-content-font-delta-secondary: calc(var(--osa-content-font-size-secondary) - 13px);
+  /* Code size setting (--osa-code-font-size, integer px 10–16, default 11)
+     is the code-block size; inline code and the small tool variant move by
+     the same increment. */
+  --osa-code-font-delta: calc(var(--osa-code-font-size, 11px) - 11px);
+
+  --osaw-font-markdown-h1: 700 calc(21px + var(--osa-content-font-delta)) / calc(30px + var(--osa-content-font-delta)) var(--osaw-font-family);
+  --osaw-font-markdown-h1-font-family: var(--osaw-font-family);
+  --osaw-font-markdown-h1-font-weight: 700;
+  --osaw-font-markdown-h1-line-height: calc(30px + var(--osa-content-font-delta));
+  --osaw-font-markdown-h1-font-size: calc(21px + var(--osa-content-font-delta));
+  --osaw-font-markdown-h1-font-style: normal;
+
+  --osaw-font-markdown-h2: 700 calc(19px + var(--osa-content-font-delta)) / calc(28px + var(--osa-content-font-delta)) var(--osaw-font-family);
+  --osaw-font-markdown-h2-font-family: var(--osaw-font-family);
+  --osaw-font-markdown-h2-font-weight: 700;
+  --osaw-font-markdown-h2-line-height: calc(28px + var(--osa-content-font-delta));
+  --osaw-font-markdown-h2-font-size: calc(19px + var(--osa-content-font-delta));
+  --osaw-font-markdown-h2-font-style: normal;
+
+  --osaw-font-markdown-h3: 700 calc(18px + var(--osa-content-font-delta)) / calc(26px + var(--osa-content-font-delta)) var(--osaw-font-family);
+  --osaw-font-markdown-h3-font-family: var(--osaw-font-family);
+  --osaw-font-markdown-h3-font-weight: 700;
+  --osaw-font-markdown-h3-line-height: calc(26px + var(--osa-content-font-delta));
+  --osaw-font-markdown-h3-font-size: calc(18px + var(--osa-content-font-delta));
+  --osaw-font-markdown-h3-font-style: normal;
+
+  --osaw-font-markdown-h4: 600 var(--osa-content-font-size, 14px) / calc(24px + var(--osa-content-font-delta)) var(--osaw-font-family);
+  --osaw-font-markdown-h4-font-family: var(--osaw-font-family);
+  --osaw-font-markdown-h4-font-weight: 600;
+  --osaw-font-markdown-h4-line-height: calc(24px + var(--osa-content-font-delta));
+  --osaw-font-markdown-h4-font-size: var(--osa-content-font-size, 14px);
+  --osaw-font-markdown-h4-font-style: normal;
+
+  --osaw-font-markdown-base: var(--osa-content-font-size, 14px) / calc(24px + var(--osa-content-font-delta)) var(--osaw-font-family);
+  --osaw-font-markdown-base-font-family: var(--osaw-font-family);
+  --osaw-font-markdown-base-font-weight: 400;
+  --osaw-font-markdown-base-line-height: calc(24px + var(--osa-content-font-delta));
+  --osaw-font-markdown-base-font-size: var(--osa-content-font-size, 14px);
+  --osaw-font-markdown-base-font-style: normal;
+
+  --osaw-font-markdown-base-strong: 600 var(--osa-content-font-size, 14px) / calc(24px + var(--osa-content-font-delta)) var(--osaw-font-family);
+  --osaw-font-markdown-base-strong-font-family: var(--osaw-font-family);
+  --osaw-font-markdown-base-strong-font-weight: 600;
+  --osaw-font-markdown-base-strong-line-height: calc(24px + var(--osa-content-font-delta));
+  --osaw-font-markdown-base-strong-font-size: var(--osa-content-font-size, 14px);
+  --osaw-font-markdown-base-strong-font-style: normal;
+
+  --osaw-font-markdown-base-italic: italic var(--osa-content-font-size, 14px) / calc(24px + var(--osa-content-font-delta)) var(--osaw-font-family);
+  --osaw-font-markdown-base-italic-font-family: var(--osaw-font-family);
+  --osaw-font-markdown-base-italic-font-weight: 400;
+  --osaw-font-markdown-base-italic-line-height: calc(24px + var(--osa-content-font-delta));
+  --osaw-font-markdown-base-italic-font-size: var(--osa-content-font-size, 14px);
+  --osaw-font-markdown-base-italic-font-style: italic;
+
+  --osaw-font-markdown-base-strong-italic: italic 600 var(--osa-content-font-size, 14px) / calc(24px + var(--osa-content-font-delta)) var(--osaw-font-family);
+  --osaw-font-markdown-base-strong-italic-font-family: var(--osaw-font-family);
+  --osaw-font-markdown-base-strong-italic-font-weight: 600;
+  --osaw-font-markdown-base-strong-italic-line-height: calc(24px + var(--osa-content-font-delta));
+  --osaw-font-markdown-base-strong-italic-font-size: var(--osa-content-font-size, 14px);
+  --osaw-font-markdown-base-strong-italic-font-style: italic;
+
+  --osaw-font-markdown-table: var(--osa-content-font-size-secondary, 13px)/calc(22px + var(--osa-content-font-delta-secondary, 0px)) var(--osaw-font-family);
+  --osaw-font-markdown-table-font-family: var(--osaw-font-family);
+  --osaw-font-markdown-table-font-weight: 400;
+  --osaw-font-markdown-table-line-height: calc(22px + var(--osa-content-font-delta-secondary, 0px));
+  --osaw-font-markdown-table-font-size: var(--osa-content-font-size-secondary, 13px);
+  --osaw-font-markdown-table-font-style: normal;
+
+  --osaw-font-markdown-table-head: 500 var(--osa-content-font-size-secondary, 13px)/calc(22px + var(--osa-content-font-delta-secondary, 0px)) var(--osaw-font-family);
+  --osaw-font-markdown-table-head-font-family: var(--osaw-font-family);
+  --osaw-font-markdown-table-head-font-weight: 500;
+  --osaw-font-markdown-table-head-line-height: calc(22px + var(--osa-content-font-delta-secondary, 0px));
+  --osaw-font-markdown-table-head-font-size: var(--osa-content-font-size-secondary, 13px);
+  --osaw-font-markdown-table-head-font-style: normal;
+
+  --osaw-font-markdown-small: 12px/20px var(--osaw-font-family);
+  --osaw-font-markdown-small-font-family: var(--osaw-font-family);
+  --osaw-font-markdown-small-font-weight: 400;
+  --osaw-font-markdown-small-line-height: 20px;
+  --osaw-font-markdown-small-font-size: 12px;
+  --osaw-font-markdown-small-font-style: normal;
+
+  --osaw-font-markdown-small-strong: 600 12px/20px var(--osaw-font-family);
+  --osaw-font-markdown-small-strong-font-family: var(--osaw-font-family);
+  --osaw-font-markdown-small-strong-font-weight: 600;
+  --osaw-font-markdown-small-strong-line-height: 20px;
+  --osaw-font-markdown-small-strong-font-size: 12px;
+  --osaw-font-markdown-small-strong-font-style: normal;
+
+  --osaw-font-markdown-small-italic: italic 12px/20px var(--osaw-font-family);
+  --osaw-font-markdown-small-italic-font-family: var(--osaw-font-family);
+  --osaw-font-markdown-small-italic-font-weight: 400;
+  --osaw-font-markdown-small-italic-line-height: 20px;
+  --osaw-font-markdown-small-italic-font-size: 12px;
+  --osaw-font-markdown-small-italic-font-style: italic;
+
+  --osaw-font-markdown-small-strong-italic: italic 600 12px/20px var(--osaw-font-family);
+  --osaw-font-markdown-small-strong-italic-font-family: var(--osaw-font-family);
+  --osaw-font-markdown-small-strong-italic-font-weight: 600;
+  --osaw-font-markdown-small-strong-italic-line-height: 20px;
+  --osaw-font-markdown-small-strong-italic-font-size: 12px;
+  --osaw-font-markdown-small-strong-italic-font-style: italic;
+
+  --osaw-font-markdown-code: calc(12px + var(--osa-code-font-delta)) / calc(19px + var(--osa-code-font-delta)) var(--ds-font-family-code);
+  --osaw-font-markdown-code-font-family: var(--ds-font-family-code);
+  --osaw-font-markdown-code-font-weight: 400;
+  --osaw-font-markdown-code-line-height: calc(19px + var(--osa-code-font-delta));
+  --osaw-font-markdown-code-font-size: calc(12px + var(--osa-code-font-delta));
+  --osaw-font-markdown-code-font-style: normal;
+
+  --osaw-font-markdown-code-block: var(--osa-code-font-size, 11px) / calc(19px + var(--osa-code-font-delta)) var(--ds-font-family-code);
+  --osaw-font-markdown-code-block-font-family: var(--ds-font-family-code);
+  --osaw-font-markdown-code-block-font-weight: 400;
+  --osaw-font-markdown-code-block-line-height: calc(19px + var(--osa-code-font-delta));
+  --osaw-font-markdown-code-block-font-size: var(--osa-code-font-size, 11px);
+  --osaw-font-markdown-code-block-font-style: normal;
+
+  /* 手工补充（非插件导出）：tool row 展开卡片内的小号 code 字体。 */
+  --osaw-font-markdown-code-block-small: var(--osa-code-font-size, 11px) / calc(16px + var(--osa-code-font-delta)) var(--ds-font-family-code);
+  --osaw-font-markdown-code-block-small-font-family: var(--ds-font-family-code);
+  --osaw-font-markdown-code-block-small-font-weight: 400;
+  --osaw-font-markdown-code-block-small-line-height: calc(16px + var(--osa-code-font-delta));
+  --osaw-font-markdown-code-block-small-font-size: var(--osa-code-font-size, 11px);
+  --osaw-font-markdown-code-block-small-font-style: normal;
+
+  --osaw-font-xl-24: 600 24px/32px var(--osaw-font-family);
+  --osaw-font-xl-24-font-family: var(--osaw-font-family);
+  --osaw-font-xl-24-font-weight: 600;
+  --osaw-font-xl-24-line-height: 32px;
+  --osaw-font-xl-24-font-size: 24px;
+  --osaw-font-xl-24-font-style: normal;
+
+  --osaw-font-l-20: 500 20px/28px var(--osaw-font-family);
+  --osaw-font-l-20-font-family: var(--osaw-font-family);
+  --osaw-font-l-20-font-weight: 500;
+  --osaw-font-l-20-line-height: 28px;
+  --osaw-font-l-20-font-size: 20px;
+  --osaw-font-l-20-font-style: normal;
+
+  --osaw-font-m-18: 500 16px/28px var(--osaw-font-family);
+  --osaw-font-m-18-font-family: var(--osaw-font-family);
+  --osaw-font-m-18-font-weight: 500;
+  --osaw-font-m-18-line-height: 28px;
+  --osaw-font-m-18-font-size: 16px;
+  --osaw-font-m-18-font-style: normal;
+
+  --osaw-font-base-16: 16px/24px var(--osaw-font-family);
+  --osaw-font-base-16-font-family: var(--osaw-font-family);
+  --osaw-font-base-16-font-weight: 400;
+  --osaw-font-base-16-line-height: 24px;
+  --osaw-font-base-16-font-size: 16px;
+  --osaw-font-base-16-font-style: normal;
+
+  --osaw-font-base-strong-16: 500 16px/24px var(--osaw-font-family);
+  --osaw-font-base-strong-16-font-family: var(--osaw-font-family);
+  --osaw-font-base-strong-16-font-weight: 500;
+  --osaw-font-base-strong-16-line-height: 24px;
+  --osaw-font-base-strong-16-font-size: 16px;
+  --osaw-font-base-strong-16-font-style: normal;
+
+  --osaw-font-s-14: 14px/22px var(--osaw-font-family);
+  --osaw-font-s-14-font-family: var(--osaw-font-family);
+  --osaw-font-s-14-font-weight: 400;
+  --osaw-font-s-14-line-height: 22px;
+  --osaw-font-s-14-font-size: 14px;
+  --osaw-font-s-14-font-style: normal;
+
+  --osaw-font-s-strong-14: 500 14px/22px var(--osaw-font-family);
+  --osaw-font-s-strong-14-font-family: var(--osaw-font-family);
+  --osaw-font-s-strong-14-font-weight: 500;
+  --osaw-font-s-strong-14-line-height: 22px;
+  --osaw-font-s-strong-14-font-size: 14px;
+  --osaw-font-s-strong-14-font-style: normal;
+
+  --osaw-font-xs-13: 13px/20px var(--osaw-font-family);
+  --osaw-font-xs-13-font-family: var(--osaw-font-family);
+  --osaw-font-xs-13-font-weight: 400;
+  --osaw-font-xs-13-line-height: 20px;
+  --osaw-font-xs-13-font-size: 13px;
+  --osaw-font-xs-13-font-style: normal;
+
+  --osaw-font-xs-strong-13: 500 13px/20px var(--osaw-font-family);
+  --osaw-font-xs-strong-13-font-family: var(--osaw-font-family);
+  --osaw-font-xs-strong-13-font-weight: 500;
+  --osaw-font-xs-strong-13-line-height: 20px;
+  --osaw-font-xs-strong-13-font-size: 13px;
+  --osaw-font-xs-strong-13-font-style: normal;
+
+  --osaw-font-xxs-12: 12px/18px var(--osaw-font-family);
+  --osaw-font-xxs-12-font-family: var(--osaw-font-family);
+  --osaw-font-xxs-12-font-weight: 400;
+  --osaw-font-xxs-12-line-height: 18px;
+  --osaw-font-xxs-12-font-size: 12px;
+  --osaw-font-xxs-12-font-style: normal;
+
+  --osaw-font-xxs-strong-12: 500 12px/18px var(--osaw-font-family);
+  --osaw-font-xxs-strong-12-font-family: var(--osaw-font-family);
+  --osaw-font-xxs-strong-12-font-weight: 500;
+  --osaw-font-xxs-strong-12-line-height: 18px;
+  --osaw-font-xxs-strong-12-font-size: 12px;
+  --osaw-font-xxs-strong-12-font-style: normal;
+
+  --osaw-font-xxxs-11: 11px/14px var(--osaw-font-family);
+  --osaw-font-xxxs-11-font-family: var(--osaw-font-family);
+  --osaw-font-xxxs-11-font-weight: 400;
+  --osaw-font-xxxs-11-line-height: 14px;
+  --osaw-font-xxxs-11-font-size: 11px;
+  --osaw-font-xxxs-11-font-style: normal;
+
+  --osaw-font-xxxs-strong-11: 500 11px/14px var(--osaw-font-family);
+  --osaw-font-xxxs-strong-11-font-family: var(--osaw-font-family);
+  --osaw-font-xxxs-strong-11-font-weight: 500;
+  --osaw-font-xxxs-strong-11-line-height: 14px;
+  --osaw-font-xxxs-strong-11-font-size: 11px;
+  --osaw-font-xxxs-strong-11-font-style: normal;
+}

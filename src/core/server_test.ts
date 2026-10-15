@@ -1,9 +1,10 @@
 import { runtime } from "../platform/runtime.ts";
 import type { NetAddr } from "../platform/runtime.ts";
-import { assertEquals, assertRejects } from "../compat/assert.ts";
+import { assertEquals, assert, assertRejects } from "../compat/assert.ts";
 import { type ResolvedCoreConfig } from "./config.ts";
-import { CoreAuth } from "./auth.ts";
+import { CORE_CLIENT_ID_HEADER, CoreAuth } from "./auth.ts";
 import { CORE_METHODS } from "./protocol.ts";
+import { CoreTicketAuthority } from "./ticket.ts";
 import { CoreServer, type CoreServerHandle } from "./server.ts";
 import { CORE_RUNTIME_METHODS } from "./runtime_protocol.ts";
 import { test } from "#testing";
@@ -131,6 +132,7 @@ test("CoreServer serves core.health and core.info without private configuration"
           CORE_METHODS.info,
           CORE_METHODS.shutdown,
           CORE_METHODS.clientsList,
+          CORE_METHODS.ticket,
           ...Object.values(CORE_RUNTIME_METHODS),
         ],
       },
@@ -470,6 +472,290 @@ test("CoreServer ignores a core.shutdown notification", async () => {
     assertEquals(response.status, 204);
     await new Promise((resolve) => setTimeout(resolve, 20));
     assertEquals(shutdownCalls, 0);
+  } finally {
+    await stopServer(handle);
+  }
+});
+
+test("the events upgrade reads a client id from the offered subprotocol", async () => {
+  // A browser cannot set request headers on a WebSocket, so the identity a
+  // front end uses on its JSON-RPC channel travels as an offered subprotocol
+  // (proposal §12.3 finding 3). Without it the upgrade would be attributed to a
+  // second, generated client.
+  const handle = await startServer();
+  const socket = new WebSocket(`${handle.url.replace(/^http/, "ws")}/events`, [
+    "opensac-client-id.webui-tab-1",
+  ]);
+  try {
+    await new Promise<void>((resolve, reject) => {
+      socket.addEventListener("open", () => resolve());
+      socket.addEventListener("error", () =>
+        reject(new Error("socket failed")),
+      );
+      setTimeout(() => reject(new Error("timed out")), 4000);
+    });
+    const listed = await fetch(new URL("/rpc", handle.url), {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "core.clients.list",
+      }),
+    });
+    const body = (await listed.json()) as {
+      result: { clients: Array<{ clientId: string }> };
+    };
+    assertEquals(
+      body.result.clients.filter((entry) => entry.clientId === "webui-tab-1")
+        .length,
+      1,
+      "the upgrade must be attributed to the offered identity",
+    );
+  } finally {
+    socket.close();
+    await stopServer(handle);
+  }
+});
+
+/** Calls one Core JSON-RPC method over HTTP and returns the decoded body. */
+async function rpc(
+  handle: CoreServerHandle,
+  method: string,
+  params?: Record<string, unknown>,
+  headers: Record<string, string> = {},
+): Promise<{ status: number; body: Record<string, unknown> }> {
+  const response = await fetch(new URL("/rpc", handle.url), {
+    method: "POST",
+    headers: { "content-type": "application/json", ...headers },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method,
+      ...(params === undefined ? {} : { params }),
+    }),
+  });
+  return { status: response.status, body: (await response.json()) as never };
+}
+
+/** Opens one `/events` socket, resolving on open and rejecting on error. */
+function openEventSocket(
+  url: string,
+  options: { subprotocols?: string[] } = {},
+): { socket: WebSocket; opened: Promise<void> } {
+  const socket = new WebSocket(url, options.subprotocols);
+  const opened = new Promise<void>((resolve, reject) => {
+    socket.addEventListener("open", () => resolve());
+    socket.addEventListener("error", () => reject(new Error("socket failed")));
+    setTimeout(() => reject(new Error("timed out")), 4000);
+  });
+  return { socket, opened };
+}
+
+function eventSocketUrl(handle: CoreServerHandle, query = ""): string {
+  return `${handle.url.replace(/^http/, "ws")}/events${query}`;
+}
+
+test("an authenticated event socket is reached with a one-time ticket", async () => {
+  // A browser (and Node's global WebSocket) cannot set an Authorization header
+  // on an upgrade, so an authenticated Core must accept the ticket that
+  // `core.ticket` minted over the RPC channel instead (proposal §12.3 finding 2).
+  const handle = await startServer({
+    auth: true,
+    passwords: ["ticket-secret"],
+  });
+  try {
+    // The RPC channel names its own identity, exactly as the WebUI and the Node
+    // Core client do, so the ticket is minted for the client that asked.
+    const identity = {
+      authorization: "Bearer ticket-secret",
+      [CORE_CLIENT_ID_HEADER]: "webui-tab-1",
+    };
+    const minted = await rpc(
+      handle,
+      CORE_METHODS.ticket,
+      {
+        clientId: "webui-tab-1",
+      },
+      identity,
+    );
+    assertEquals(minted.status, 200);
+    const result = minted.body.result as {
+      ticket: string;
+      clientId: string;
+      expiresAt: number;
+      ttlMs: number;
+    };
+    assertEquals(result.clientId, "webui-tab-1");
+    assertEquals(typeof result.ticket, "string");
+    assert(result.ticket.length > 0, "a ticket must not be empty");
+    assert(result.expiresAt > Date.now(), "a ticket must be alive when minted");
+    assert(result.ttlMs > 0, "the policy travels with the ticket");
+
+    // The bare upgrade is refused: the ticket is the only query credential.
+    await assertRejects(
+      () => openEventSocket(eventSocketUrl(handle)).opened,
+      Error,
+    );
+    // …and a bad ticket is refused too, never downgraded to anonymous.
+    await assertRejects(
+      () => openEventSocket(eventSocketUrl(handle, "?ticket=nope")).opened,
+      Error,
+    );
+
+    const { socket, opened } = openEventSocket(
+      eventSocketUrl(handle, `?ticket=${encodeURIComponent(result.ticket)}`),
+    );
+    await opened;
+    try {
+      // The ticket's identity is the socket's identity, so the RPC channel and
+      // the event socket of one tab are one Core client (finding 3).
+      const listed = await rpc(handle, CORE_METHODS.clientsList, undefined, {
+        authorization: "Bearer ticket-secret",
+      });
+      const clients = (
+        listed.body.result as {
+          clients: Array<{ clientId: string }>;
+        }
+      ).clients;
+      assertEquals(
+        clients.filter((entry) => entry.clientId === "webui-tab-1").length,
+        1,
+        "the upgrade must be attributed to the ticketed identity",
+      );
+    } finally {
+      socket.close();
+    }
+
+    // The ticket is spent: the same URL cannot open a second socket.
+    await assertRejects(
+      () =>
+        openEventSocket(eventSocketUrl(handle, `?ticket=${result.ticket}`))
+          .opened,
+      Error,
+    );
+  } finally {
+    await stopServer(handle);
+  }
+});
+
+test("an expired ticket is refused and never refreshed", async () => {
+  let now = 1_000_000;
+  const tickets = new CoreTicketAuthority({
+    ttlMs: 1_000,
+    now: () => now,
+  });
+  const server = new CoreServer({
+    config: config({ auth: true, passwords: ["ticket-secret"] }),
+    version: TEST_VERSION,
+    protocolVersion: TEST_PROTOCOL_VERSION,
+    tickets,
+  });
+  const handle = await server.start();
+  try {
+    const minted = await rpc(
+      handle,
+      CORE_METHODS.ticket,
+      { clientId: "webui-tab-2" },
+      {
+        authorization: "Bearer ticket-secret",
+        [CORE_CLIENT_ID_HEADER]: "webui-tab-2",
+      },
+    );
+    const token = (minted.body.result as { ticket: string }).ticket;
+    now += 5_000;
+    await assertRejects(
+      () => openEventSocket(eventSocketUrl(handle, `?ticket=${token}`)).opened,
+      Error,
+    );
+  } finally {
+    await stopServer(handle);
+  }
+});
+
+test("core.ticket requires authentication and a client identity", async () => {
+  const handle = await startServer({
+    auth: true,
+    passwords: ["ticket-secret"],
+  });
+  try {
+    const anonymous = await rpc(handle, CORE_METHODS.ticket, {
+      clientId: "webui-tab-3",
+    });
+    assertEquals(anonymous.status, 401);
+
+    const noIdentity = await rpc(
+      handle,
+      CORE_METHODS.ticket,
+      {},
+      { authorization: "Bearer ticket-secret" },
+    );
+    assertEquals((noIdentity.body.error as { code: number }).code, -32602);
+
+    // A ticket is minted for the caller and nobody else: naming another
+    // client's identity is refused rather than silently re-bound.
+    const foreign = await rpc(
+      handle,
+      CORE_METHODS.ticket,
+      { clientId: "someone-else" },
+      {
+        authorization: "Bearer ticket-secret",
+        [CORE_CLIENT_ID_HEADER]: "webui-tab-5",
+      },
+    );
+    assertEquals((foreign.body.error as { code: number }).code, -32602);
+
+    // A notification has nowhere to return the token to, so it must not mint.
+    const notification = await fetch(new URL("/rpc", handle.url), {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: "Bearer ticket-secret",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        method: CORE_METHODS.ticket,
+        params: { clientId: "webui-tab-3" },
+      }),
+    });
+    assertEquals(notification.status, 204);
+  } finally {
+    await stopServer(handle);
+  }
+});
+
+test("an unauthenticated Core still accepts a bare event socket", async () => {
+  // The ticket is only ever an alternative to a header the transport cannot
+  // carry; with authentication off the plain upgrade is unchanged.
+  const handle = await startServer();
+  try {
+    const { socket, opened } = openEventSocket(eventSocketUrl(handle), {
+      subprotocols: ["opensac-client-id.webui-tab-4"],
+    });
+    await opened;
+    try {
+      const listed = await rpc(handle, CORE_METHODS.clientsList);
+      const clients = (
+        listed.body.result as {
+          clients: Array<{ clientId: string }>;
+        }
+      ).clients;
+      assertEquals(
+        clients.filter((entry) => entry.clientId === "webui-tab-4").length,
+        1,
+      );
+      // Nothing to exchange without authentication, so the method says so and
+      // the client falls back to the plain upgrade it always used.
+      const refused = await rpc(
+        handle,
+        CORE_METHODS.ticket,
+        { clientId: "webui-tab-4" },
+        { [CORE_CLIENT_ID_HEADER]: "webui-tab-4" },
+      );
+      assertEquals((refused.body.error as { code: number }).code, -32601);
+    } finally {
+      socket.close();
+    }
   } finally {
     await stopServer(handle);
   }

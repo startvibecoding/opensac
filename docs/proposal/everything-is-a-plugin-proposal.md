@@ -175,7 +175,7 @@ manifest 放 `package.json` 的 `opensac` 字段（对齐 dsh 的 `dsh` 字段�
 
 现有组件**不移动目录、不改公共行为**。收敛动作限于：
 
-1. `src/browser` 工具注册、`RegistryPolicy.mutators` 的各处使用点：改为向 PluginHost 贡献（mutators 机制保留为内部过渡桥，标注 removal condition——内置注册改完即删）；
+1. `src/browser` 工具注册、`RegistryPolicy.mutators` 的各处使用点：改为向 PluginHost 贡献（mutators 过渡桥按 removal condition 已于 W4 删除，字段与调用点一并移除，守卫改为拒绝重新引入）；
 2. `agent.Config` 三钩子改为 EventHub 消费方；`tool_fence`、`execution_admission`、decision 超时策略等内核政策保持在链固定位置，标注为"内核节点，不对第三方开放重排"；
 3. MCP、skills、experts **保持现有独立机制**（它们是声明式/协议式扩展，已解决自己的问题），不强行塞进 PluginHost——插件 API 学的是 seam 纪律，不是"一切机制物理归一"。
 
@@ -215,15 +215,18 @@ dogfood 判定标准：内置功能的接入代码与第三方插件接入代码
 | P0 归属映射表 | ✅ 完成 | `docs/extension-points-map.md`（20 行目标→机制→owner→硬约束 + 判据速查）；`AGENTS.md` Important directories 引用条目 |
 | W0 剥壳 spike | ✅ PASS | 仓外 `/tmp/osac-w0-spike`：17 文件前缀改名 vendoring 脚本（字节级断言）、浏览器端 Core client、live=replay 实测；四项发现已回填 §12.3 |
 | P1a hook chain 地基 | ✅ 完成 | `src/agentruntime/hook_chain.ts`（HookChain/HookScope/HookChainView，KERNEL_RANK 钉死内核节点）+ `hook_chain_test.ts` 9 例（含与两个旧 compose 的四形态 parity）；`session_runtime.ts` buildAgent 装配点迁移，行为零变化 |
-| P1b agent_manager 装配点迁移 | ⏳ 待做 | `agent_manager.ts:153/170/185` 的同形 compose 迁入同一 chain，两个构造入口共用一条门 |
-| P1c EventHub 观察事件多播 | ⏳ 待做 | canonical `CoreRuntimeEvent` 只读订阅面；fence/policy 保持链首不可绕 |
-| P1d 内置 dogfood + 守卫新规则 | ⏳ 待做 | `src/browser`、mutators 使用点接入 PluginHost；`src/architecture` 增插件边界规则 |
-| W1 token+primitives vendored 移植 | ⏳ 待做 | 46 primitives + `--osa-*` token 落地主仓；`LICENSES/deepseek-harness` + vendored README |
-| W2/W3 对话屏/拦截屏 | ⏳ 待做 | 依赖 Core 协议就绪；EventType 常量化（§12.3 发现一）先行 |
-| P2 仓外装载 | ⏳ 待做 | `sdk/plugin/` 公开面 + loader + `opensac plugin` CLI；双身份/client-id 显式化（§12.3 发现三）在此阶段前验证 |
-| P3/W4 生态与管理面 | ⏳ 待做 | — |
+| P1b agent_manager 装配点迁移 | ✅ 完成 | `src/agentruntime/tool_hook_chains.ts` 共享 builder（内核节点 id 常量 + manager 双策略链）；`agent_manager.ts` 两个钩子改走 builder，SessionRuntime.BuildAgent 与 createAgentManager 共一条门；`tool_hook_chains_test.ts` 8 例（含跨入口契约 + createAgentManager 端到端） |
+| P1c EventHub 观察事件多播 | ✅ 完成 | `src/agentruntime/event_hub.ts`（`RuntimeEventHub` 多播 + 浅冻结克隆只读 + `EventSubscriptionScope` 可逆撤销）；`ExecutionRuntime.observeAgentEvent` 为唯一发布点，hub 常驻 Runtime；`event_hub_test.ts` 10 例；`src/architecture` 新增“adapter 不得自建 bus”规则 |
+| P1d 内置 dogfood + 守卫新规则 | ✅ 完成 | `src/tools/contribution.ts`（`RegistryContribution`/`RegistryContributionScope`/`installRegistryContributions`）作为唯一注册门；`BROWSER_TOOL_CONTRIBUTION` 与 ACP 四组命名贡献（`src/acp/tool_contributions.ts`）替换硬编码分支与匿名 `mutators`；`mutators` 一度降级为有 removal condition 的桥，其最后内部调用者迁完即于 W4 删除（守卫改为拒绝重新引入该字段）；另 P1c 的“adapter 不得自建 bus”规则；PluginHost/loader 属 P2 |
+| W1 token+primitives vendored 移植 | ✅ 完成 | `scripts/vendor_webui.ts`（白名单闭包 + 单一变换 + 还原断言）；62 个 primitive 文件 + 7 份 token 表；`LICENSES/deepseek-harness` + vendored README |
+| W2 对话屏 | ✅ 完成 | `sdk/events` 词汇与 parity、前端禁自定义 EVENT_ 常量（发现一）；client 身份双通道（发现三）；`webui/src/{transcript,store,conversation-screen}.tsx`——行折叠纯函数（replay 与直播同源）、React-free store（队列/草稿/取消）、输入区与消息队列；storyboard 退到 `#/storyboard`。W2b 补齐 markdown 链：`webui/vendored/{primitives/markdown,DiffBlock,FileTypeIcon,PathLabel,utils/}` + 两个上游 dsh 包经 alias 落 `utils/`、React 打进 bundle（修掉 W1 起“bundle 留裸 react import、浏览器加载即崩”的 bug）、lazy grammar 保持 chunk 化；助手文本与 plan 走真 markdown（流式与回放收敛同一组元素） |
+| W3 拦截屏 | ✅ 完成 | Core 决策投影面（`decision.list` + `approval.resolve`/`question.resolve`，从 extension 前缀收回到 Host 域方法）+ run 级 `RuntimeRun` 决策生命周期（register/persist/resolve/terminalize，与 ACP 同一 DecisionService）；WebUI 对话框（直播 socket 应答 / 刷新后 Core 答题两条路径在同一 race 汇合）、pending 折叠（replay 与直播同源）、retry/compaction/plan 卡；端到端用 WebUI 自己的 `CoreClient` 打穿真 Core |
+| W5 认证事件 socket + 安装包分发 | ✅ 完成 | `src/core/ticket.ts` 一次性/短时效/绑客户身份的 ticket authority + `core.ticket`（只能给自己签发）与 `/events` upgrade 消费，Node `CoreClient` 与 WebUI `CoreClient` 同一条 best-effort 拨号路径（重连重新签发），`core.auth=true` 从此对 TUI/CLI/ACP/WebUI 全部可用；`scripts/build_node.ts` 把 `webui/dist` 打进 npm 包（`<package>/webui/dist`），`webDistCandidates` 双布局解析。含浏览器登录面（401 → 密码表单，密码只在内存） |
+| P2 仓外装载 | ✅ 完成 | `sdk/plugin/` 公开契约（tools/hooks/events 三 seam，工具形状复用 `sdk/agent` `ExternalTool`）；`src/agentruntime/plugin/`（manifest 校验、apiVersion 协商、trust 门、唯一 dynamic-import 装载、PluginHost + PluginScope 可逆撤销，`src/architecture` 新增“非字面 dynamic import 只允许 plugin loader”规则）；发现源四层叠加（builtin→global→project→declared，后者只改启用状态）与 `settings.json` `plugins` 段；`opensac plugin install/list/remove`（trust 的唯一写者，list 不 import 任何包）；`loadPluginsForHost` 是唯一发现→装载入口，Core host 与 ACP bridge 各调一次；贡献经既有窄视图进 Runtime（工具进 registry、hook 节点进链 CONTRIBUTED_RANK、observer 进 run hub）；`three_entry_test.ts` 证明同一 fixture 插件在三条 owner 路径产生的可观测效果一致；§6.5 的 host 侧不变式落地（`src/agentruntime/plugin/guard.ts`：执行预算、上下文/返回体积上限、故障隔离与隔离后禁言），npm 分发通道打通（`opensac plugin install <npm-spec>`）。待续：不可信插件的 worker/subprocess 崩溃隔离（§11 风险 1，同步钩子无法进程内打断） |
+| W4 周边与管理面 | ✅ 完成 | WebUI 壳层：会话侧栏（`session.listPersisted`/`session.open`/`session.delete`，新建会话只是选择态——Core 在首个 prompt 被接受时铸身份）、设置屏（`settings.get`/`settings.update` 稀疏补丁 + `model.catalog` 模型选择 + `defaultMode`）、插件面板（只读投影，信任仍只由 CLI 授予）；Core 新增 `manage.plugins.list`（ACP `opensac/manage/plugins/list` 与 `managePlugins` 能力键随之可用）；`webui/tsconfig.json` + `npm run check` 覆盖前端类型（修掉 `react-dom/client` 导入错误等一批既有类型缺陷）；`webui/src/management.e2e_test.ts` 用 WebUI 自己的客户端打穿真 Core（建会话→prompt→列表→transcript→resume→settings 补丁→插件投影→删除）。附件/工件面板补上 W4 的最后一格：上传走 `attachment.store`、列表走 `attachment.list`、下载走 `attachment.fetch`，浏览器不接触存储路径（e2e 同文件新增一例打穿真 Core）。顺带修掉 `CoreClient.replay` 把裸数组当信封读导致 catch-up 永远为空的 bug；`RegistryPolicy.mutators` 过渡桥按 removal condition 删除 |
+| P3 多仓生态 | 🔶 进行中 | npm 分发通道已打通（`opensac plugin install <npm-spec>`：npm 解析 + `--ignore-scripts` + 先校验后落盘再授信）；发布包自带 `sdk/` 并导出 `opensac/sdk/plugin` 子路径（§11 风险 5 闭合），CI 在构建后用发布版 `opensac-installer` 跑插件契约测试；剩余：模板仓 `opensac-plugin-template`、1–2 个真实试点插件迁出本仓 |
 
-进度细节（含代码级取舍、踩坑与等价性证明手法）记于 `docs/notes/`：`p1-hook-chain.md`、`w0-webui-vendor-spike.md`。
+进度细节（含代码级取舍、踩坑与等价性证明手法）记于 `docs/notes/`：`w1.5-opensac-web-entry.md`、`w2a-sdk-events-client-identity.md`、`w2-conversation-screen.md`、`w2b-markdown-chain.md`、`w3-interception-screen.md`、`w5-ws-ticket-and-packaging.md`、`p1-hook-chain.md`、`p1b-agent-manager-hook-chain.md`、`p1c-event-hub.md`、`p1d-contributions-dogfood.md`、`p2a-plugin-loader.md`、`p2b-discovery-wiring.md`、`w0-webui-vendor-spike.md`、`w1-vendored-primitives.md`、`w4-shell-and-management.md`、`decision-deadline-owner.md`（W3/W5 待续：deadline 唯一 owner）、`plugin-hook-guards.md`（§6.5 host 侧不变式）、`plugin-npm-channel.md`（§8 npm 分发）。
 
 哲学已同步进 `AGENTS.md`（2026-10-14），供所有协作者对齐：Core philosophy 新增 "Everything is a plugin (discipline, not implementation)" 条目；Architecture notes 新增 hook chain 内核秩/可逆注册条目（含 P1b 迁移状态）；Agents must not 新增四条禁令（不绕过内核秩、不引入 DI/patch 树/可替换 loop、不手抄事件号、vendoring 不追上游）；Important directories 补 `docs/notes/` 条目，Scope note 同步目录清单。
 
@@ -233,7 +236,7 @@ dogfood 判定标准：内置功能的接入代码与第三方插件接入代码
 2. **热重载与运行中 Run 的快照一致性**：以"Run 固定启动时插件快照"为原则，代价是禁用插件对进行中 Run 不即时生效——接受，且需在事件/UI 明示；
 3. **apiVersion 腐化**：dsh 尚处 developer preview 也在面对此问题。缓解：contributes 白名单从窄开始（tools/commands/观察事件），窄面比宽面活得久；
 4. **双扩展机制并存**（MCP vs 插件）：文档必须给出选择判据——纯语言无关工具服务用 MCP，需要进程内钩子/生命周期/信任上下文用插件；禁止同一功能两实现；
-5. **单 bundle 发行与插件类型解析**：发布包内 `sdk/` 需以可 import 类型子路径导出（`opensac/sdk/plugin`），与 esbuild bundle 的外置依赖机制（`node_modules` 解析）一致性需在 P2 前验证一次。
+5. ~~**单 bundle 发行与插件类型解析**~~（2026-10-15 闭合）：发布包现含 `sdk/` 并以通配符 `exports` 暴露 `./sdk/*`，`scripts/build_node.ts` 拷贝时剔除 `*_test.ts`；`src/agentruntime/plugin/published_contract_test.ts` 用真 bundle 证明装/发现/信任/移除全链，CI 在构建后跑它。
 
 
 ## 12. WebUI 专题：移植样式与结构，接口按 opensac 规则重新对接
@@ -271,7 +274,7 @@ dogfood 判定标准：内置功能的接入代码与第三方插件接入代码
 | W1 token + primitives | `--osa-*` token 落地；46 个 primitives 机械复制，仅改写三处 dsh 包依赖；vendored 目录附 README（来源/用途/更新程序，对齐 `busybox_assets` 惯例） | 组件预览屏（storyboard）独立于 Core 渲染 |
 | W2 对话屏 | ChatView/输入区/消息队列/草稿 + `run.events.subscribe/replay` 映射表逐事件实现 | 历史会话与进行中 Run 的渲染与 TUI 同源一致 |
 | W3 拦截屏 | Approval/Question 对话框（含 replay）、retry/compaction 事件卡、plan 视图 | 断连重连后挂起决策可恢复且与 TUI 裁决一致 |
-| W4 周边 | 会话列表/侧栏/设置/模型选择 + 管理面 | Core 协议补齐对应方法族 |
+| W4 周边 | 会话列表/侧栏/设置/模型选择 + 管理面 | Core 协议补齐对应方法族；浏览器可只经协议驱动这些面（e2e 用 WebUI 自己的客户端打穿真 Core） |
 
 **W0 已完成（2026-10-14，PASS）**。spike 位于仓外 `/tmp/osac-w0-spike`，结论摘要：
 
@@ -282,8 +285,8 @@ dogfood 判定标准：内置功能的接入代码与第三方插件接入代码
 **W0 暴露的四项前置问题（已回填本节，作为 W1+/P2 验收的一部分）**：
 
 - **(W2 必修) 事件映射表必须从 canonical 常量生成**，禁止手抄数字/字符串字面量：EventType 是数字且存在别名，spike 首版就写错过编号。修复方向：`sdk/` 导出 EventType 常量供前端 import，架构守卫增加"前端源码禁裸事件号"检查。
-- **(W2 设计点) 浏览器 WebSocket 无法携带 Authorization 头**，而 Core `/events` 只认 header（密码不进 URL 是正确设计，不动）。生产方案定为一次性短时效 ticket 换 WS 会话（query 传 ticket 而非密码），列入 WebUI 实施提案评审；开发期可用同源代理注头。
-- **(P2 前必验) 双身份陷阱**：`resolveClientIdentity` 按连接派生身份，浏览器的 RPC-channel subscribe 与 WS upgrade 可能被算成两个 client，触发 dispatcher 的 `duplicate Core subscription attribution`。正式 WebUI 必须在所有调用上带显式 client id header；这是"协议面先稳再开插件装载"的又一理由。
+- **(W2 设计点 → W5 已解决) 浏览器 WebSocket 无法携带 Authorization 头**，而 Core `/events` 只认 header（密码不进 URL 是正确设计，不动）。生产方案是一次性短时效 ticket 换 WS 会话（query 传 ticket 而非密码），已落地：`core.ticket` 只能给调用连接自己的身份签发，upgrade 消费后即失效，Node 与浏览器客户端共用同一条降级路径（详见 `docs/notes/w5-ws-ticket-and-packaging.md`）。遗留的是浏览器如何取得密码（登录面），不是 ticket 本身。
+- **(W2/W4 必修 → 已解决) 双身份陷阱**：`resolveClientIdentity` 按连接派生身份，浏览器的 RPC-channel subscribe 与 WS upgrade 可能被算成两个 client，触发 dispatcher 的 `duplicate Core subscription attribution`。已落地：WebUI `CoreClient` 在每次 RPC 上带 `x-opensac-client-id`，upgrade 以 `opensac-client-id.<id>` 子协议携带同一身份，ticket 也绑该身份；`webui/src/core_client.e2e_test.ts` 用真 Core 断言"显式身份只被归因一次"、匿名连接另得一个身份（即失败形态本身），`management.e2e_test.ts` 再以建会话→prompt→列表→设置补丁的多通道序列证明一个 tab 始终是一个 client。
 - **(记录，不在 WebUI 修) 终态可能双 `run_finished`**（业务失败 + "execution is not active" 清理各一条），与"每 run 恰一终态"的 canonical 约定相悖。spike 观测到一例，UI 取首个即可无害；Runtime 侧另立核查项。
 
 **与 §10 的顺序关系**：WebUI 不依赖插件通道（P1/P2），只依赖 `opensac-core-runtime-design.md` 的 Core 协议与事件流就绪，可与 P1 并行；W0/W1 是纯移植，可最先启动。

@@ -49,6 +49,15 @@ const ASSETS: readonly string[] = [
   "src/stats/opensac-small.ico",
   "src/context/tokenizerdata",
   "src/platform/busybox_assets",
+  // The WebUI bundle the `opensac web` entry serves. It is a build artifact of
+  // `npm run webui:storyboard`; shipping it is what makes an installed CLI able
+  // to serve the WebUI at all, instead of reporting a missing bundle.
+  "webui/dist",
+  // The public SDK a third-party plugin compiles against. Proposal §11 risk 5
+  // asked for this to be verified before P2: a plugin author must be able to
+  // depend on `opensac/sdk/plugin` from the published package, not on a path in
+  // this repository, or "one published SDK" is only true for in-repo code.
+  "sdk",
 ];
 
 const REPO_DIR = resolve(fromFileUrl(new URL("..", import.meta.url)));
@@ -71,7 +80,23 @@ export function nodePackageJson(version: string, name = NODE_PACKAGE_NAME) {
     keywords: ["ai", "coding", "assistant", "terminal", "cli", "agent", "llm"],
     engines: { node: ">=22.18.0" },
     bin: { opensac: "bin/opensac.js" },
-    files: ["bin/", "stats/", "context/", "platform/", "README.md"],
+    files: [
+      "bin/",
+      "stats/",
+      "context/",
+      "platform/",
+      "webui/",
+      "sdk/",
+      "README.md",
+    ],
+    // Additive subpaths: the CLI stays the default export, and the public SDK
+    // and the served WebUI stay reachable without opening the whole package up.
+    exports: {
+      ".": "./bin/opensac.js",
+      "./sdk/*": "./sdk/*",
+      "./webui/*": "./webui/*",
+      "./package.json": "./package.json",
+    },
     dependencies: {
       "@jsquash/webp": "^1",
       imagescript: "^1",
@@ -83,27 +108,66 @@ export function nodePackageJson(version: string, name = NODE_PACKAGE_NAME) {
   };
 }
 
-async function copyResource(src: string, dest: string): Promise<void> {
+/**
+ * The resource copies one package build performs, as `from`/`to` pairs.
+ *
+ * A `src/` prefix is stripped so the published layout puts a resource at the
+ * package root (`src/stats/dashboard.html` → `stats/dashboard.html`), which is
+ * where `resourceUrl` resolves it from the bundle. Everything else keeps its
+ * repository-relative path, which is how `webui/dist` lands at
+ * `<package>/webui/dist` for the `opensac web` entry.
+ */
+export function assetCopies(
+  repoDir: string,
+  outDir: string,
+): Array<{ from: string; to: string }> {
+  return ASSETS.map((rel) => {
+    const relativeToRoot = rel.startsWith("src/")
+      ? rel.slice("src/".length)
+      : rel;
+    return {
+      from: join(repoDir, rel),
+      to: join(outDir, relativeToRoot),
+    };
+  });
+}
+
+/** Copies `ASSETS` to the package root (stripping the leading `src/`). */
+export async function copyAssets(
+  repoDir: string,
+  outDir: string,
+): Promise<void> {
+  for (const copy of assetCopies(repoDir, outDir)) {
+    await copyResource(copy.from, copy.to, copy.from === join(repoDir, "sdk"));
+  }
+}
+
+/**
+ * Copies one asset tree. `skipTests` drops this repository's test files from the
+ * copy: the published SDK ships the contract a plugin compiles against, not the
+ * suite that guards it — a plugin author installing the package should not
+ * receive another project's tests.
+ */
+async function copyResource(
+  src: string,
+  dest: string,
+  skipTests = false,
+): Promise<void> {
+  if (skipTests && src.endsWith("_test.ts")) return;
   const info = await nodeRuntime.stat(src).catch(() => null);
   if (info === null) return;
   if (info.isDirectory) {
     await nodeRuntime.mkdir(dest, { recursive: true });
     for await (const entry of nodeRuntime.readDir(src)) {
-      await copyResource(join(src, entry.name), join(dest, entry.name));
+      await copyResource(
+        join(src, entry.name),
+        join(dest, entry.name),
+        skipTests,
+      );
     }
   } else {
     await nodeRuntime.mkdir(dirname(dest), { recursive: true });
     await nodeRuntime.copyFile(src, dest);
-  }
-}
-
-/** Copies `ASSETS` to the package root (stripping the leading `src/`). */
-async function copyAssets(): Promise<void> {
-  for (const rel of ASSETS) {
-    const relativeToRoot = rel.startsWith("src/")
-      ? rel.slice("src/".length)
-      : rel;
-    await copyResource(join(REPO_DIR, rel), join(OUT_DIR, relativeToRoot));
   }
 }
 
@@ -151,7 +215,7 @@ async function main(): Promise<void> {
   });
 
   await nodeRuntime.chmod(OUT_BIN, 0o755);
-  await copyAssets();
+  await copyAssets(REPO_DIR, OUT_DIR);
   await nodeRuntime.copyFile(
     join(REPO_DIR, "README.md"),
     join(OUT_DIR, "README.md"),

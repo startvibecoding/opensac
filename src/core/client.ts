@@ -20,6 +20,7 @@ import {
   CORE_RUNTIME_METHODS,
 } from "./runtime_protocol.ts";
 import { type CoreRegistration, CoreRegistry } from "./registry.ts";
+import { CORE_TICKET_PARAM, type CoreTicketResult } from "./ticket.ts";
 import {
   CORE_METHODS,
   type CoreHealth,
@@ -700,7 +701,7 @@ export class CoreClient {
   async connectEvents(signal?: AbortSignal): Promise<CoreEventConnection> {
     const requestSignal = combineAbortSignals(this.#signal, signal);
     let connection = await this.#requireConnection(requestSignal);
-    let url = eventsUrl(connection.url);
+    let url = await this.#eventSocketUrl(connection.url, requestSignal);
     let socket: WebSocket;
     const openSocket = async (endpoint: string): Promise<WebSocket> => {
       const next = new WebSocket(endpoint);
@@ -726,14 +727,20 @@ export class CoreClient {
     // literal, so it resolves the endpoint through this closure.
     const resolveEndpoint = (): Promise<CoreConnection> =>
       this.#resolveReplacementConnection(requestSignal);
+    // Re-dials onto the replacement Core with a fresh ticket: the one that
+    // authorized the previous socket is spent by then, so a reconnect must mint
+    // a new one instead of replaying a dead credential.
+    const dialReplacement = async (): Promise<void> => {
+      connection = await resolveEndpoint();
+      url = await this.#eventSocketUrl(connection.url, requestSignal);
+    };
     try {
       socket = await openSocket(url);
     } catch {
       // The Core may have been replaced between discovery and this dial (a
       // concurrent `opensac core restart`): resolve the registered endpoint
       // once more and dial the replacement before giving up.
-      connection = await resolveEndpoint();
-      url = eventsUrl(connection.url);
+      await dialReplacement();
       socket = await openSocket(url);
     }
 
@@ -890,8 +897,7 @@ export class CoreClient {
         // The Core may have restarted onto another endpoint while the socket
         // was down; resolve the registered endpoint again instead of redialing
         // the URL from before the restart.
-        connection = await resolveEndpoint();
-        url = eventsUrl(connection.url);
+        await dialReplacement();
         const next = await openSocket(url);
         socket = next;
         closed = false;
@@ -913,6 +919,47 @@ export class CoreClient {
       },
     };
     return connectionObject;
+  }
+
+  /**
+   * Resolves the `/events` endpoint for one Core, authenticated when it must be.
+   *
+   * A WebSocket upgrade cannot carry an Authorization header — the browser
+   * constructor accepts none, and neither does Node's global `WebSocket` — so an
+   * authenticated Core is reached by exchanging the password once over `/rpc` for
+   * a single-use, short-lived ticket (`core.ticket`) and presenting it as a query
+   * parameter (proposal §12.3 finding 2). The ticket is minted for this client's
+   * own identity, so the upgrade is attributed to the same client that already
+   * holds subscriptions on the RPC channel (finding 3).
+   *
+   * The exchange is best-effort on purpose: a Core that predates `core.ticket`,
+   * or one with authentication disabled, still gets the plain endpoint it always
+   * got. Only a genuinely authenticated Core rejects the bare upgrade, which is
+   * the pre-existing behavior rather than a new failure mode.
+   */
+  async #eventSocketUrl(
+    baseUrl: string,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    const endpoint = eventsUrl(baseUrl);
+    if (this.#selectedPassword === undefined) return endpoint;
+    let ticket: CoreTicketResult;
+    try {
+      ticket = await this.call<CoreTicketResult>(
+        CORE_METHODS.ticket,
+        { clientId: this.#clientId },
+        signal,
+      );
+    } catch {
+      return endpoint;
+    }
+    if (typeof ticket?.ticket !== "string" || ticket.ticket === "") {
+      return endpoint;
+    }
+    const separator = endpoint.includes("?") ? "&" : "?";
+    return `${endpoint}${separator}${CORE_TICKET_PARAM}=${encodeURIComponent(
+      ticket.ticket,
+    )}`;
   }
 
   /**

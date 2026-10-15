@@ -6,6 +6,7 @@
 // and daemon mode (`Client.connect`).
 
 export {
+  BROWSER_TOOL_CONTRIBUTION,
   BrowserTool,
   clientOptions,
   cookieFromParams,

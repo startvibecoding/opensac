@@ -1,21 +1,33 @@
 //
 // `BuildRegistry` is the only registry-construction API for non-test adapters:
 // it creates the base registry and applies explicit adapter tool policy while
-// the Runtime owns sandbox, workdir, and lifecycle. `MCPPolicy` describes
-// adapter-specific MCP transport behavior while the Runtime owns client
-// connection and release (the `connectMCP` methods live on SessionRuntime).
+// the Runtime owns sandbox, workdir, and lifecycle. Adapter tools arrive as
+// named `RegistryContribution`s (the one registration door shared with future
+// plugins). `MCPPolicy` describes adapter-specific MCP
+// transport behavior while the Runtime owns client connection and release (the
+// `connectMCP` methods live on SessionRuntime).
 
-import { registerTool as registerBrowserTool } from "../browser/mod.ts";
+import { BROWSER_TOOL_CONTRIBUTION } from "../browser/mod.ts";
 import { type MCPServer, mcpServerEnabled } from "../config/mcp.ts";
 import { isPlanToolEnabled, type Settings } from "../config/settings.ts";
 import { type Callbacks, type Client, closeClients } from "../mcp/mcp.ts";
 import type { Manager as SandboxManager } from "../sandbox/sandbox.ts";
 import type { Manager as SkillsManager } from "../skills/mod.ts";
+import {
+  installRegistryContributions,
+  type RegistryContribution,
+} from "../tools/contribution.ts";
 import { createRegistry, type Registry } from "../tools/tool.ts";
 import { SkillRefTool } from "../tools/skill_ref.ts";
 
-/** An adapter policy callback for tools not yet expressible as capabilities. */
-export type RegistryMutator = (registry: Registry) => void;
+// The contribution door is re-exported here so `agentruntime` stays the single
+// Runtime surface adapters and the future PluginHost import from.
+export {
+  installRegistryContributions,
+  orderedContributions,
+  type RegistryContribution,
+  RegistryContributionScope,
+} from "../tools/contribution.ts";
 
 /** Controls shared registry construction without letting adapters own it. */
 export interface RegistryPolicy {
@@ -23,7 +35,8 @@ export interface RegistryPolicy {
   enablePlanTool?: boolean;
   skillsMgr?: SkillsManager;
   browser: boolean;
-  mutators?: RegistryMutator[];
+  /** Named, reversible tool contributions (the one registration door). */
+  contributions?: readonly RegistryContribution[];
 }
 
 /**
@@ -54,13 +67,14 @@ export function buildRegistry(
   if (policy.skillsMgr !== null && policy.skillsMgr !== undefined) {
     registry.register(new SkillRefTool(policy.skillsMgr));
   }
+  // The browser tool is a built-in contribution, not a hardcoded branch: it
+  // goes through the same named door as every adapter and (later) plugin
+  // contribution, so enabling/disabling the capability is one register/release
+  // pair with a stable id.
   if (policy.browser) {
-    registerBrowserTool(registry);
+    installRegistryContributions(registry, [BROWSER_TOOL_CONTRIBUTION]);
   }
-  for (const mutate of policy.mutators ?? []) {
-    if (mutate === null || mutate === undefined) continue;
-    mutate(registry);
-  }
+  installRegistryContributions(registry, policy.contributions);
   return registry;
 }
 

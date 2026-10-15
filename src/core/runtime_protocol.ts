@@ -47,6 +47,7 @@ export const CORE_RUNTIME_METHODS = {
   runCancel: "run.cancel",
   runEventsSubscribe: "run.events.subscribe",
   runEventsReplay: "run.events.replay",
+  decisionList: "decision.list",
   approvalRequest: "approval.request",
   approvalResolve: "approval.resolve",
   questionRequest: "question.request",
@@ -323,6 +324,54 @@ export function parseRunParams(
   return sessionId === undefined || runId === undefined
     ? undefined
     : { sessionId, runId };
+}
+
+/**
+ * Parses one decision-listing request: the session is required, the run is
+ * optional. A blank `runId` means "not supplied", so the projection covers every
+ * pending decision of the session instead of being silently scoped to a run id
+ * that cannot match anything.
+ */
+export function parseDecisionListParams(
+  params: CoreRpcParams | undefined,
+): { sessionId: string; runId: string } | undefined {
+  const object = runtimeParamsObject(params);
+  if (object === undefined) return undefined;
+  const sessionId = requiredString(object, "sessionId");
+  const runId = optionalString(object, "runId");
+  if (sessionId === undefined || runId === null) return undefined;
+  const trimmed = (runId ?? "").trim();
+  return trimmed === ""
+    ? { sessionId, runId: "" }
+    : { sessionId, runId: trimmed };
+}
+
+/** Parses one approval answer (client-driven resolution of a pending decision). */
+export function parseApprovalResolveParams(
+  params: CoreRpcParams | undefined,
+): { sessionId: string; requestId: string; approved: boolean } | undefined {
+  const object = runtimeParamsObject(params);
+  if (object === undefined) return undefined;
+  const sessionId = requiredString(object, "sessionId");
+  const requestId = requiredString(object, "requestId");
+  const approved = object.approved;
+  if (sessionId === undefined || requestId === undefined) return undefined;
+  if (typeof approved !== "boolean") return undefined;
+  return { sessionId, requestId, approved };
+}
+
+/** Parses one question answer (client-driven resolution of a pending decision). */
+export function parseQuestionResolveParams(
+  params: CoreRpcParams | undefined,
+): { sessionId: string; requestId: string; answer: string } | undefined {
+  const object = runtimeParamsObject(params);
+  if (object === undefined) return undefined;
+  const sessionId = requiredString(object, "sessionId");
+  const requestId = requiredString(object, "requestId");
+  const answer = object.answer;
+  if (sessionId === undefined || requestId === undefined) return undefined;
+  if (typeof answer !== "string") return undefined;
+  return { sessionId, requestId, answer };
 }
 
 export function parsePromptParams(params: CoreRpcParams | undefined):

@@ -27,6 +27,7 @@ const EXPECTED_INFO: CoreInfo = {
     CORE_METHODS.info,
     CORE_METHODS.shutdown,
     CORE_METHODS.clientsList,
+    CORE_METHODS.ticket,
     ...Object.values(CORE_RUNTIME_METHODS),
   ],
 };

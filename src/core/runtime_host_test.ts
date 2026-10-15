@@ -1,4 +1,3 @@
-/* eslint-disable @typescript-eslint/require-await */ // async fake runtime models the Promise-based Runtime seam
 import { runtime as nodeRuntime } from "../platform/runtime.ts";
 import {
   assert,
@@ -62,6 +61,7 @@ import {
 } from "./runtime_host.ts";
 import {
   type CoreExtensionHandler,
+  type CorePendingDecisionView,
   type CoreRuntimeEvent,
   type CoreRuntimeHostOptions,
   type CoreSessionRuntime,
@@ -70,6 +70,7 @@ import {
   testWithIsolatedConfig as test,
   withIsolatedConfig,
 } from "../test_helpers.ts";
+import { trustPlugin } from "../agentruntime/plugin/trust.ts";
 
 class FakeSessionRuntime implements CoreSessionRuntime {
   readonly sessionId: string;
@@ -93,6 +94,14 @@ class FakeSessionRuntime implements CoreSessionRuntime {
   async close(): Promise<void> {
     this.closed = true;
   }
+
+  pendingDecisions(): CorePendingDecisionView[] {
+    return [];
+  }
+
+  async resolveApproval(): Promise<void> {}
+
+  async resolveQuestion(): Promise<void> {}
 }
 
 class StreamingSessionRuntime implements CoreSessionRuntime {
@@ -134,6 +143,14 @@ class StreamingSessionRuntime implements CoreSessionRuntime {
   async cancelRun(_runId: string): Promise<void> {}
 
   async close(): Promise<void> {}
+
+  pendingDecisions(): CorePendingDecisionView[] {
+    return [];
+  }
+
+  async resolveApproval(): Promise<void> {}
+
+  async resolveQuestion(): Promise<void> {}
 }
 
 function seedFailedDelivery(
@@ -3165,3 +3182,130 @@ test("openSession scoped to the caller directory resolves a foreign Core startup
     }
   });
 });
+
+test("Core plugin projection reports discovery, trust, and loaded state", async () => {
+  await withIsolatedConfig(async () => {
+    const workDir = await nodeRuntime.makeTempDir({
+      prefix: "opensac-core-plugins-",
+    });
+    try {
+      const configDir = nodeRuntime.env.get("OPENSAC_DIR") ?? "";
+      writePluginPackage(
+        join(configDir, "plugins", "acme.search"),
+        "acme.search",
+        ["tools", "hooks"],
+        ["beforeToolCall"],
+      );
+      trustPlugin("acme.search", "global");
+      // A project package nobody trusted: discovered, never loaded.
+      writePluginPackage(
+        join(workDir, ".opensac", "plugins", "acme.untrusted"),
+        "acme.untrusted",
+        ["tools"],
+        undefined,
+      );
+
+      const settings = defaultSettings();
+      settings.sessionDir = join(configDir, "sessions");
+      const host = await createCoreRuntimeHost({
+        source: SOURCE_TUI,
+        workDir,
+        settings,
+        providerName: "",
+        modelID: "",
+        dependencies: createProductionCoreRuntimeDependencies(settings),
+      });
+      try {
+        const discovered = (await host.plugins?.()) ?? [];
+        assertEquals(
+          discovered.map((view) => [
+            view.id,
+            view.source,
+            view.trusted,
+            view.enabled,
+            view.loaded,
+          ]),
+          [
+            ["acme.untrusted", "project", false, true, false],
+            ["acme.search", "global", true, true, false],
+          ],
+        );
+        assertEquals(discovered[1]?.contributes, ["tools", "hooks"]);
+        assertEquals(discovered[1]?.hooks, ["beforeToolCall"]);
+        assertEquals(discovered[1]?.reason, "");
+
+        // Building a session's runtime opens the plugin door, so the trusted
+        // package is reported loaded while the untrusted one is not.
+        const session = await host.createSession({ workDir });
+        await host.listSessionSkills({ sessionId: session.sessionId });
+        const loaded = (await host.plugins?.()) ?? [];
+        assertEquals(
+          loaded.map((view) => [view.id, view.loaded]),
+          [
+            ["acme.untrusted", false],
+            ["acme.search", true],
+          ],
+        );
+
+        // The management surface forwards the same projection.
+        const handler = createProductionCoreExtensionHandler(settings, {
+          pluginProjection: async () => (await host.plugins?.()) ?? [],
+        });
+        const listed = (await handler(
+          "manage.plugins.list",
+          {},
+          new AbortController().signal,
+        )) as { available: boolean; plugins: Array<{ id: string }> };
+        assertEquals(listed.available, true);
+        assertEquals(
+          listed.plugins.map((plugin) => plugin.id),
+          ["acme.untrusted", "acme.search"],
+        );
+
+        // Without a projection the method says so instead of claiming none.
+        const bare = createProductionCoreExtensionHandler(settings);
+        assertEquals(
+          await bare("manage.plugins.list", {}, new AbortController().signal),
+          { plugins: [], issues: [], available: false },
+        );
+      } finally {
+        await host.close();
+      }
+    } finally {
+      await nodeRuntime.remove(workDir, { recursive: true });
+    }
+  });
+});
+
+/** Writes one minimal plugin package directory. */
+function writePluginPackage(
+  dir: string,
+  id: string,
+  contributes: string[],
+  hooks: string[] | undefined,
+): void {
+  nodeRuntime.mkdirSync(dir, { recursive: true });
+  nodeRuntime.writeTextFileSync(
+    join(dir, "package.json"),
+    `${JSON.stringify(
+      {
+        name: `@acme/${id}`,
+        version: "1.0.0",
+        type: "module",
+        opensac: {
+          id,
+          entry: "./plugin.ts",
+          apiVersion: 1,
+          contributes,
+          ...(hooks === undefined ? {} : { hooks }),
+        },
+      },
+      null,
+      2,
+    )}\n`,
+  );
+  nodeRuntime.writeTextFileSync(
+    join(dir, "plugin.ts"),
+    ["export function register() {}", ""].join("\n"),
+  );
+}

@@ -10,9 +10,11 @@ import {
   CORE_RUNTIME_METHODS,
   CoreSessionNotResidentError,
   parseAgentParams,
+  parseApprovalResolveParams,
   parseCapabilitySetParams,
   parseConfigParams,
   parseContextUpdateParams,
+  parseDecisionListParams,
   parseDelegateParams,
   parseEnvUpdateParams,
   parseEsmCommandParams,
@@ -22,6 +24,7 @@ import {
   parsePrepareParams,
   parsePromptParams,
   parseProviderValidateParams,
+  parseQuestionResolveParams,
   parseRunParams,
   parseSessionCreateParams,
   parseSessionIdParams,
@@ -362,6 +365,25 @@ export class CoreRuntimeDispatcher {
         if (input === undefined) throw invalidParams();
         return this.#events.replay(input.sessionId, input.runId, input.cursor);
       }
+      case CORE_RUNTIME_METHODS.decisionList: {
+        const input = parseDecisionListParams(params);
+        if (input === undefined) throw invalidParams();
+        // Wrapped like the other projection lists (`core.clients.list`), so the
+        // wire shape can grow without breaking a front end.
+        return { decisions: await this.#host.pendingDecisions(input) };
+      }
+      case CORE_RUNTIME_METHODS.approvalResolve: {
+        const input = parseApprovalResolveParams(params);
+        if (input === undefined) throw invalidParams();
+        await this.#host.resolveApproval(input);
+        return null;
+      }
+      case CORE_RUNTIME_METHODS.questionResolve: {
+        const input = parseQuestionResolveParams(params);
+        if (input === undefined) throw invalidParams();
+        await this.#host.resolveQuestion(input);
+        return null;
+      }
       default: {
         if (isExtensionMethod(method)) {
           const extension = this.#host.extension;
@@ -392,11 +414,15 @@ class CoreDispatchError extends Error {
   }
 }
 
+/**
+ * Extension methods are the additive management surface (`manage.*` and friends).
+ * Decisions are not here: `approval.*`/`question.*` are first-class Runtime Host
+ * methods dispatched above, because pending-decision state is session/run state
+ * the Runtime owns, not a stateless management document.
+ */
 function isExtensionMethod(method: string): boolean {
   return (
     method === "doctor" ||
-    method.startsWith("approval.") ||
-    method.startsWith("question.") ||
     method.startsWith("attachment.") ||
     method.startsWith("project.") ||
     method.startsWith("manage.")

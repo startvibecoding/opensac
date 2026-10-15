@@ -1601,6 +1601,9 @@ export class TUISession implements CommandHost {
 
   /** Surfaces one Core-requested decision through the standard panel path. */
   #handleDecisionRequest(request: TUIDecisionRequest): void {
+    // The Runtime's deadline is recorded before the panel is built, so the
+    // approval view shows the instant the Core will auto-reject at.
+    this.controller.noteDecisionDeadline(request.requestId, request.expiresAt);
     if (request.kind === "approval") {
       this.controller.handleAgentEvent({
         type: EVENT_TOOL_APPROVAL_REQUEST,

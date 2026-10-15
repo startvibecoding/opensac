@@ -198,6 +198,23 @@ export interface SkillsSettings {
   disabled?: string[];
 }
 
+/**
+ * One declared plugin (`settings.json` `plugins` array). Declaration is the
+ * last overlay layer: it can point at an out-of-tree package path and can
+ * enable or disable a plugin discovered from the global or project plugin
+ * directory. It never carries code.
+ */
+export interface PluginSettingsEntry {
+  /** Plugin id; must match the package's manifest id. */
+  id: string;
+  /** Optional absolute or `~`-relative path to the plugin package directory. */
+  path?: string;
+  /** Explicit enable/disable; absent falls back to discovery presence. */
+  enabled?: boolean;
+  /** Pinned API version; absent accepts anything the host supports. */
+  api?: number;
+}
+
 export interface CompactionSettings {
   enabled: boolean;
   reserveTokens: number;
@@ -232,6 +249,28 @@ export interface ApprovalSettings {
   confirmBeforeWrite?: boolean;
 }
 
+/**
+ * How long a pending approval/question waits for a human before the Runtime
+ * terminalizes it (proposal §12.2.4). A negative value disables the deadline
+ * entirely; zero or absent means "use the product default".
+ */
+export interface DecisionSettings {
+  timeoutMs?: number;
+}
+
+/**
+ * Host-side guards for contributed plugin hooks (proposal §6.5). Every field is
+ * an invariant the host enforces instead of trusting plugin code to keep it.
+ */
+export interface PluginPolicySettings {
+  /** Per-hook execution budget in ms; a negative value disables the budget. */
+  hookTimeoutMs?: number;
+  /** Maximum serialized size of one hook's returned decision. */
+  hookResultMaxChars?: number;
+  /** Maximum serialized size of the context projected into one hook. */
+  hookContextMaxChars?: number;
+}
+
 export interface MaintenanceSettings {
   reclaimAttachmentStorage?: boolean;
   storageReconcileSchedule?: string;
@@ -258,6 +297,7 @@ export interface Settings {
   skillsDir?: string;
   skills?: SkillsSettings;
   skillHub?: SkillHubSettings;
+  plugins?: PluginSettingsEntry[];
   compaction?: CompactionSettings;
   sandbox?: SandboxSettings;
   sessionDir?: string;
@@ -266,6 +306,8 @@ export interface Settings {
   theme?: string;
   retry?: RetrySettings;
   approval?: ApprovalSettings;
+  decision?: DecisionSettings;
+  pluginPolicy?: PluginPolicySettings;
   maintenance?: MaintenanceSettings;
   updateCheck?: boolean;
 }
@@ -756,6 +798,20 @@ function jsonApproval(a: ApprovalSettings): Record<string, unknown> {
   return o;
 }
 
+function jsonDecision(d: DecisionSettings): Record<string, unknown> {
+  const o: Record<string, unknown> = {};
+  put(o, "timeoutMs", d.timeoutMs);
+  return o;
+}
+
+function jsonPluginPolicy(p: PluginPolicySettings): Record<string, unknown> {
+  const o: Record<string, unknown> = {};
+  put(o, "hookTimeoutMs", p.hookTimeoutMs);
+  put(o, "hookResultMaxChars", p.hookResultMaxChars);
+  put(o, "hookContextMaxChars", p.hookContextMaxChars);
+  return o;
+}
+
 function jsonMaintenance(m: MaintenanceSettings): Record<string, unknown> {
   const o: Record<string, unknown> = {};
   put(o, "reclaimAttachmentStorage", m.reclaimAttachmentStorage);
@@ -806,6 +862,15 @@ function jsonSettings(s: Settings): Record<string, unknown> {
     const j = jsonSkillHub(s.skillHub);
     if (!isEmptyValue(j)) o.skillHub = j;
   }
+  if (s.plugins !== undefined && s.plugins.length > 0) {
+    o.plugins = s.plugins.map((entry) => {
+      const j: Record<string, unknown> = { id: entry.id };
+      putNonEmpty(j, "path", entry.path);
+      put(j, "enabled", entry.enabled);
+      put(j, "api", entry.api);
+      return j;
+    });
+  }
   o.compaction = jsonCompaction(
     s.compaction ?? { enabled: false, reserveTokens: 0, keepRecentTokens: 0 },
   );
@@ -820,6 +885,14 @@ function jsonSettings(s: Settings): Record<string, unknown> {
     s.retry ?? { enabled: false, maxRetries: 0, baseDelayMs: 0 },
   );
   o.approval = jsonApproval(s.approval ?? {});
+  if (s.decision !== undefined) {
+    const j = jsonDecision(s.decision);
+    if (!isEmptyValue(j)) o.decision = j;
+  }
+  if (s.pluginPolicy !== undefined) {
+    const j = jsonPluginPolicy(s.pluginPolicy);
+    if (!isEmptyValue(j)) o.pluginPolicy = j;
+  }
   if (s.maintenance !== undefined) {
     const j = jsonMaintenance(s.maintenance);
     if (!isEmptyValue(j)) o.maintenance = j;
@@ -855,6 +928,10 @@ const SETTINGS_SCALAR_KEYS = new Set([
   "theme",
   "updateCheck",
 ]);
+
+const SETTINGS_ARRAY_KEYS: Record<string, Set<string>> = {
+  plugins: new Set(["id", "path", "enabled", "api"]),
+};
 
 const SETTINGS_OBJECT_KEYS: Record<string, Set<string>> = {
   toolExecution: new Set(["mode", "maxConcurrency"]),
@@ -907,6 +984,12 @@ const SETTINGS_OBJECT_KEYS: Record<string, Set<string>> = {
   ]),
   retry: new Set(["enabled", "maxRetries", "baseDelayMs"]),
   approval: new Set(["bashWhitelist", "bashBlacklist", "confirmBeforeWrite"]),
+  decision: new Set(["timeoutMs"]),
+  pluginPolicy: new Set([
+    "hookTimeoutMs",
+    "hookResultMaxChars",
+    "hookContextMaxChars",
+  ]),
   maintenance: new Set([
     "reclaimAttachmentStorage",
     "storageReconcileSchedule",
@@ -990,6 +1073,31 @@ function mergeObjectInto(
 }
 
 /**
+ * Parses a settings array field. Entries are objects whose recognized keys are
+ * copied through; an unrecognized entry shape is dropped rather than trusted.
+ */
+function parseArrayInto(
+  target: unknown[] | undefined,
+  raw: unknown,
+  keys: Set<string>,
+): unknown[] {
+  if (!Array.isArray(raw)) return target ?? [];
+  const out: unknown[] = [];
+  for (const item of raw) {
+    if (item === null || typeof item !== "object" || Array.isArray(item))
+      continue;
+    const entry: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(item as Record<string, unknown>)) {
+      if (!keys.has(k) || v === null || v === undefined) continue;
+      entry[k] = v;
+    }
+    if (typeof entry["id"] !== "string") continue;
+    out.push(entry);
+  }
+  return out;
+}
+
+/**
  * Parses `data` over `base` and returns a new Settings value. Mirrors the Go
  * custom UnmarshalJSON: providers merge per-entry, nested objects merge
  * field-by-field, and explicit JSON keys are recorded for merge semantics.
@@ -1022,6 +1130,16 @@ export function parseSettings(
         v,
         objectKeys,
       );
+      continue;
+    }
+    const arrayKeys = SETTINGS_ARRAY_KEYS[k];
+    if (arrayKeys) {
+      (result as Record<string, unknown>)[k] = parseArrayInto(
+        (result as Record<string, unknown>)[k] as unknown[] | undefined,
+        v,
+        arrayKeys,
+      );
+      continue;
     }
   }
 

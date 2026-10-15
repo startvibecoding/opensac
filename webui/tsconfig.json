@@ -1,0 +1,37 @@
+{
+  "compilerOptions": {
+    "target": "ES2024",
+    "lib": ["ES2024", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "allowImportingTsExtensions": true,
+    "verbatimModuleSyntax": true,
+    "noEmit": true,
+    "strict": true,
+    "exactOptionalPropertyTypes": false,
+    "noUncheckedIndexedAccess": false,
+    "skipLibCheck": true,
+    "esModuleInterop": true,
+    "allowSyntheticDefaultImports": true,
+    "forceConsistentCasingInFileNames": true,
+    "resolveJsonModule": true,
+    "jsx": "react-jsx",
+    "types": ["node"],
+    "paths": {
+      "@deepseek-ai/dsh-util-workspace-path": [
+        "./vendored/utils/workspace-path/index.ts"
+      ],
+      "@deepseek-ai/dsh-util-code-language": [
+        "./vendored/utils/code-language/index.ts"
+      ]
+    }
+  },
+  "include": [
+    "types/**/*.d.ts",
+    "src/**/*.ts",
+    "src/**/*.tsx",
+    "storyboard/**/*.ts",
+    "storyboard/**/*.tsx"
+  ],
+  "exclude": ["src/**/*.e2e_test.ts"]
+}

@@ -860,6 +860,12 @@ function projectDecisionRequest(
   const sessionId =
     typeof params.sessionId === "string" ? params.sessionId : "";
   const runId = typeof params.runId === "string" ? params.runId : "";
+  // The Runtime's own deadline, projected verbatim: the front end shows what the
+  // Core enforces instead of inventing a countdown of its own.
+  const expiresAt =
+    typeof params.expiresAt === "string" && params.expiresAt !== ""
+      ? params.expiresAt
+      : undefined;
   if (request.method === "approval.request") {
     const requestId =
       typeof params.approvalId === "string"
@@ -873,6 +879,7 @@ function projectDecisionRequest(
       toolName:
         typeof params.approvalTool === "string" ? params.approvalTool : "",
       ...(isRecord(params.approvalArgs) ? { args: params.approvalArgs } : {}),
+      ...(expiresAt === undefined ? {} : { expiresAt }),
     };
   }
   if (request.method === "question.request") {
@@ -896,6 +903,7 @@ function projectDecisionRequest(
       ...(typeof params.questionContext === "string"
         ? { context: params.questionContext }
         : {}),
+      ...(expiresAt === undefined ? {} : { expiresAt }),
     };
   }
   return undefined;

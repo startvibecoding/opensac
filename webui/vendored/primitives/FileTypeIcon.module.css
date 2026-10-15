@@ -1,0 +1,50 @@
+.icon {
+  /* The design platform has no violet token matching the supplied image/video artwork. */
+  --osa-file-type-violet: rgb(139, 118, 246);
+
+  color: var(--osa-file-type-icon-color, var(--osa-file-type-default-color));
+}
+
+.code {
+  --osa-file-type-default-color: var(--osaw-static-deepseek-500);
+}
+
+.excel {
+  --osa-file-type-default-color: var(--osaw-static-green-500);
+}
+
+.folder {
+  --osa-file-type-default-color: var(--osaw-static-amber-400);
+}
+
+.html {
+  --osa-file-type-default-color: var(--osaw-static-deepseek-500);
+}
+
+.image {
+  --osa-file-type-default-color: var(--osa-file-type-violet);
+}
+
+.markdown {
+  --osa-file-type-default-color: var(--osaw-static-deepseek-500);
+}
+
+.other {
+  --osa-file-type-default-color: var(--osaw-static-neutral-bluish-300);
+}
+
+.pdf {
+  --osa-file-type-default-color: var(--osaw-static-red-600);
+}
+
+.ppt {
+  --osa-file-type-default-color: var(--osaw-static-amber-500);
+}
+
+.video {
+  --osa-file-type-default-color: var(--osa-file-type-violet);
+}
+
+.word {
+  --osa-file-type-default-color: var(--osaw-static-deepseek-450);
+}

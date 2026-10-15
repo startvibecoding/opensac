@@ -1,0 +1,61 @@
+/*
+ * Storyboard chrome only. The design tokens themselves live in the vendored
+ * theme sheets, imported by `src/styles.ts`; this file adds the page layout the
+ * preview needs and nothing else.
+ */
+:root {
+  color-scheme: light dark;
+  font-family: var(--osaw-font-family, system-ui, sans-serif);
+}
+
+body {
+  margin: 0;
+  background: var(--osaw-alias-bg-canvas, #101014);
+  color: var(--osaw-alias-label-primary, #f4f4f6);
+}
+
+.storyboard {
+  display: flex;
+  flex-direction: column;
+  gap: 32px;
+  padding: 32px;
+  max-width: 1080px;
+  margin: 0 auto;
+}
+
+.storyboard-header {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.storyboard-header h1 {
+  margin: 0;
+  font-size: 24px;
+}
+
+.storyboard-header p {
+  margin: 0;
+  opacity: 0.7;
+}
+
+.storyboard-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.storyboard-section h2 {
+  margin: 0;
+  font-size: 13px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  opacity: 0.6;
+}
+
+.storyboard-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
