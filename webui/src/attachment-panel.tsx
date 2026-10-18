@@ -1,23 +1,21 @@
-// The attachment panel (W4 follow-up): the files attached to one conversation.
+// The attachments overlay: the files and artifacts one conversation carries.
 //
 // The panel is a projection, not a store of its own: every row comes from the
 // Core's `attachment.list`, an upload goes through `attachment.store` into the
 // Runtime's own storage, and a download goes through `attachment.fetch`. The
-// browser never sees a storage path, never writes one, and never infers an
-// artifact from assistant text — a work-directory path becomes a deliverable only
-// through the Runtime-owned `publish_artifact` (AGENTS.md "One
-// attachment/artifact lifecycle").
+// browser never sees a storage path and never infers an artifact from assistant
+// text.
 //
-// One lifecycle, three states the Runtime owns: an uploaded file is `accepted`, a
-// published artifact is `generated`, and a stale row is `expired`. Uploaded files
-// and artifacts share one list because to a user they are the same thing: what
-// this conversation is carrying.
+// The panel chrome is dsh's settings panel (mask + centered panel); each row is
+// the vendored `FileCard` surface the composer uses for a pending file.
 
 import { useEffect, useRef, useSyncExternalStore } from "react";
 
-import { Button } from "../vendored/primitives/Button.tsx";
 import { StateDot } from "../vendored/primitives/StateDot.tsx";
 import { Tag } from "../vendored/primitives/Tag.tsx";
+import { IconCloseOutlineRegular } from "../vendored/primitives/icons/index.tsx";
+import fileCardCss from "../vendored/screens/attachment/FileCard.module.css";
+import settingsCss from "../vendored/screens/settings/SettingsRoot.module.css";
 import {
   attachmentStatusLabel,
   formatBytes,
@@ -28,110 +26,130 @@ import {
 export interface AttachmentPanelProps {
   store: AttachmentStore;
   /** Called when the user leaves the panel. */
-  onBack: () => void;
+  onClose: () => void;
 }
 
 /** Renders one session's attachments and the upload control. */
 export function AttachmentPanel({
   store,
-  onBack,
+  onClose,
 }: AttachmentPanelProps): React.ReactNode {
   const state = useSyncExternalStore(
     (listener) => store.subscribe(listener),
     () => store.getState(),
   );
   const fileInput = useRef<HTMLInputElement>(null);
-
-  // Opening the panel reads the list; the session id is what makes it one
-  // session's files rather than every file the Core has ever stored. The id is
-  // the only dependency that matters: re-reading on every render would loop.
   const sessionId = state.sessionId;
   useEffect(() => {
     void store.open(sessionId);
   }, [store, sessionId]);
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
 
   return (
-    <main className="attachments">
-      <header className="attachments-header">
-        <h1>Attachments</h1>
-        <Button variant="outline" type="button" onClick={onBack}>
-          Back to conversation
-        </Button>
-      </header>
-
-      {state.error !== "" && (
-        <p className="attachments-error" role="alert">
-          {state.error}
-        </p>
-      )}
-      {state.notice !== "" && (
-        <p className="attachments-notice">{state.notice}</p>
-      )}
-
-      <section className="attachments-upload">
-        <input
-          ref={fileInput}
-          type="file"
-          aria-label="Attach a file"
-          onChange={(event) => {
-            const file = event.target.files?.[0];
-            if (file === undefined) return;
-            void store.upload(file);
-            // Reset the control so choosing the same file twice still uploads.
-            event.target.value = "";
-          }}
-        />
-        <Button
-          variant="primary"
-          type="button"
-          disabled={state.uploading || state.sessionId === ""}
-          onClick={() => fileInput.current?.click()}
-        >
-          {state.uploading ? "Uploading…" : "Attach a file"}
-        </Button>
-      </section>
-
-      {state.loading ? (
-        <p className="attachments-empty">Loading attachments…</p>
-      ) : state.rows.length === 0 ? (
-        <p className="attachments-empty">No files attached to this session.</p>
-      ) : (
-        <ul className="attachments-list">
-          {state.rows.map((row) => (
-            <li key={row.attachmentId} className="attachments-row">
-              <StateDot state={row.status === "generated" ? "done" : "idle"} />
-              <span className="attachments-name">{row.filename}</span>
-              <Tag tone="quiet">{row.kind}</Tag>
-              <Tag tone={row.status === "generated" ? "success" : "quiet"}>
-                {attachmentStatusLabel(row.status)}
-              </Tag>
-              <span className="attachments-size">{formatBytes(row.size)}</span>
-              <Button
-                variant="outline"
-                type="button"
-                onClick={() => {
-                  void store
-                    .download(row.attachmentId)
-                    .then((url) => {
-                      const link = document.createElement("a");
-                      link.href = url;
-                      link.download = row.filename;
-                      link.click();
-                      URL.revokeObjectURL(url);
-                    })
-                    .catch(() => {
-                      // A failed download is a panel error, not a crash: the
-                      // Core refused or the row is gone.
-                      store.clearMessages();
-                    });
+    <div className={settingsCss.overlay} role="presentation">
+      <div className={settingsCss.mask} aria-hidden="true" onClick={onClose} />
+      <div className={settingsCss.panel} role="dialog" aria-modal="true">
+        <nav className={settingsCss.nav}>
+          <div className={settingsCss.navTitle}>Attachments</div>
+        </nav>
+        <div className={settingsCss.content}>
+          <div className={settingsCss.header}>
+            <div className={settingsCss.actions}>
+              <input
+                ref={fileInput}
+                type="file"
+                hidden
+                aria-label="Attach a file"
+                onChange={(event) => {
+                  const file = event.target.files?.[0];
+                  if (file === undefined) return;
+                  void store.upload(file);
+                  event.target.value = "";
                 }}
+              />
+              <button
+                type="button"
+                className={fileCardCss.body}
+                disabled={state.uploading || sessionId === ""}
+                onClick={() => fileInput.current?.click()}
               >
-                Download
-              </Button>
-            </li>
-          ))}
-        </ul>
-      )}
-    </main>
+                {state.uploading ? "Uploading…" : "Attach a file"}
+              </button>
+            </div>
+            <button
+              type="button"
+              className={settingsCss.close}
+              onClick={onClose}
+            >
+              <IconCloseOutlineRegular size={14} />
+              <span className={settingsCss.hiddenLabel}>Close</span>
+            </button>
+          </div>
+          <div className={settingsCss.options}>
+            {state.error !== "" && (
+              <p className={fileCardCss.meta} role="alert">
+                {state.error}
+              </p>
+            )}
+            {state.notice !== "" && (
+              <p className={fileCardCss.meta}>{state.notice}</p>
+            )}
+            {state.loading ? (
+              <p className={fileCardCss.meta}>Loading attachments…</p>
+            ) : state.rows.length === 0 ? (
+              <p className={fileCardCss.meta}>
+                No files attached to this session.
+              </p>
+            ) : (
+              <div>
+                {state.rows.map((row) => (
+                  <div className={fileCardCss.card} key={row.attachmentId}>
+                    <span className={fileCardCss.icon}>
+                      <StateDot
+                        state={row.status === "generated" ? "done" : "idle"}
+                      />
+                    </span>
+                    <span className={fileCardCss.body}>
+                      <span className={fileCardCss.name}>{row.filename}</span>
+                      <span className={fileCardCss.meta}>
+                        <Tag tone="quiet">{row.kind}</Tag>{" "}
+                        {attachmentStatusLabel(row.status)} ·{" "}
+                        {formatBytes(row.size)}
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      className={fileCardCss.retry}
+                      onClick={() => {
+                        void store
+                          .download(row.attachmentId)
+                          .then((url) => {
+                            const link = document.createElement("a");
+                            link.href = url;
+                            link.download = row.filename;
+                            link.click();
+                            URL.revokeObjectURL(url);
+                          })
+                          .catch(() => {
+                            store.clearMessages();
+                          });
+                      }}
+                    >
+                      Download
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
   );
 }

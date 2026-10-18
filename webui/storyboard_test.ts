@@ -15,6 +15,7 @@
 import { assertEquals, assert } from "../src/compat/assert.ts";
 import { fromFileUrl, join } from "../src/compat/path.ts";
 import { runtime as nodeRuntime } from "../src/platform/runtime.ts";
+import { homeDir } from "../src/platform/platform.ts";
 import { execFileSync } from "node:child_process";
 import { build } from "esbuild";
 import { test } from "#testing";
@@ -26,6 +27,26 @@ import {
 const repoRoot = fromFileUrl(new URL("../", import.meta.url));
 const storyboardDir = join(repoRoot, "webui", "storyboard");
 const outDir = join(repoRoot, "webui", "dist");
+
+/**
+ * The upstream checkout the vendoring script re-derives from. The byte-exact
+ * comparison is meaningful only where that checkout exists: it defaults to
+ * `~/src/deepseek-harness` and honours `OSA_VENDOR_SOURCE` (CI or a pinned
+ * checkout). Without it the case skips; the prefix/import checks below still
+ * run on the vendored tree itself.
+ */
+function upstreamAvailable(): boolean {
+  const override = process.env["OSA_VENDOR_SOURCE"];
+  const root =
+    override !== undefined && override.trim() !== ""
+      ? override
+      : join(homeDir(), "src", "deepseek-harness");
+  try {
+    return nodeRuntime.statSync(root).isDirectory;
+  } catch {
+    return false;
+  }
+}
 
 interface BuildMeta {
   inputs: string[];
@@ -45,15 +66,19 @@ async function buildStoryboard(): Promise<BuildMeta> {
   };
 }
 
-test("the vendored tree matches upstream under the declared transform", () => {
-  // The vendor script is the only writer of webui/vendored; `--check` re-derives
-  // and compares without touching the tree.
-  execFileSync(
-    process.execPath,
-    [join(repoRoot, "scripts", "vendor_webui.ts"), "--check"],
-    { cwd: repoRoot, stdio: "pipe" },
-  );
-});
+test.skipIf(
+  !upstreamAvailable(),
+  "the vendored tree matches upstream under the declared transform",
+  () => {
+    // The vendor script is the only writer of webui/vendored; `--check`
+    // re-derives and compares without touching the tree.
+    execFileSync(
+      process.execPath,
+      [join(repoRoot, "scripts", "vendor_webui.ts"), "--check"],
+      { cwd: repoRoot, stdio: "pipe" },
+    );
+  },
+);
 
 test("the vendored tree carries no upstream token prefix", () => {
   const root = join(repoRoot, "webui", "vendored");

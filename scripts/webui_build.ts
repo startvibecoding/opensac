@@ -93,6 +93,10 @@ export function webuiBuildOptions(
       ".tsx": "tsx",
       ".ts": "ts",
       ".css": "css",
+      // The vendored screen sheets are CSS Modules; a sheet's running-whale
+      // mask references a PNG beside it, inlined as a data URL so the bundle
+      // stays self-contained (no loose asset to ship beside the JS).
+      ".png": "dataurl",
       // KaTeX ships woff2 with woff/ttf fallbacks; all three are emitted beside
       // the bundle's CSS.
       ".woff2": "file",

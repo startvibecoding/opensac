@@ -119,7 +119,9 @@ test.skipIf(
       assertEquals(payload["installed"], "acme.pilot");
       assertEquals(payload["source"], "directory");
 
-      // Discovery sees it, and the trust record says it may be loaded.
+      // Discovery sees it, and the trust record says it may be loaded. The
+      // list leads with the built-in layer — the capabilities this build
+      // compiles in — so the package is found by id rather than position.
       const listed = runBundle(bundle, configDir, ["plugin", "list", "--json"]);
       assertEquals(listed.code, 0, listed.stderr);
       const rows = (
@@ -127,10 +129,20 @@ test.skipIf(
           plugins: Array<Record<string, unknown>>;
         }
       ).plugins;
-      assertEquals(rows.length, 1);
-      assertEquals(rows[0]["id"], "acme.pilot");
-      assertEquals(rows[0]["source"], "global");
-      assertEquals(rows[0]["trusted"], true);
+      const pilot = rows.find((row) => row["id"] === "acme.pilot");
+      assertEquals(pilot?.["source"], "global");
+      assertEquals(pilot?.["trusted"], true);
+      // The compiled-in layer travels with the published bundle too: a
+      // distributed CLI must describe the capabilities it actually runs.
+      const builtins = rows.filter((row) => row["source"] === "builtin");
+      assert(
+        builtins.length > 0,
+        "the published bundle's list must carry the built-in capabilities",
+      );
+      assert(
+        builtins.every((row) => row["trusted"] === true),
+        "a compiled-in capability is trusted by construction",
+      );
 
       // The package really landed inside the global plugin directory, which is
       // where the host discovers it from.
@@ -181,11 +193,40 @@ test.skipIf(
     // Proposal §11 risk 5: a plugin author resolves `opensac/sdk/plugin`, so the
     // subpath must exist in the published manifest, not only in this repository.
     assertEquals(manifest.exports["./sdk/*"], "./sdk/*");
+    // ESM has no directory-index resolution: the module root has to name its
+    // `mod.ts`, or Node rejects the subpath with ERR_UNSUPPORTED_DIR_IMPORT.
+    assertEquals(manifest.exports["./sdk/plugin"], "./sdk/plugin/mod.ts");
     // And the files it promises must really be in the tarball layout.
     assertEquals(
       nodeRuntime.statSync(join(packageDir, "sdk", "plugin", "types.ts"))
         .isFile,
       true,
     );
+  },
+);
+
+test.skipIf(
+  BUNDLE === undefined,
+  "the published SDK subpath actually resolves for a plugin author",
+  () => {
+    // The manifest assertions above are necessary but not sufficient: the first
+    // P3 draft mapped `./sdk/*` to `./sdk/*`, so `opensac/sdk/plugin` pointed at
+    // a directory and Node rejected it with ERR_UNSUPPORTED_DIR_IMPORT. A
+    // self-reference from inside the package exercises the real export map and
+    // file layout without installing anything.
+    const packageDir = join(repoDir(), "dist", "node");
+    const result = new nodeRuntime.Command(process.execPath, {
+      args: [
+        "--input-type=module",
+        "-e",
+        'const sdk = await import("opensac-installer/sdk/plugin"); console.log(sdk.PLUGIN_API_VERSION);',
+      ],
+      cwd: packageDir,
+      stdout: "piped",
+      stderr: "piped",
+    }).outputSync();
+    const stderr = new TextDecoder().decode(result.stderr);
+    assertEquals(result.code, 0, stderr);
+    assertEquals(new TextDecoder().decode(result.stdout).trim(), "1");
   },
 );

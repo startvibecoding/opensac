@@ -44,9 +44,15 @@ test("an existing directory is a local package, anything else is a spec", () => 
     directories.has(path) || path === "./my-plugin.tgz";
   const isDirectory = (path: string) => directories.has(path);
   assertEquals(looksLikeNpmSpec("./my-plugin", existing, isDirectory), false);
-  assertEquals(looksLikeNpmSpec("/abs/my-plugin", existing, isDirectory), false);
+  assertEquals(
+    looksLikeNpmSpec("/abs/my-plugin", existing, isDirectory),
+    false,
+  );
   // A downloaded tarball is a spec: npm installs it as readily as a version.
-  assertEquals(looksLikeNpmSpec("./my-plugin.tgz", existing, isDirectory), true);
+  assertEquals(
+    looksLikeNpmSpec("./my-plugin.tgz", existing, isDirectory),
+    true,
+  );
   assertEquals(
     looksLikeNpmSpec("@acme/opensac-search", existing, isDirectory),
     true,

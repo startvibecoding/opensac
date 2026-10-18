@@ -60,3 +60,6 @@ P1d 给它定的 removal condition 是"最后一个内部调用者迁完且无 a
 - §6.5 的 host 侧不变式已落地（`src/agentruntime/plugin/guard.ts`），但**不可中断的同步死循环**仍需 worker/subprocess 隔离，仍列远期（§11 风险 1 同一条）。
 - npm 分发通道已打通（`opensac plugin install <npm-spec>`）；模板仓/试点插件/CI 契约测试仍是 P3 剩余项。
 - WebUI 的附件上传/拉取/工件投影已补上（`attachment.store`/`list`/`fetch` + `webui/src/attachment-{store,panel}.tsx`，e2e 打穿真 Core）。仍无：会话重命名/fork——它们要先在 Core 协议上有对应方法族，不宜在 adapter 里造。
+- WebUI 启动工作目录注入到入口文档、侧栏在新建会话/run 完成后刷新已落地（`webui-workdir-sidebar.md`）；浏览器内的工作目录选择器仍未做。
+- WebUI composer 已能经 `input.prepare` 暂存文件并随 prompt 发送（`webui-prompt-attachments.md`）；附件面板仍只是会话文件/工件仓库，不会自动进入下一次 prompt。
+- WebUI 已恢复 dsh palette 与 app chrome（`webui-dsh-theme.md`）：boot 行设置 `data-ds-dark-theme`，样式改用真实 `--osaw-*` token；主题偏好仍固定跟随系统。

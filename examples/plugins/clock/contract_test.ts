@@ -47,42 +47,39 @@ function run(configDir: string, args: string[]): string {
 
 const CASE = "the package installs, lists, and removes through the opensac CLI";
 
-if (CLI === undefined) {
-  test(CASE, () => {
-    // No `opensac` CLI reachable: set OPENSAC_BIN (or install the package) to
-    // run this case. Skipping keeps a fresh clone green.
-  });
-} else {
-  test(CASE, () => {
-    const manifest = JSON.parse(
-      readFileSync(join(packageDir, "package.json"), "utf8"),
-    ) as { opensac: { id: string } };
-    const id = manifest.opensac.id;
-    const configDir = mkdtempSync(join(tmpdir(), "opensac-plugin-contract-"));
-    try {
-      const installed = JSON.parse(
-        run(configDir, ["plugin", "install", packageDir, "--json"]),
-      ) as Record<string, unknown>;
-      assert.equal(installed["installed"], id);
+// `test.skip` keeps the report honest: a fresh clone without the host CLI says
+// "skipped", not "passed" for a body that never ran.
+const contract = CLI === undefined ? test.skip : test;
 
-      const listed = JSON.parse(
-        run(configDir, ["plugin", "list", "--json"]),
-      ) as { plugins: Array<{ id: string; trusted: boolean }> };
-      const row = listed.plugins.find((entry) => entry.id === id);
-      assert.ok(row !== undefined, "the installed plugin must be listed");
-      assert.equal(row.trusted, true, "installing grants trust");
+contract(CASE, () => {
+  const manifest = JSON.parse(
+    readFileSync(join(packageDir, "package.json"), "utf8"),
+  ) as { opensac: { id: string } };
+  const id = manifest.opensac.id;
+  const configDir = mkdtempSync(join(tmpdir(), "opensac-plugin-contract-"));
+  try {
+    const installed = JSON.parse(
+      run(configDir, ["plugin", "install", packageDir, "--json"]),
+    ) as Record<string, unknown>;
+    assert.equal(installed["installed"], id);
 
-      run(configDir, ["plugin", "remove", id]);
-      const after = JSON.parse(
-        run(configDir, ["plugin", "list", "--json"]),
-      ) as { plugins: Array<{ id: string }> };
-      assert.equal(
-        after.plugins.some((entry) => entry.id === id),
-        false,
-        "removal must drop the package",
-      );
-    } finally {
-      rmSync(configDir, { recursive: true, force: true });
-    }
-  });
-}
+    const listed = JSON.parse(run(configDir, ["plugin", "list", "--json"])) as {
+      plugins: Array<{ id: string; trusted: boolean }>;
+    };
+    const row = listed.plugins.find((entry) => entry.id === id);
+    assert.ok(row !== undefined, "the installed plugin must be listed");
+    assert.equal(row.trusted, true, "installing grants trust");
+
+    run(configDir, ["plugin", "remove", id]);
+    const after = JSON.parse(run(configDir, ["plugin", "list", "--json"])) as {
+      plugins: Array<{ id: string }>;
+    };
+    assert.equal(
+      after.plugins.some((entry) => entry.id === id),
+      false,
+      "removal must drop the package",
+    );
+  } finally {
+    rmSync(configDir, { recursive: true, force: true });
+  }
+});

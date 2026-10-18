@@ -16,7 +16,9 @@ is what keeps the vendored tree a *copy* rather than a fork.
 
 | Path | Upstream source | What it is |
 |---|---|---|
-| `primitives/` | `packages/client/ui-primitives/src` | Framework-free React atoms: controls, indicators, disclosure, menu, modal, media, brand marks, the markdown renderer, the diff/code cards, and the file/path glyphs (91 files) |
+| `chrome/` | `packages/client/web/src` | The shell chrome sheet (ui-web `base.css`): mount defaults, the font reset, and the window-drag / no-drag rules the column sheets reference (1 files) |
+| `primitives/` | `packages/client/ui-primitives/src` | Framework-free React atoms: controls, indicators, disclosure, menu, modal, media, brand marks, the markdown renderer, the diff/code cards, and the file/path glyphs (107 files) |
+| `screens/` | `packages/client/ui-approval/src/client`, `packages/client/ui-attachment/src`, `packages/client/ui-chat/src/client`, `packages/client/ui-chat/src/client/chat`, `packages/client/ui-conversation/src/client`, `packages/client/ui-layout/src/client`, `packages/client/ui-settings-general/src/client`, `packages/client/ui-settings-plugin-inventory/src/client`, `packages/client/ui-sidebar/src/client`, `packages/client/ui-theme/src/client`, `packages/client/ui-tool/src/client`, `packages/client/ui-workspace/src/client` | Screen-level layout sheets the OpenSAC shell renders against: the column frame, sidebar column, conversation header/scrollport/composer, chat message rows, tool rows, session rows, settings shell, attachments, and the approval takeover (34 files) |
 | `theme/` | `packages/client/ui-theme/src/styles` | The design-token sheets the atoms are styled from (7 files) |
 | `utils/` | `packages/util/code-language/src`, `packages/util/workspace-path/src` | Browser-safe path and language helpers, vendored from the two upstream dsh packages the closure imports (3 files) |
 
@@ -48,7 +50,7 @@ transform without a consumer needing it.
 
 ## External modules
 
-The closure imports these npm modules besides React: `clsx`, `diff`, `katex`, `katex/dist/katex.min.css`, `mdast`, `mdast-util-from-markdown`, `mdast-util-gfm`, `mdast-util-math`, `micromark-core-commonmark`, `micromark-extension-gfm`, `micromark-extension-math`, `micromark-factory-space`, `micromark-util-character`, `micromark-util-classify-character`, `micromark-util-sanitize-uri`, `micromark-util-symbol`, `micromark-util-types`, `react`, `react-dom`, `shiki/core`, `shiki/engine/javascript`, `simple-icons`, plus the lazy
+The closure imports these npm modules besides React: `anser`, `clsx`, `diff`, `katex`, `katex/dist/katex.min.css`, `mdast`, `mdast-util-from-markdown`, `mdast-util-gfm`, `mdast-util-math`, `micromark-core-commonmark`, `micromark-extension-gfm`, `micromark-extension-math`, `micromark-factory-space`, `micromark-util-character`, `micromark-util-classify-character`, `micromark-util-sanitize-uri`, `micromark-util-symbol`, `micromark-util-types`, `react`, `react-dom`, `shiki/core`, `shiki/engine/javascript`, `simple-icons`, plus the lazy
 shiki grammars `@shikijs/langs/<language>` (one dynamic `import()` per
 language). They are devDependencies of the workspace: only the built
 `webui/dist` ships, and it bundles React in — a browser cannot resolve a bare

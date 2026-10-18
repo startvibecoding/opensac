@@ -31,7 +31,11 @@ import {
 } from "./transcript.ts";
 import { ConversationStore, type ConversationTransport } from "./store.ts";
 import type { DurableTurn } from "./transcript.ts";
-import type { CoreDecision, CoreDecisionRequest } from "./core-client.ts";
+import type {
+  CoreDecision,
+  CoreDecisionRequest,
+  CorePreparedInput,
+} from "./core-client.ts";
 
 let sequence = 0;
 
@@ -182,7 +186,11 @@ test("a user turn is echoed as its own row", () => {
 class FakeTransport implements ConversationTransport {
   clientId = "webui-test";
   created: string[] = [];
-  prompts: Array<{ sessionId: string; text: string }> = [];
+  prompts: Array<{
+    sessionId: string;
+    text: string;
+    preparedInputs?: CorePreparedInput[];
+  }> = [];
   cancelled: string[] = [];
   replayed: string[] = [];
   passwords: string[] = [];
@@ -190,6 +198,13 @@ class FakeTransport implements ConversationTransport {
   refuseWith = "";
   /** Every answer this transport was asked to deliver over a socket. */
   responded: Array<{ id: string | number; result: unknown }> = [];
+  /** Every file the store asked the Core to materialize. */
+  preparedInputs: Array<{
+    sessionId: string;
+    name: string;
+    mediaType: string;
+    contentBase64: string;
+  }> = [];
   /** The sessions this transport was asked to bind, in order. */
   opened: string[] = [];
   /** The durable conversation projected for a resumed session. */
@@ -213,9 +228,31 @@ class FakeTransport implements ConversationTransport {
     return this.durable;
   }
 
-  async prompt(sessionId: string, text: string): Promise<{ runId: string }> {
+  async prepareInput(input: {
+    sessionId: string;
+    name: string;
+    mediaType: string;
+    contentBase64: string;
+  }): Promise<CorePreparedInput> {
     this.#refuse();
-    this.prompts.push({ sessionId, text });
+    this.preparedInputs.push(input);
+    return {
+      resourceId: `resource-${this.preparedInputs.length}`,
+      kind: input.mediaType.startsWith("image/") ? "image" : "file",
+      relativePath: `inputs/${input.name}`,
+      filename: input.name,
+      mediaType: input.mediaType,
+      bytes: input.contentBase64.length,
+    };
+  }
+
+  async prompt(
+    sessionId: string,
+    text: string,
+    prepared?: CorePreparedInput[],
+  ): Promise<{ runId: string }> {
+    this.#refuse();
+    this.prompts.push({ sessionId, text, preparedInputs: prepared });
     return { runId: this.runId };
   }
 
@@ -311,6 +348,53 @@ test("the store opens a session, sends, and folds the live stream", async () => 
   transport.listener?.(frame("run-real", { type: EVENT_RUN_FINISHED }, true));
   assertEquals(store.getState().phase, "finished");
   assertEquals(transport.closed, true);
+});
+
+test("a staged file travels with the next prompt and clears on acceptance", async () => {
+  const transport = new FakeTransport();
+  const store = new ConversationStore({ transport, workDir: "/work" });
+  // Attaching before the conversation is open materializes through the same
+  // Core-owned input door: the store opens the session first.
+  await store.attach({
+    name: "diagram.png",
+    mediaType: "image/png",
+    contentBase64: "aGVsbG8=",
+  });
+  assertEquals(transport.created, ["/work"]);
+  assertEquals(transport.preparedInputs.length, 1);
+  assertEquals(
+    transport.preparedInputs[0]?.sessionId,
+    store.getState().sessionId,
+  );
+  assertEquals(store.getState().attachments.length, 1);
+
+  await store.send("what is this?");
+  assertEquals(transport.prompts.length, 1);
+  assertEquals(transport.prompts[0]?.preparedInputs?.length, 1);
+  assertEquals(
+    transport.prompts[0]?.preparedInputs?.[0]?.filename,
+    "diagram.png",
+  );
+  // The Core accepted the prompt, so the staged resource is no longer pending.
+  assertEquals(store.getState().attachments, []);
+});
+
+test("removing a staged file keeps it out of the prompt", async () => {
+  const transport = new FakeTransport();
+  const store = new ConversationStore({ transport, workDir: "/work" });
+  await store.open();
+  await store.attach({
+    name: "notes.txt",
+    mediaType: "text/plain",
+    contentBase64: "bm90ZXM=",
+  });
+  const resourceId = store.getState().attachments[0]?.resourceId;
+  assert(resourceId !== undefined);
+  store.removeAttachment(resourceId);
+  assertEquals(store.getState().attachments, []);
+
+  await store.send("no file");
+  assertEquals(transport.prompts[0]?.preparedInputs?.length ?? 0, 0);
 });
 
 test("a prompt sent while running is queued and drained after the run", async () => {

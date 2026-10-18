@@ -1,30 +1,33 @@
-// The WebUI entry: the shell, with the conversation screen as the default route,
-// the settings screen on `#/settings`, and the primitives storyboard on
-// `#/storyboard`.
+// The WebUI entry: the OpenSAC Core projection of dsh's shell.
 //
-// The shell owns the two stores and the route, and nothing else: the session list
-// decides which conversation is selected, and the conversation store owns that
-// conversation's state. A route change never touches either store's contents —
-// switching to Settings and back leaves the conversation exactly as it was.
+// The frame, sidebar column, conversation screen, settings overlay, and
+// attachments overlay are all built from the vendored deepseek-harness screen
+// sheets (`webui/vendored/screens/**`), so the WebUI is a projection of the same
+// presentation layer the dsh clients render, wired onto the OpenSAC Core
+// protocol instead of dsh's Host.
+//
+// The shell owns the two stores and the route: the session list decides which
+// conversation is selected, and the conversation store owns that conversation's
+// state. Overlays do not touch the stores' contents.
 //
 // The Core endpoint comes from the page itself (`<meta name="opensac-core">`),
-// which the `opensac web` entry can set later; until then the page defaults to
-// its own origin — the same host that served it — so no configuration is needed
-// for the local case.
+// which the `opensac web` entry sets; it defaults to the page's own origin.
 
-import { StrictMode, useEffect, useState, useSyncExternalStore } from "react";
+import { StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 
 import "./styles.ts";
 import { CoreClient } from "./core-client.ts";
 import { ConversationStore, transportFromClient } from "./store.ts";
-import { ConversationScreen } from "./conversation-screen.tsx";
 import { SessionListStore } from "./session-store.ts";
-import { SessionSidebar } from "./session-sidebar.tsx";
 import { SettingsStore } from "./settings-store.ts";
-import { SettingsScreen } from "./settings-screen.tsx";
 import { AttachmentStore } from "./attachment-store.ts";
+import { AppFrame } from "./shell/app_frame.tsx";
+import { Sidebar } from "./shell/sidebar.tsx";
+import { ConversationScreen } from "./shell/conversation.tsx";
+import { SettingsScreen } from "./shell/settings.tsx";
 import { AttachmentPanel } from "./attachment-panel.tsx";
+import { installTheme } from "./shell/theme.ts";
 import { Storyboard } from "../storyboard/index.tsx";
 
 /** The routes this shell serves. */
@@ -59,6 +62,34 @@ function routeOf(hash: string): Route {
   return "conversation";
 }
 
+/** One page-load shell: the client and the three stores belong to this tab. */
+function useShell(): {
+  sessions: SessionListStore;
+  conversation: ConversationStore;
+  settings: SettingsStore;
+  attachments: AttachmentStore;
+  workDir: string;
+} {
+  const [shell] = useState(() => {
+    const client = new CoreClient({
+      baseUrl: coreBaseUrl(),
+      password: corePassword(),
+    });
+    const directory = workDir();
+    return {
+      sessions: new SessionListStore({ transport: client, workDir: directory }),
+      conversation: new ConversationStore({
+        transport: transportFromClient(client),
+        workDir: directory,
+      }),
+      settings: new SettingsStore({ transport: client, workDir: directory }),
+      attachments: new AttachmentStore({ transport: client }),
+      workDir: directory,
+    };
+  });
+  return shell;
+}
+
 function App(): React.ReactNode {
   const [route, setRoute] = useState<Route>(() =>
     routeOf(window.location.hash),
@@ -68,122 +99,80 @@ function App(): React.ReactNode {
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
   }, []);
+  useEffect(() => installTheme(), []);
 
-  // One client and one set of stores per page load: the session list, the
-  // conversation, and the settings document all belong to this tab.
-  const [shell] = useState(() => {
-    const client = new CoreClient({
-      baseUrl: coreBaseUrl(),
-      password: corePassword(),
-    });
-    const directory = workDir();
-    const sessions = new SessionListStore({
-      transport: client,
-      workDir: directory,
-    });
-    const conversation = new ConversationStore({
-      transport: transportFromClient(client),
-      workDir: directory,
-    });
-    const settings = new SettingsStore({
-      transport: client,
-      workDir: directory,
-    });
-    const attachments = new AttachmentStore({ transport: client });
-    return {
-      client,
-      sessions,
-      conversation,
-      settings,
-      attachments,
-      workDir: directory,
-    };
-  });
+  const shell = useShell();
+  const [selected, setSelected] = useState("");
 
-  // The sidebar reads the persisted sessions once per page load; the Core owns
-  // the rows, so there is nothing to poll.
   useEffect(() => {
     void shell.sessions.refresh();
   }, [shell]);
 
-  if (route === "storyboard") return <Storyboard />;
-  if (route === "settings") {
-    return (
-      <SettingsScreen
-        store={shell.settings}
-        onBack={() => {
-          window.location.hash = "#/";
-        }}
-      />
-    );
-  }
-  if (route === "attachments") {
-    return (
-      <AttachmentPanel
-        store={shell.attachments}
-        onBack={() => {
-          window.location.hash = "#/";
-        }}
-      />
-    );
-  }
-
-  return (
-    <Shell
-      sessions={shell.sessions}
-      conversation={shell.conversation}
-      attachments={shell.attachments}
-      workDir={shell.workDir}
-    />
-  );
-}
-
-/** Props for the shell body: the sidebar beside the conversation screen. */
-interface ShellProps {
-  sessions: SessionListStore;
-  conversation: ConversationStore;
-  attachments: AttachmentStore;
-  workDir: string;
-}
-
-/** Renders the sidebar and the conversation of the selected session. */
-function Shell({
-  sessions,
-  conversation,
-  attachments,
-  workDir,
-}: ShellProps): React.ReactNode {
-  const state = useSyncExternalStore(
-    (listener) => sessions.subscribe(listener),
-    () => sessions.getState(),
-  );
-  const selected = state.activeSessionId;
+  // The sidebar selection drives the conversation: an empty selection is a
+  // brand-new conversation, a selected one is resumed through the Core.
   useEffect(() => {
-    // An empty selection is a brand-new conversation: the store clears the
-    // current one and lets the Core mint the identity. A selected one is resumed
-    // through the Core.
+    const unsubscribe = shell.sessions.subscribe(() => {
+      setSelected(shell.sessions.getState().activeSessionId);
+    });
+    return unsubscribe;
+  }, [shell]);
+
+  useEffect(() => {
     if (selected === "") {
-      void conversation.startNew();
+      void shell.conversation.startNew();
+      void shell.attachments.open("");
       return;
     }
-    void conversation.resume(selected);
-    // The attachment panel follows the same selection: it lists one session's
-    // files, so it is pointed at whichever conversation is open.
-    void attachments.open(selected);
-  }, [selected, conversation, attachments]);
+    void shell.attachments.open(selected);
+    if (selected === shell.conversation.getState().sessionId) return;
+    void shell.conversation.resume(selected);
+  }, [selected, shell]);
+
+  // A new Core session is minted by the first accepted prompt; re-read the
+  // Core's own list and select the new identity without a second open.
+  useEffect(() => {
+    const unsubscribe = shell.conversation.subscribe(() => {
+      const state = shell.conversation.getState();
+      if (state.sessionId === "" || state.phase === "idle") return;
+      void shell.sessions.refresh().then(() => {
+        if (shell.sessions.getState().activeSessionId === "") {
+          shell.sessions.select(state.sessionId);
+        }
+      });
+    });
+    return unsubscribe;
+  }, [shell]);
+
+  const openSettings = (): void => {
+    window.location.hash = "#/settings";
+  };
+  const closeOverlay = (): void => {
+    window.location.hash = "#/";
+  };
+
+  if (route === "storyboard") return <Storyboard />;
+
   return (
-    <div className="shell">
-      <SessionSidebar
-        store={sessions}
-        onSelect={(sessionId) => sessions.select(sessionId)}
-        onNew={() => sessions.selectNew()}
-      />
-      <ConversationScreen store={conversation} workDir={workDir} />
-      <nav className="shell-nav">
-        <a href="#/attachments">Attachments</a>
-        <a href="#/settings">Settings</a>
-      </nav>
-    </div>
+    <AppFrame
+      renderSidebar={(toggle) => (
+        <Sidebar
+          store={shell.sessions}
+          toggle={toggle}
+          onSelect={(sessionId) => shell.sessions.select(sessionId)}
+          onNew={() => shell.sessions.selectNew()}
+          onSettings={openSettings}
+        />
+      )}
+      overlay={
+        route === "settings" ? (
+          <SettingsScreen store={shell.settings} onClose={closeOverlay} />
+        ) : route === "attachments" ? (
+          <AttachmentPanel store={shell.attachments} onClose={closeOverlay} />
+        ) : null
+      }
+    >
+      <ConversationScreen store={shell.conversation} workDir={shell.workDir} />
+    </AppFrame>
   );
 }
 

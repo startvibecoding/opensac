@@ -51,5 +51,5 @@ Windows 的 `npm` 是 `.cmd` shim，无 shell 的 spawn 会被拒（CVE-2024-279
 
 ## 待续
 
-- 模板仓 `opensac-plugin-template`（TS + `sdk/plugin` + 契约测试）、1–2 个真实试点插件迁出本仓——这两项在仓外，属 P3 剩余工作。仓内已具备的全部前置：公开契约、装载门、信任唯一写者、npm 安装通道、发布包子路径、打发布包的契约测试。
+- 模板包与两个试点插件已按仓外仓库形状落在 `examples/plugin-template/` 与 `examples/plugins/{agent-todo,clock}/`，并由 `npm run test:plugins` 用构建出的 bundle 驱动它们的黑盒契约测试（详见 `p3-pilot-packages.md`）。真正复制为仓外仓库并发布 npm 仍是运营动作，仓内无阻塞项。
 - `opensac plugin update`（升级到新版）未做：删除 + 重装已覆盖当前需求，等有插件真的需要 in-place 升级再开。

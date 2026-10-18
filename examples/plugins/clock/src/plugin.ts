@@ -45,9 +45,13 @@ const clockTool: ExternalTool = {
           action: {
             type: "string",
             enum: ["now", "duration"],
-            description: "`now` reads the clock; `duration` subtracts two instants.",
+            description:
+              "`now` reads the clock; `duration` subtracts two instants.",
           },
-          from: { type: "string", description: "Start instant for `duration`." },
+          from: {
+            type: "string",
+            description: "Start instant for `duration`.",
+          },
           to: { type: "string", description: "End instant for `duration`." },
         },
         required: ["action"],

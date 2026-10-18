@@ -1,0 +1,126 @@
+// The built-in plugin layer: the capabilities compiled into the bundle.
+//
+// `discoverPlugins` only walks disk, so the "builtin" source documented in
+// proposal §6.4 item 1 had no projection at all: `opensac plugin list` and the
+// WebUI plugin panel showed third-party packages and nothing else, even though
+// the built-ins are the ones every session actually runs. This module is that
+// missing layer's single owner.
+//
+// Two rules it exists to keep:
+//
+//   1. **No invented state.** Every row's `enabled` comes from the same
+//      `settings.json` reader the Runtime itself consults (`isPlanToolEnabled`,
+//      `isImageGenerationEnabled`, ...) or from a resident session's capability
+//      snapshot — never from a second, list-only default. A capability this
+//      build does not install is simply absent from the table.
+//   2. **Same door.** Each row names the seam the capability registers through.
+//      `builtin:browser` is literally `BROWSER_TOOL_CONTRIBUTION.id`, so the
+//      list and the registry cannot drift: a built-in that stops going through
+//      the contribution door disappears from this projection too.
+//
+// Built-ins are trusted by construction (they are compiled in, not imported
+// from a user path), so `trusted` is always true and there is no trust grant to
+// revoke. They are also not packages: `path` is empty and `apiVersion` is the
+// SDK version they were compiled against, not a manifest field.
+
+import {
+  isArtifactEnabled,
+  isImageGenerationEnabled,
+  isPlanToolEnabled,
+  type Settings,
+} from "../../config/settings.ts";
+import { BROWSER_TOOL_CONTRIBUTION } from "../../browser/mod.ts";
+import { PLUGIN_API_VERSION } from "../../../sdk/plugin/types.ts";
+
+/** One built-in capability as the management surface projects it. */
+export interface BuiltinPluginDescriptor {
+  /** Stable id, matching the contribution id where one exists. */
+  id: string;
+  /** The seams this built-in contributes through. */
+  contributes: ReadonlyArray<"tools" | "hooks" | "events">;
+  /** Whether the capability is enabled for this host (settings-derived). */
+  enabled: boolean;
+  /** Which setting (or host fact) decided `enabled`, for the management copy. */
+  reason: string;
+}
+
+/** The tool names the default registry installs (the core tool set). */
+const CORE_TOOL_NAMES = [
+  "read",
+  "ls",
+  "grep",
+  "find",
+  "plan",
+  "write",
+  "edit",
+  "insert",
+  "bash",
+  "jobs",
+  "kill",
+] as const;
+
+/**
+ * The built-in capabilities of this build, in the order the Runtime installs
+ * them. `capabilities` carries facts a settings document cannot answer (the
+ * browser capability is per session and defaults off), and `loaded` carries what
+ * a resident session's registry actually holds.
+ */
+export function builtinPlugins(
+  settings: Settings | undefined,
+  state: {
+    /** Per-capability enablement observed from resident sessions. */
+    capabilities?: Readonly<Record<string, boolean>>;
+    /** Ids a resident session reports as installed. */
+    loaded?: ReadonlySet<string>;
+  } = {},
+): BuiltinPluginDescriptor[] {
+  const capability = (id: string, fallback: boolean): boolean =>
+    state.capabilities?.[id] ?? fallback;
+  const rows: BuiltinPluginDescriptor[] = [
+    {
+      id: "builtin:core-tools",
+      contributes: ["tools"],
+      // The default registry (read/ls/grep/find/write/edit/insert/bash/jobs/
+      // kill) is unconditional for every session this build starts.
+      enabled: true,
+      reason: `always installed (${CORE_TOOL_NAMES.join(", ")})`,
+    },
+    {
+      id: "builtin:plan-tool",
+      contributes: ["tools"],
+      enabled: settings === undefined ? true : isPlanToolEnabled(settings),
+      reason: "settings.json enablePlanTool",
+    },
+    {
+      id: BROWSER_TOOL_CONTRIBUTION.id,
+      contributes: ["tools"],
+      // A session capability, not a settings field: the Core host starts with
+      // it off and a client may turn it on per session.
+      enabled: capability("browser", false),
+      reason: "session capability browser",
+    },
+    {
+      id: "builtin:image-generation",
+      contributes: ["tools"],
+      enabled: settings !== undefined && isImageGenerationEnabled(settings),
+      reason: "settings.json imageGeneration.enabled",
+    },
+    {
+      id: "builtin:artifact",
+      contributes: ["tools"],
+      enabled: settings !== undefined && isArtifactEnabled(settings),
+      reason: "settings.json enableArtifact",
+    },
+    {
+      id: "builtin:skills",
+      contributes: ["tools"],
+      // The skill registry always exists: built-in skills ship in the bundle.
+      enabled: true,
+      reason: "always installed (built-in skill index)",
+    },
+  ];
+  return rows;
+}
+
+/** The SDK version every compiled-in capability was built against. */
+export const BUILTIN_PLUGIN_API_VERSION = PLUGIN_API_VERSION;

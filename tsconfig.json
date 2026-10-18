@@ -1,11 +1,7 @@
 {
   "compilerOptions": {
     "target": "ES2024",
-    "lib": [
-      "ES2024",
-      "DOM",
-      "DOM.Iterable"
-    ],
+    "lib": ["ES2024", "DOM", "DOM.Iterable"],
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
     "allowImportingTsExtensions": true,
@@ -20,19 +16,11 @@
     "forceConsistentCasingInFileNames": true,
     "resolveJsonModule": true,
     "jsx": "react",
-    "types": [
-      "node"
-    ],
+    "types": ["node"],
     "paths": {
-      "#testing": [
-        "./src/testing/mod.ts"
-      ],
-      "#testing/*": [
-        "./src/testing/*.ts"
-      ],
-      "opensac/sdk/plugin": [
-        "./sdk/plugin/mod.ts"
-      ]
+      "#testing": ["./src/testing/mod.ts"],
+      "#testing/*": ["./src/testing/*.ts"],
+      "opensac/sdk/plugin": ["./sdk/plugin/mod.ts"]
     }
   },
   "include": [

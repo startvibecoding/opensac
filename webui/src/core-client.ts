@@ -89,6 +89,16 @@ export interface CoreAttachment {
   createdAt: string;
 }
 
+/** One staged input resource, as `input.prepare` projects it. */
+export interface CorePreparedInput {
+  resourceId: string;
+  kind: string;
+  relativePath: string;
+  filename: string;
+  mediaType: string;
+  bytes: number;
+}
+
 /** One persisted session row, as `session.listPersisted` projects it. */
 export interface CoreSessionListEntry {
   sessionId: string;
@@ -372,14 +382,42 @@ export class CoreClient {
     return result.plugins ?? [];
   }
 
+  /**
+   * Stages one file as a Runtime input resource. The returned object is the
+   * opaque reference `session.prompt` accepts; the browser never learns a
+   * storage path or constructs provider content.
+   */
+  async prepareInput(input: {
+    sessionId: string;
+    name: string;
+    mediaType: string;
+    contentBase64: string;
+    kind?: string;
+  }): Promise<CorePreparedInput> {
+    return await this.call<CorePreparedInput>("input.prepare", {
+      sessionId: input.sessionId,
+      name: input.name,
+      mediaType: input.mediaType,
+      contentBase64: input.contentBase64,
+      ...(input.kind === undefined ? {} : { kind: input.kind }),
+    });
+  }
+
   /** Sends one prompt and returns the accepted run. */
   async prompt(
     sessionId: string,
     text: string,
+    preparedInputs?: CorePreparedInput[],
   ): Promise<{ runId: string; agentId?: string }> {
     return await this.call<{ runId: string; agentId?: string }>(
       "session.prompt",
-      { sessionId, text },
+      {
+        sessionId,
+        text,
+        ...(preparedInputs === undefined || preparedInputs.length === 0
+          ? {}
+          : { preparedInputs }),
+      },
     );
   }
 

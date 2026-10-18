@@ -28,6 +28,8 @@ export interface PluginRow {
   contributes: string[];
   trusted: boolean;
   loaded: boolean;
+  /** Whether discovery kept the package (a declaration may disable it). */
+  enabled: boolean;
   reason: string;
 }
 
@@ -225,6 +227,7 @@ export function toPluginRow(entry: CorePluginEntry): PluginRow {
     contributes: entry.contributes ?? [],
     trusted: entry.trusted === true,
     loaded: entry.loaded === true,
+    enabled: entry.enabled !== false,
     reason: entry.reason ?? "",
   };
 }

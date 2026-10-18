@@ -20,5 +20,9 @@
     "hooks": [
       "beforeToolCall"
     ]
+  },
+  "scripts": {
+    "test": "node --test contract_test.ts",
+    "typecheck": "tsc -p tsconfig.json"
   }
 }

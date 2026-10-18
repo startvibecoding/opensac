@@ -98,29 +98,45 @@ export const EVENT_TYPES: readonly EventType[] = [
 /**
  * The outer frame of one Core run event, as delivered by `run.event`
  * notifications and returned by `run.events.replay`.
+ *
+ * `eventType` is the Core's own label for the frame. It is deliberately a
+ * `string`, not a closed union: the Core names a frame by its semantic kind
+ * (`run_started`, `text_delta`, `thinking_delta`, `run_finished`, or the
+ * generic `agent_event`) so a protocol consumer may route on it without
+ * unpacking the payload, and that set grows with the runtime. The canonical
+ * event itself always travels in `payload.agentEvent` (see
+ * {@link agentEventOf}), so a front end that wants the vocabulary reads that,
+ * not the label.
  */
 export interface CoreRuntimeEventFrame {
   sessionId: string;
   runId: string;
   sequence: number;
-  eventType: "run_started" | "agent_event" | "run_finished";
+  eventType: string;
   payload: Record<string, unknown>;
   terminal: boolean;
 }
 
-/** The inner canonical Agent event carried by an `agent_event` frame. */
+/** The inner canonical Agent event carried by a run frame. */
 export interface CoreAgentEvent {
   type: EventType;
   [key: string]: unknown;
 }
 
-/** Reports whether one frame carries a canonical Agent event. */
+/**
+ * Reports whether one frame carries a canonical Agent event.
+ *
+ * The check is on the payload, not the frame label: every frame that carries an
+ * Agent event embeds it as `payload.agentEvent`, whether the Core labeled the
+ * frame `agent_event` or a semantic kind such as `text_delta`. Keying on the
+ * label would silently drop live assistant text (the Core labels a text frame
+ * `text_delta`), so the label is never consulted here.
+ */
 export function isAgentEventFrame(
   frame: CoreRuntimeEventFrame,
 ): frame is CoreRuntimeEventFrame & {
   payload: { agentEvent: CoreAgentEvent };
 } {
-  if (frame.eventType !== "agent_event") return false;
   const agentEvent = frame.payload["agentEvent"];
   return agentEvent !== null && typeof agentEvent === "object";
 }

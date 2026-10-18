@@ -88,6 +88,17 @@ const PRIMITIVE_SEEDS: readonly string[] = [
   "DiffBlock.tsx",
   "FileTypeIcon.tsx",
   "PathLabel.tsx",
+  // The tool-result cards the chat rows expand into (terminal output, read
+  // windows, search matches, web citations) and the JSON block the unknown
+  // payloads fall back to. They are the upstream primitives the ToolRow
+  // contract dispatches to, so the WebUI renders the same card a dsh client does.
+  "TerminalBlock.tsx",
+  "ReadBlock.tsx",
+  "SearchBlock.tsx",
+  "WebBlock.tsx",
+  "markdown/JsonBlock.tsx",
+  // The transient notice banner the composer raises.
+  "Toast.tsx",
 ];
 
 /**
@@ -163,8 +174,44 @@ const THEME_FILES: readonly string[] = [
   "shiki.css",
 ];
 
+/**
+ * The shell chrome sheet (ui-web `base.css`): mount defaults, the font reset,
+ * and the macOS window-drag / no-drag rules the column sheets reference. It is
+ * vendored whole rather than re-written, because a shell that spells its own
+ * mount defaults drifts from the app-region geometry the column sheets assume.
+ */
+const SHELL_CHROME_FILES: readonly string[] = ["base.css"];
+
+/**
+ * The screen-level CSS Modules, one upstream package root each. These are the
+ * layout source the WebUI shell renders against: the OpenSAC shell deliberately
+ * rebuilds dsh's DOM structure (column frame, sidebar column, conversation
+ * header/scrollport, composer card, message rows, tool rows) around its own
+ * Core protocol, so the *sheets* it styles itself with must be the upstream
+ * ones, not a hand-transcribed approximation.
+ *
+ * The scripts that read them (`webui/src/*.tsx`) stay in this repository: dsh's
+ * own TSX is Cordis/slot-assembled and its store contract is the dsh Host's,
+ * not the OpenSAC Core's. Only presentation is copied, which is the boundary
+ * `docs/proposal/everything-is-a-plugin-proposal.md` §12 draws.
+ */
+const SCREEN_STYLE_ROOTS: Readonly<Record<string, string>> = {
+  layout: "packages/client/ui-layout/src/client",
+  sidebar: "packages/client/ui-sidebar/src/client",
+  conversation: "packages/client/ui-conversation/src/client",
+  chat: "packages/client/ui-chat/src/client",
+  tool: "packages/client/ui-tool/src/client",
+  workspace: "packages/client/ui-workspace/src/client",
+  settings: "packages/client/ui-settings-general/src/client",
+  "plugin-inventory": "packages/client/ui-settings-plugin-inventory/src/client",
+  "theme-client": "packages/client/ui-theme/src/client",
+  attachment: "packages/client/ui-attachment/src",
+  approval: "packages/client/ui-approval/src/client",
+};
+
 const PRIMITIVES_ROOT = "packages/client/ui-primitives/src";
 const THEME_ROOT = "packages/client/ui-theme/src/styles";
+const SHELL_CHROME_ROOT = "packages/client/web/src";
 
 const REPO_ROOT = new URL("..", import.meta.url).pathname;
 const VENDOR_ROOT = join(REPO_ROOT, "webui", "vendored");
@@ -221,6 +268,100 @@ const IMPORT_SPECIFIER =
 const BARE_IMPORT = /import\s+["']([^"']+)["']/g;
 /** Dynamic `import("…")`, e.g. the shiki grammar table's lazy languages. */
 const DYNAMIC_IMPORT = /import\s*\(\s*["']([^"']+)["']\s*\)/g;
+
+/** One screen stylesheet: the upstream path and its vendored subtree. */
+function screenStyleEntry(
+  sourceRoot: string,
+  key: string,
+): { file: string; target: string; root: string } {
+  const relative = SCREEN_STYLE_MAP[key];
+  if (relative === undefined) {
+    throw new Error(`no upstream path declared for screen style: ${key}`);
+  }
+  const slash = key.indexOf("/");
+  const name = slash === -1 ? key : key.slice(0, slash);
+  const root = SCREEN_STYLE_ROOTS[name];
+  if (root === undefined) throw new Error(`unknown screen style root: ${name}`);
+  return {
+    file: join(sourceRoot, root, relative),
+    target: join("screens", key),
+    root: join(sourceRoot, root),
+  };
+}
+
+/**
+ * The screen stylesheets to vendor, keyed by their vendored path under
+ * `screens/`; the value is the upstream path relative to that screen's root in
+ * {@link SCREEN_STYLE_ROOTS}.
+ *
+ * Each one is a CSS Module (`*.module.css`) or a plain sheet the WebUI shell
+ * imports directly; the vendoring transform and round-trip assertion apply to
+ * every one of them.
+ */
+const SCREEN_STYLE_MAP: Readonly<Record<string, string>> = {
+  // Column frame: grid tracks, drag handles, per-platform chrome.
+  "layout/AppFrame.module.css": "AppFrame.module.css",
+  // Sidebar column: rail geometry, collapse crossfade, brand/new-session rows.
+  "sidebar/SidebarRoot.module.css": "SidebarRoot.module.css",
+  // Conversation skeleton: 76px header, scroll body, sticky composer seat,
+  // content axis variables.
+  "conversation/ConversationRoot.module.css":
+    "skeleton/ConversationRoot.module.css",
+  "conversation/InputBar.module.css": "skeleton/InputBar.module.css",
+  "conversation/HeroShell.module.css": "skeleton/HeroShell.module.css",
+  "conversation/ContextMeter.module.css": "skeleton/ContextMeter.module.css",
+  "conversation/QueueDock.module.css": "queue/QueueDock.module.css",
+  "conversation/UserText.module.css": "user-text/UserText.module.css",
+  // Chat flow: transcript column, running status, message rows, markdown body.
+  "chat/ChatView.module.css": "chat/ChatView.module.css",
+  "chat/MessageItem.module.css": "chat/MessageItem.module.css",
+  "chat/AssistantMarkdown.module.css": "chat/AssistantMarkdown.module.css",
+  "chat/ReasoningRow.module.css": "chat/ReasoningRow.module.css",
+  "chat/TurnProcessNodeView.module.css": "chat/TurnProcessNodeView.module.css",
+  "chat/TurnTriggerNodeView.module.css": "chat/TurnTriggerNodeView.module.css",
+  "chat/TurnTailNodeView.module.css": "chat/TurnTailNodeView.module.css",
+  "chat/MessageIconActions.module.css": "chat/MessageIconActions.module.css",
+  "chat/accessibility.module.css": "chat/accessibility.module.css",
+  // Tool call rows and their expanded cards.
+  "tool/ToolRow.module.css": "tool/components/ToolRow.module.css",
+  "tool/ToolDetails.module.css": "tool/components/ToolDetails.module.css",
+  "tool/AskQuestionCard.module.css":
+    "tool/components/AskQuestionCard.module.css",
+  "tool/ExitCodeBadge.module.css": "tool/components/ExitCodeBadge.module.css",
+  "tool/ToolCallTree.module.css": "tool/ToolCallTree.module.css",
+  // Session list rows.
+  "workspace/Rows.module.css": "rows/Rows.module.css",
+  "workspace/WorkspaceBrowser.module.css": "rows/WorkspaceBrowser.module.css",
+  // Settings shell and its section rows.
+  "settings/SettingsRoot.module.css": "SettingsRoot.module.css",
+  "settings/GeneralSection.module.css": "GeneralSection.module.css",
+  // The plugin inventory tab: a searchable card grid with grouped scopes and
+  // per-card details, which is how dsh's own Plugins page renders. The OpenSAC
+  // panel renders the same structure over the Core's built-in + package
+  // projection, so the two clients read alike.
+  "plugin-inventory/PluginInventorySettingsTab.module.css":
+    "PluginInventorySettingsTab.module.css",
+  "theme-client/AppearanceRow.module.css": "AppearanceRow.module.css",
+  "theme-client/FontSizeRow.module.css": "FontSizeRow.module.css",
+  "chat/PreferenceRow.module.css": "settings/PreferenceRow.module.css",
+  // Composer attachments and the approval takeover.
+  "attachment/FileCard.module.css": "FileCard.module.css",
+  "attachment/ComposerAttachments.module.css":
+    "client/ComposerAttachments.module.css",
+  "approval/ApprovalPanel.module.css": "ApprovalPanel.module.css",
+};
+
+/**
+ * Binary assets a vendored sheet references by relative URL. `ChatView.module.css`
+ * masks the running-whale animation out of a PNG, so the sheet and the asset
+ * travel together; without it the running status falls back to the static SVG.
+ */
+const SCREEN_ASSETS: ReadonlyArray<{ source: string; target: string }> = [
+  {
+    source: "packages/client/ui-chat/src/client/chat/running-whale@2x.png",
+    target: "screens/chat/running-whale@2x.png",
+  },
+];
 
 /** One queued file, the vendored subtree it lands in, and its upstream root. */
 interface QueueEntry {
@@ -367,7 +508,13 @@ interface VendoredFile {
   source: string;
   /** The upstream source root the file was vendored from (for the README). */
   root: string;
+  /**
+   * The file content. Text files carry their transformed UTF-8 text; binary
+   * files (a sheet's referenced image) carry base64 under {@link binary}.
+   */
   text: string;
+  /** True when {@link text} is base64 of the upstream bytes rather than text. */
+  binary?: boolean;
   sha256: string;
 }
 
@@ -377,25 +524,33 @@ function vendorFile(
   targetPath: string,
   vendoringRoot: string,
 ): VendoredFile {
+  const binary = !isTextFile(sourcePath);
+  if (binary) {
+    const bytes = nodeRuntime.readFileSync(sourcePath);
+    return {
+      target: targetPath,
+      source: sourcePath.slice(sourceRoot.length + 1),
+      root: vendoringRoot.slice(sourceRoot.length + 1),
+      text: Buffer.from(bytes).toString("base64"),
+      binary: true,
+      sha256: createHash("sha256").update(bytes).digest("hex"),
+    };
+  }
   const text = nodeRuntime.readTextFileSync(sourcePath);
-  const transformed = isTextFile(sourcePath)
-    ? applyTransforms(text, TRANSFORMS)
-    : text;
-  if (isTextFile(sourcePath)) {
-    // The declared transform must be the *only* change: restoring the prefixes
-    // has to reproduce the upstream bytes exactly.
-    const restored = applyTransforms(transformed, RESTORE);
-    if (restored !== text) {
+  const transformed = applyTransforms(text, TRANSFORMS);
+  // The declared transform must be the *only* change: restoring the prefixes
+  // has to reproduce the upstream bytes exactly.
+  const restored = applyTransforms(transformed, RESTORE);
+  if (restored !== text) {
+    throw new Error(
+      `vendoring round-trip failed for ${sourcePath}: the transform is not reversible for this file`,
+    );
+  }
+  for (const [from] of TRANSFORMS) {
+    if (transformed.includes(from)) {
       throw new Error(
-        `vendoring round-trip failed for ${sourcePath}: the transform is not reversible for this file`,
+        `vendored ${targetPath} still contains the upstream prefix ${from}`,
       );
-    }
-    for (const [from] of TRANSFORMS) {
-      if (transformed.includes(from)) {
-        throw new Error(
-          `vendored ${targetPath} still contains the upstream prefix ${from}`,
-        );
-      }
     }
   }
   return {
@@ -429,6 +584,47 @@ function collect(sourceRoot: string): {
       ),
     );
   }
+  // The shell chrome sheet (`ui-web/base.css`) is a plain global sheet, not a
+  // module: it lands under `chrome/` and is imported by the WebUI entry.
+  for (const name of SHELL_CHROME_FILES) {
+    const file = join(sourceRoot, SHELL_CHROME_ROOT, name);
+    if (!nodeRuntime.statSync(file).isFile) {
+      throw new Error(`shell chrome sheet is missing upstream: ${file}`);
+    }
+    vendored.push(
+      vendorFile(
+        sourceRoot,
+        file,
+        join("chrome", name),
+        join(sourceRoot, SHELL_CHROME_ROOT),
+      ),
+    );
+  }
+  // The screen-level CSS Modules the shell renders against. Their upstream
+  // package root is the directory the file is measured from, so the README can
+  // name the package each sheet came from.
+  for (const name of Object.keys(SCREEN_STYLE_MAP).sort()) {
+    const entry = screenStyleEntry(sourceRoot, name);
+    if (!nodeRuntime.statSync(entry.file).isFile) {
+      throw new Error(`screen stylesheet is missing upstream: ${entry.file}`);
+    }
+    vendored.push(vendorFile(sourceRoot, entry.file, entry.target, entry.root));
+  }
+  // Binary assets a vendored sheet references by relative URL.
+  for (const asset of SCREEN_ASSETS) {
+    const file = join(sourceRoot, asset.source);
+    if (!nodeRuntime.statSync(file).isFile) {
+      throw new Error(`screen asset is missing upstream: ${file}`);
+    }
+    vendored.push(
+      vendorFile(
+        sourceRoot,
+        file,
+        asset.target,
+        join(sourceRoot, asset.source, ".."),
+      ),
+    );
+  }
   return {
     vendored: vendored.sort((a, b) => a.target.localeCompare(b.target)),
     external: closure.external,
@@ -445,6 +641,10 @@ function write(
   for (const file of vendored) {
     const target = join(VENDOR_ROOT, file.target);
     nodeRuntime.mkdirSync(join(target, ".."), { recursive: true });
+    if (file.binary === true) {
+      nodeRuntime.writeFileSync(target, Buffer.from(file.text, "base64"));
+      continue;
+    }
     nodeRuntime.writeTextFileSync(target, file.text);
   }
   const manifest: VendorManifest = {
@@ -456,7 +656,10 @@ function write(
       path: `webui/vendored/${file.target}`,
       source: file.source,
       sha256: file.sha256,
-      bytes: file.text.length,
+      bytes:
+        file.binary === true
+          ? Buffer.from(file.text, "base64").length
+          : file.text.length,
     })),
   };
   nodeRuntime.writeTextFileSync(
@@ -500,7 +703,11 @@ function readme(vendored: VendoredFile[], external: string[]): string {
             ? "The design-token sheets the atoms are styled from"
             : prefix === "utils"
               ? "Browser-safe path and language helpers, vendored from the two upstream dsh packages the closure imports"
-              : "generated by the vendoring script";
+              : prefix === "chrome"
+                ? "The shell chrome sheet (ui-web `base.css`): mount defaults, the font reset, and the window-drag / no-drag rules the column sheets reference"
+                : prefix === "screens"
+                  ? "Screen-level layout sheets the OpenSAC shell renders against: the column frame, sidebar column, conversation header/scrollport/composer, chat message rows, tool rows, session rows, settings shell, attachments, and the approval takeover"
+                  : "generated by the vendoring script";
       const source = [...sources]
         .sort()
         .map((entry) => `\`${entry}\``)
@@ -641,7 +848,12 @@ function check(sourceRoot: string): string[] {
     }
     let onDisk: string;
     try {
-      onDisk = nodeRuntime.readTextFileSync(join(REPO_ROOT, repoPath));
+      onDisk =
+        file.binary === true
+          ? Buffer.from(
+              nodeRuntime.readFileSync(join(REPO_ROOT, repoPath)),
+            ).toString("base64")
+          : nodeRuntime.readTextFileSync(join(REPO_ROOT, repoPath));
     } catch {
       problems.push(`${repoPath} is in the manifest but missing on disk`);
       continue;

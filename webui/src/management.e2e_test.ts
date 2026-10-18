@@ -270,14 +270,74 @@ test("a browser drives the Core's session and settings planes", async () => {
           "a mode patch must not clear the provider",
         );
 
-        // The plugin projection answers with the Runtime's own door, and no
-        // package is installed in this isolated config directory.
-        assertEquals(await core.client.plugins(), []);
+        // The plugin projection answers with the Runtime's own door. No package
+        // is installed in this isolated config directory, so every row is a
+        // built-in: those are the capabilities this build compiles in, and a
+        // projection that omitted them described a plugin system nobody ran.
+        const projected = await core.client.plugins();
+        assert(
+          projected.length > 0,
+          "the built-in layer must be projected even with no packages",
+        );
+        assertEquals(
+          projected.every((plugin) => plugin.source === "builtin"),
+          true,
+        );
+        assert(
+          projected.some((plugin) => plugin.id === "builtin:core-tools"),
+          "the always-installed core tool set is a built-in",
+        );
 
         // Deleting the session is the Core's lifecycle, and the list follows.
         await sessions.remove(sessionId);
         assertEquals(sessions.getState().rows, []);
         await assertRejects(() => core.client.transcript(sessionId), Error);
+      } finally {
+        await core.stop();
+      }
+    } finally {
+      await nodeRuntime.remove(workDir, { recursive: true });
+    }
+  });
+});
+
+test("a browser stages a file and sends it with the prompt", async () => {
+  await withIsolatedConfig(async () => {
+    const workDir = await nodeRuntime.makeTempDir({
+      prefix: "opensac-webui-input-",
+    });
+    try {
+      const core = await startCore(workDir);
+      try {
+        const conversation = new ConversationStore({
+          transport: transportFromClient(core.client),
+          workDir,
+        });
+        // The store opens the Core session, materializes the bytes through
+        // `input.prepare`, and keeps only the opaque reference.
+        await conversation.attach({
+          name: "note.txt",
+          mediaType: "text/plain",
+          contentBase64: "aGVsbG8=",
+        });
+        const sessionId = conversation.getState().sessionId;
+        assert(sessionId !== "", "the Core must mint a session identity");
+        assertEquals(conversation.getState().attachments.length, 1);
+
+        await conversation.send("read this");
+        await waitFor(
+          () => conversation.getState().phase === "finished",
+          "the run to finish",
+        );
+        // The staged resource was accepted with the prompt, so it is no longer
+        // pending; the durable turn carries the user's text.
+        assertEquals(conversation.getState().attachments, []);
+        const turns = await core.client.transcript(sessionId);
+        assertEquals(turns[0]?.role, "user");
+        assert(
+          (turns[0]?.text ?? "").includes("read this"),
+          `unexpected user turn: ${turns[0]?.text}`,
+        );
       } finally {
         await core.stop();
       }
@@ -320,13 +380,18 @@ test("a plugin installed and trusted is projected to the browser", async () => {
       );
       const core = await startCore(workDir);
       try {
-        // The projection is discovery plus trust: an untrusted package is
-        // visible to the user but never loaded, and the reason is the CLI
-        // command that grants trust.
+        // The projection carries the built-in layer plus discovery: the
+        // package is visible to the user but never loaded until trusted, and
+        // the built-ins are always there because this build compiles them in.
         const untrusted = await core.client.plugins();
-        assertEquals(
-          untrusted.map((plugin) => [plugin.id, plugin.trusted, plugin.loaded]),
-          [["acme.search", false, false]],
+        const packageRow = untrusted.find(
+          (plugin) => plugin.id === "acme.search",
+        );
+        assertEquals(packageRow?.trusted, false);
+        assertEquals(packageRow?.loaded, false);
+        assert(
+          untrusted.some((plugin) => plugin.source === "builtin"),
+          "the built-in layer is projected alongside packages",
         );
 
         const { trustPlugin } =
@@ -345,11 +410,18 @@ test("a plugin installed and trusted is projected to the browser", async () => {
           "the run to finish",
         );
         const trusted = await core.client.plugins();
-        assertEquals(
-          trusted.map((plugin) => [plugin.id, plugin.trusted, plugin.loaded]),
-          [["acme.search", true, true]],
+        const loadedPackage = trusted.find(
+          (plugin) => plugin.id === "acme.search",
         );
-        assertEquals(trusted[0]?.contributes, ["tools"]);
+        assertEquals(loadedPackage?.trusted, true);
+        assertEquals(loadedPackage?.loaded, true);
+        assertEquals(loadedPackage?.contributes, ["tools"]);
+        // Built-ins stay present in the same projection and are never reported
+        // as third-party packages.
+        assertEquals(
+          trusted.filter((plugin) => plugin.source === "builtin").length > 0,
+          true,
+        );
       } finally {
         await core.stop();
       }

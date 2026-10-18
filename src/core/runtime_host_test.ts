@@ -3217,22 +3217,49 @@ test("Core plugin projection reports discovery, trust, and loaded state", async 
       });
       try {
         const discovered = (await host.plugins?.()) ?? [];
+        // The built-in layer leads the projection: the compiled-in capabilities
+        // are what every session of this build actually runs, so they are
+        // reported before any discovered package (proposal §6.4 item 1).
+        const builtins = discovered.filter((view) => view.source === "builtin");
+        assert(
+          builtins.some((view) => view.id === "builtin:core-tools"),
+          "the always-installed core tool set must be projected",
+        );
+        assert(
+          builtins.every((view) => view.trusted),
+          "a compiled-in capability is trusted by construction",
+        );
+        // Enablement follows the same settings/capability readers the Runtime
+        // uses, so a capability this build does not turn on is reported off
+        // rather than silently claimed as running.
+        assert(
+          builtins.some((view) => view.enabled),
+          "the always-installed capabilities report enabled",
+        );
         assertEquals(
-          discovered.map((view) => [
-            view.id,
-            view.source,
-            view.trusted,
-            view.enabled,
-            view.loaded,
-          ]),
+          builtins.find((view) => view.id === "builtin:browser")?.enabled,
+          false,
+          "a session capability defaults off with no resident session",
+        );
+        assertEquals(
+          discovered
+            .filter((view) => view.source !== "builtin")
+            .map((view) => [
+              view.id,
+              view.source,
+              view.trusted,
+              view.enabled,
+              view.loaded,
+            ]),
           [
             ["acme.untrusted", "project", false, true, false],
             ["acme.search", "global", true, true, false],
           ],
         );
-        assertEquals(discovered[1]?.contributes, ["tools", "hooks"]);
-        assertEquals(discovered[1]?.hooks, ["beforeToolCall"]);
-        assertEquals(discovered[1]?.reason, "");
+        const search = discovered.find((view) => view.id === "acme.search");
+        assertEquals(search?.contributes, ["tools", "hooks"]);
+        assertEquals(search?.hooks, ["beforeToolCall"]);
+        assertEquals(search?.reason, "");
 
         // Building a session's runtime opens the plugin door, so the trusted
         // package is reported loaded while the untrusted one is not.
@@ -3240,14 +3267,17 @@ test("Core plugin projection reports discovery, trust, and loaded state", async 
         await host.listSessionSkills({ sessionId: session.sessionId });
         const loaded = (await host.plugins?.()) ?? [];
         assertEquals(
-          loaded.map((view) => [view.id, view.loaded]),
+          loaded
+            .filter((view) => view.source !== "builtin")
+            .map((view) => [view.id, view.loaded]),
           [
             ["acme.untrusted", false],
             ["acme.search", true],
           ],
         );
 
-        // The management surface forwards the same projection.
+        // The management surface forwards the same projection, built-ins
+        // included.
         const handler = createProductionCoreExtensionHandler(settings, {
           pluginProjection: async () => (await host.plugins?.()) ?? [],
         });
@@ -3258,8 +3288,14 @@ test("Core plugin projection reports discovery, trust, and loaded state", async 
         )) as { available: boolean; plugins: Array<{ id: string }> };
         assertEquals(listed.available, true);
         assertEquals(
-          listed.plugins.map((plugin) => plugin.id),
+          listed.plugins
+            .filter((plugin) => plugin.id.startsWith("acme."))
+            .map((plugin) => plugin.id),
           ["acme.untrusted", "acme.search"],
+        );
+        assert(
+          listed.plugins.some((plugin) => plugin.id.startsWith("builtin:")),
+          "the management list must carry the built-in capabilities",
         );
 
         // Without a projection the method says so instead of claiming none.

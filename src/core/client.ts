@@ -1,6 +1,6 @@
 import { runtime as nodeRuntime } from "../platform/runtime.ts";
 import type { ChildProcess } from "../platform/runtime.ts";
-import { basename, fileURLToPath, fromFileUrl } from "../compat/path.ts";
+import { basename, fileURLToPath } from "../compat/path.ts";
 import { CORE_AUTH_HEADER, CORE_CLIENT_ID_HEADER } from "./auth.ts";
 import {
   assertResolvedCoreConfig,
@@ -2737,21 +2737,29 @@ function sanitizeLauncherOutput(value: string, secrets: string[] = []): string {
  * here, so only module-resolution flags are ever forwarded: a parent
  * `--inspect`/`--test`/`--cpu-prof` flag must not make the child fight its
  * parent for a port or a profile file.
+ *
+ * The Core child is a Node process. The repository's Deno entry path was
+ * removed, so a process whose executable is Deno (or another runtime) cannot
+ * re-enter `core`: spawning `deno core` would surface as the opaque
+ * `Module not found "file:///.../core"`. Fail with the real reason instead.
  */
 export function defaultLauncherArgs(
   executable: string,
   execArgs: readonly string[] = process.execArgv,
 ): string[] {
   const executableName = basename(executable).toLowerCase();
-  if (executableName === "node" || executableName.startsWith("node.")) {
-    // The child must inherit the loader flags the parent was started with: a
-    // source checkout only runs on Node because `--import` registers the `.tsx`
-    // transpiler, and the Core host is one import away from needing one.
-    return [
-      ...nodeReentryExecArgs(execArgs),
-      nodeReentryScript(fileURLToPath(new URL("./main.ts", import.meta.url))),
-      "core",
-    ];
+  if (executableName !== "node" && !executableName.startsWith("node.")) {
+    throw new CoreLauncherError(
+      `Core child requires Node, but this process is ${executableName || "an unknown executable"}. ` +
+        "Reinstall the CLI with `npm run install:cli` and remove any stale Deno launcher from PATH.",
+    );
   }
-  return ["core"];
+  // The child must inherit the loader flags the parent was started with: a
+  // source checkout only runs on Node because `--import` registers the `.tsx`
+  // transpiler, and the Core host is one import away from needing one.
+  return [
+    ...nodeReentryExecArgs(execArgs),
+    nodeReentryScript(fileURLToPath(new URL("./main.ts", import.meta.url))),
+    "core",
+  ];
 }

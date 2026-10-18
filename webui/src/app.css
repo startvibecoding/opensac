@@ -1,0 +1,28 @@
+/*
+ * Host glue the vendored sheets expect but a browser's UA sheet does not give a
+ * plain element. The composer card's text surface keeps the vendored `.input`
+ * class for typography and line rhythm; a <textarea> additionally has to shed
+ * the UA border/background and grow with its content. Nothing here is design
+ * chrome — every color, radius, and spacing still comes from the vendored
+ * sheets.
+ */
+
+.composer-input {
+  display: block;
+  width: 100%;
+  margin: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  resize: none;
+  overflow: hidden;
+  font-family: inherit;
+  font-size: inherit;
+  line-height: inherit;
+  color: inherit;
+  caret-color: var(--osaw-alias-state-business-primary);
+}
+
+.composer-input::placeholder {
+  color: var(--osaw-alias-label-caption);
+}

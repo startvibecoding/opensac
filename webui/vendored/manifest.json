@@ -76,6 +76,7 @@
     "@shikijs/langs/vue",
     "@shikijs/langs/xml",
     "@shikijs/langs/yaml",
+    "anser",
     "clsx",
     "diff",
     "katex",
@@ -100,6 +101,18 @@
     "simple-icons"
   ],
   "files": [
+    {
+      "path": "webui/vendored/chrome/base.css",
+      "source": "packages/client/web/src/base.css",
+      "sha256": "dfaaf04e7498017ef406269ec28b5981566cb07b48eadc0ab92dac48ecbf7a6e",
+      "bytes": 4187
+    },
+    {
+      "path": "webui/vendored/primitives/ansi.ts",
+      "source": "packages/client/ui-primitives/src/ansi.ts",
+      "sha256": "ead9aad984518d58d325ead446914895395707e392053d96349b693ca56eda5e",
+      "bytes": 20341
+    },
     {
       "path": "webui/vendored/primitives/BrandWordmark.tsx",
       "source": "packages/client/ui-primitives/src/BrandWordmark.tsx",
@@ -263,6 +276,12 @@
       "bytes": 866
     },
     {
+      "path": "webui/vendored/primitives/head-tail-cap.ts",
+      "source": "packages/client/ui-primitives/src/head-tail-cap.ts",
+      "sha256": "1bede50ddacde225b92dfd8d5cf9621f4e39f7febbfc4363cf3446cab6953eed",
+      "bytes": 1227
+    },
+    {
       "path": "webui/vendored/primitives/HoverCard.module.css",
       "source": "packages/client/ui-primitives/src/HoverCard.module.css",
       "sha256": "03e81485eb927d73f3db0352e8910c9bd6ce76fb8a7e5773ca16b2a61f151dfa",
@@ -271,8 +290,14 @@
     {
       "path": "webui/vendored/primitives/HoverCard.tsx",
       "source": "packages/client/ui-primitives/src/HoverCard.tsx",
-      "sha256": "364a6f6d51b6319d38b70b68398b8176ee50a32a5bdc6d40f7747ddccdea9147",
-      "bytes": 12647
+      "sha256": "26da97ce91ab3b8968330eabb33bda6eb764780c98eac7c51735bd28d56a662e",
+      "bytes": 13640
+    },
+    {
+      "path": "webui/vendored/primitives/HoverCardGroup.tsx",
+      "source": "packages/client/ui-primitives/src/HoverCardGroup.tsx",
+      "sha256": "855158710323caac26224b7a7a84a3d2e8f8a2101ae00f3e04fa1eb63eaef08f",
+      "bytes": 3007
     },
     {
       "path": "webui/vendored/primitives/icons/index.tsx",
@@ -393,6 +418,18 @@
       "source": "packages/client/ui-primitives/src/markdown/incremental.ts",
       "sha256": "eaa266bb77dfb646738d0fdd79be4f1c4bc5490f7bf3f4127f9ffb72ef741ff8",
       "bytes": 15162
+    },
+    {
+      "path": "webui/vendored/primitives/markdown/JsonBlock.module.css",
+      "source": "packages/client/ui-primitives/src/markdown/JsonBlock.module.css",
+      "sha256": "bd2051f52f562c6d39739e313c567405a366b57d03fc62abe675b608fdcc6f20",
+      "bytes": 673
+    },
+    {
+      "path": "webui/vendored/primitives/markdown/JsonBlock.tsx",
+      "source": "packages/client/ui-primitives/src/markdown/JsonBlock.tsx",
+      "sha256": "5546bb5eedec61b901370412cc7e8179580227515ba78e645b4ca34aa4e36198",
+      "bytes": 1365
     },
     {
       "path": "webui/vendored/primitives/markdown/katex.tsx",
@@ -533,6 +570,30 @@
       "bytes": 1534
     },
     {
+      "path": "webui/vendored/primitives/ReadBlock.module.css",
+      "source": "packages/client/ui-primitives/src/ReadBlock.module.css",
+      "sha256": "fede27713617b2d12201862793336cd999276bf6301af1c31c87652efaceced5",
+      "bytes": 747
+    },
+    {
+      "path": "webui/vendored/primitives/ReadBlock.tsx",
+      "source": "packages/client/ui-primitives/src/ReadBlock.tsx",
+      "sha256": "51826cdfc3e53abf381423087c1a96fc87a97031c602bb917b8f8c1040801610",
+      "bytes": 6159
+    },
+    {
+      "path": "webui/vendored/primitives/SearchBlock.module.css",
+      "source": "packages/client/ui-primitives/src/SearchBlock.module.css",
+      "sha256": "89287f8f6082dd4f74a01ab8ef66531d1a0f4b58888f04232fb3687fc32002c6",
+      "bytes": 2372
+    },
+    {
+      "path": "webui/vendored/primitives/SearchBlock.tsx",
+      "source": "packages/client/ui-primitives/src/SearchBlock.tsx",
+      "sha256": "e7d3fbd2ee77ab72e4555d3a7bb262b95e1a3021e253feb9c45aa581cb5b36bd",
+      "bytes": 11261
+    },
+    {
       "path": "webui/vendored/primitives/SegmentedControl.module.css",
       "source": "packages/client/ui-primitives/src/SegmentedControl.module.css",
       "sha256": "1891ca684346df51fed598de51545d6d195d0442a59be85271d0ee3f8dce63fd",
@@ -611,6 +672,18 @@
       "bytes": 1590
     },
     {
+      "path": "webui/vendored/primitives/TerminalBlock.module.css",
+      "source": "packages/client/ui-primitives/src/TerminalBlock.module.css",
+      "sha256": "2820fc45befaeee637d2e04e4a62cfa709f3861291c2b536cbc6cea274387dcb",
+      "bytes": 7064
+    },
+    {
+      "path": "webui/vendored/primitives/TerminalBlock.tsx",
+      "source": "packages/client/ui-primitives/src/TerminalBlock.tsx",
+      "sha256": "94b06b80b239de0d7ebdc8eeb8c1e0fcad17bffeabea6a84fd7568b62e359fed",
+      "bytes": 13376
+    },
+    {
       "path": "webui/vendored/primitives/TextShimmer.module.css",
       "source": "packages/client/ui-primitives/src/TextShimmer.module.css",
       "sha256": "2353d6d72be5150aee3b528e7ae081a941f508f4ee3aa17243d6b0cc3b4240c7",
@@ -623,6 +696,18 @@
       "bytes": 2741
     },
     {
+      "path": "webui/vendored/primitives/Toast.module.css",
+      "source": "packages/client/ui-primitives/src/Toast.module.css",
+      "sha256": "74cab625e372a6cdaff92fa468b7d59bc037212d738e476ea0f8d485e4f8dbcb",
+      "bytes": 2831
+    },
+    {
+      "path": "webui/vendored/primitives/Toast.tsx",
+      "source": "packages/client/ui-primitives/src/Toast.tsx",
+      "sha256": "85ed92693c910decadb38f095764bbdb3a1c6992b60bf63dedabdbebccd309b6",
+      "bytes": 4568
+    },
+    {
       "path": "webui/vendored/primitives/Tooltip.module.css",
       "source": "packages/client/ui-primitives/src/Tooltip.module.css",
       "sha256": "d1f3aa2d804d18f234a12b7219498fd1823ce8cc207a4da3778fa414bca97678",
@@ -631,8 +716,14 @@
     {
       "path": "webui/vendored/primitives/Tooltip.tsx",
       "source": "packages/client/ui-primitives/src/Tooltip.tsx",
-      "sha256": "0f3542a97da788032ad89bc46bcdcb5b9d021917a472ee3dffbab0145a870dd0",
-      "bytes": 12503
+      "sha256": "ec5405eb9ea1f7d47ff720c4b3e6d7a1863269da2c89161461fffcf08aa77695",
+      "bytes": 12472
+    },
+    {
+      "path": "webui/vendored/primitives/use-copy-feedback.ts",
+      "source": "packages/client/ui-primitives/src/use-copy-feedback.ts",
+      "sha256": "14f41a92fe72f87adc4827c2b3c0496657071cd05bbc85435a74e1606c9309f8",
+      "bytes": 1120
     },
     {
       "path": "webui/vendored/primitives/useDismissOnOutsidePointer.ts",
@@ -645,6 +736,222 @@
       "source": "packages/client/ui-primitives/src/useModalLayer.ts",
       "sha256": "c584a5cde081548fadaedbf703c205915e924a7b67a0488d45b56cfe960718e4",
       "bytes": 4601
+    },
+    {
+      "path": "webui/vendored/primitives/WebBlock.module.css",
+      "source": "packages/client/ui-primitives/src/WebBlock.module.css",
+      "sha256": "65a4f4586c92533ad681f78231ddb6541e7ec6479fb9950eb0cce385bfc4d486",
+      "bytes": 3432
+    },
+    {
+      "path": "webui/vendored/primitives/WebBlock.tsx",
+      "source": "packages/client/ui-primitives/src/WebBlock.tsx",
+      "sha256": "f1a2d2338b246dfdc7e4d70272622a42592212ad41b1132f12878e789fe6a3f8",
+      "bytes": 7741
+    },
+    {
+      "path": "webui/vendored/screens/approval/ApprovalPanel.module.css",
+      "source": "packages/client/ui-approval/src/client/ApprovalPanel.module.css",
+      "sha256": "c7946195e6e30360e2b33de81074b4893d06ec7e8b4bc5b616eb8144f9c28317",
+      "bytes": 1513
+    },
+    {
+      "path": "webui/vendored/screens/attachment/ComposerAttachments.module.css",
+      "source": "packages/client/ui-attachment/src/client/ComposerAttachments.module.css",
+      "sha256": "c2191478d35bd2c6a16355c60ac2801f4533bfcfcbb83309d9a03d7faeeee71e",
+      "bytes": 1253
+    },
+    {
+      "path": "webui/vendored/screens/attachment/FileCard.module.css",
+      "source": "packages/client/ui-attachment/src/FileCard.module.css",
+      "sha256": "8dbd8226fd3ce3452f9a8e82d5a4d4e0039afff5e434a62840a8eca8cf8fbc75",
+      "bytes": 3006
+    },
+    {
+      "path": "webui/vendored/screens/chat/accessibility.module.css",
+      "source": "packages/client/ui-chat/src/client/chat/accessibility.module.css",
+      "sha256": "57cfa9a890cb754cbd2cf9ade7d7379873620b7ee86cb8f11f0177065065788d",
+      "bytes": 137
+    },
+    {
+      "path": "webui/vendored/screens/chat/AssistantMarkdown.module.css",
+      "source": "packages/client/ui-chat/src/client/chat/AssistantMarkdown.module.css",
+      "sha256": "e10c5986e93070cf87bbd5c4a570a64a103c0d596d178ad4b8e170bbb6883908",
+      "bytes": 3304
+    },
+    {
+      "path": "webui/vendored/screens/chat/ChatView.module.css",
+      "source": "packages/client/ui-chat/src/client/chat/ChatView.module.css",
+      "sha256": "9b5f56347f4b86846766ae9544207b7ecf112e857e2c31ca9fb8a3e734b5bafb",
+      "bytes": 9377
+    },
+    {
+      "path": "webui/vendored/screens/chat/MessageIconActions.module.css",
+      "source": "packages/client/ui-chat/src/client/chat/MessageIconActions.module.css",
+      "sha256": "b5e3ced5112bb676345eaa7d1bf7ec291b87f56ffa87579b6ece7b6ca6c72902",
+      "bytes": 3310
+    },
+    {
+      "path": "webui/vendored/screens/chat/MessageItem.module.css",
+      "source": "packages/client/ui-chat/src/client/chat/MessageItem.module.css",
+      "sha256": "d82759f3805832e0087dd85b41473ec4bf93aea51aa039378f161df4ccac1038",
+      "bytes": 9806
+    },
+    {
+      "path": "webui/vendored/screens/chat/PreferenceRow.module.css",
+      "source": "packages/client/ui-chat/src/client/settings/PreferenceRow.module.css",
+      "sha256": "1e1d409eb08a85038358d116378493b62593dcbce71033334882da78b2cd0741",
+      "bytes": 978
+    },
+    {
+      "path": "webui/vendored/screens/chat/ReasoningRow.module.css",
+      "source": "packages/client/ui-chat/src/client/chat/ReasoningRow.module.css",
+      "sha256": "5c28a61623c3bda67513c728422141921909d5227dbfb6c2e8a1a2e7e59079b1",
+      "bytes": 1653
+    },
+    {
+      "path": "webui/vendored/screens/chat/running-whale@2x.png",
+      "source": "packages/client/ui-chat/src/client/chat/running-whale@2x.png",
+      "sha256": "0fd990d118113d19af7af4480f2b55d610b103451a08be6f7bf5a146823f8bd3",
+      "bytes": 21631
+    },
+    {
+      "path": "webui/vendored/screens/chat/TurnProcessNodeView.module.css",
+      "source": "packages/client/ui-chat/src/client/chat/TurnProcessNodeView.module.css",
+      "sha256": "2fb00c2a24da7f9946dac118eaa076bd55133ca972d159c8b72d7ffee1ba2292",
+      "bytes": 1147
+    },
+    {
+      "path": "webui/vendored/screens/chat/TurnTailNodeView.module.css",
+      "source": "packages/client/ui-chat/src/client/chat/TurnTailNodeView.module.css",
+      "sha256": "9a40577b0c47199b8c9f2801ad484b1947e9b53f57182b4176badf03bbbc113f",
+      "bytes": 254
+    },
+    {
+      "path": "webui/vendored/screens/chat/TurnTriggerNodeView.module.css",
+      "source": "packages/client/ui-chat/src/client/chat/TurnTriggerNodeView.module.css",
+      "sha256": "b8bfb0760331cad4e0a98cbf5760abd22e160176e88525b85b266f71a2fd272c",
+      "bytes": 1353
+    },
+    {
+      "path": "webui/vendored/screens/conversation/ContextMeter.module.css",
+      "source": "packages/client/ui-conversation/src/client/skeleton/ContextMeter.module.css",
+      "sha256": "ec8c6b8b7a4abb8e99c6b2ca96b56d447a8169b5b12b109cf024b0b22cc29a5a",
+      "bytes": 3086
+    },
+    {
+      "path": "webui/vendored/screens/conversation/ConversationRoot.module.css",
+      "source": "packages/client/ui-conversation/src/client/skeleton/ConversationRoot.module.css",
+      "sha256": "db3f29845e6cefa877737683e18d6b7e790be48d0c6510939ab4d18ab56a72fe",
+      "bytes": 18570
+    },
+    {
+      "path": "webui/vendored/screens/conversation/HeroShell.module.css",
+      "source": "packages/client/ui-conversation/src/client/skeleton/HeroShell.module.css",
+      "sha256": "38a98b030dc643553bbbfaffeb8e98ca4668c59e55165da57aca31e89ee92f44",
+      "bytes": 6107
+    },
+    {
+      "path": "webui/vendored/screens/conversation/InputBar.module.css",
+      "source": "packages/client/ui-conversation/src/client/skeleton/InputBar.module.css",
+      "sha256": "3d6e405a567b04280dc33566890cce3056a7a36508b91b0abe01a0c53f11337f",
+      "bytes": 12990
+    },
+    {
+      "path": "webui/vendored/screens/conversation/QueueDock.module.css",
+      "source": "packages/client/ui-conversation/src/client/queue/QueueDock.module.css",
+      "sha256": "0a217189c647d2a1234800f47b92c5bcf688d05a03a20dffa8b50375636fe716",
+      "bytes": 5255
+    },
+    {
+      "path": "webui/vendored/screens/conversation/UserText.module.css",
+      "source": "packages/client/ui-conversation/src/client/user-text/UserText.module.css",
+      "sha256": "9a0cdddce121ba41dc75fa24d1901986e63b843e3bc1a29f8158a7479f806b6d",
+      "bytes": 169
+    },
+    {
+      "path": "webui/vendored/screens/layout/AppFrame.module.css",
+      "source": "packages/client/ui-layout/src/client/AppFrame.module.css",
+      "sha256": "f0bce7eb34595a249c7865b5e0542cfae175a50804060af46344aba906e6789c",
+      "bytes": 10300
+    },
+    {
+      "path": "webui/vendored/screens/plugin-inventory/PluginInventorySettingsTab.module.css",
+      "source": "packages/client/ui-settings-plugin-inventory/src/client/PluginInventorySettingsTab.module.css",
+      "sha256": "b0c988b3873e40f1dc0752ea5aae6a26455d6d4ab037f4856dd7a34e9d7ea6ca",
+      "bytes": 10301
+    },
+    {
+      "path": "webui/vendored/screens/settings/GeneralSection.module.css",
+      "source": "packages/client/ui-settings-general/src/client/GeneralSection.module.css",
+      "sha256": "3d39210b1ea0f422827b3ba5b58fc906e21e8465b3ebbe6f3ed9c8a434dc1156",
+      "bytes": 305
+    },
+    {
+      "path": "webui/vendored/screens/settings/SettingsRoot.module.css",
+      "source": "packages/client/ui-settings-general/src/client/SettingsRoot.module.css",
+      "sha256": "886528a854b668db25c60cbc46ad982687142fcb02fda1f533dcbf491dc73513",
+      "bytes": 5885
+    },
+    {
+      "path": "webui/vendored/screens/sidebar/SidebarRoot.module.css",
+      "source": "packages/client/ui-sidebar/src/client/SidebarRoot.module.css",
+      "sha256": "6eaadd716ab135e0d08696f11e979449c14734b38b94ae65408601bdf5ff8393",
+      "bytes": 16411
+    },
+    {
+      "path": "webui/vendored/screens/theme-client/AppearanceRow.module.css",
+      "source": "packages/client/ui-theme/src/client/AppearanceRow.module.css",
+      "sha256": "2e1f8f44ee41256aaf6af103d38edb7220a3e0a82099be8e9d3e0b75a5e4f6c4",
+      "bytes": 1466
+    },
+    {
+      "path": "webui/vendored/screens/theme-client/FontSizeRow.module.css",
+      "source": "packages/client/ui-theme/src/client/FontSizeRow.module.css",
+      "sha256": "63f0c2e0786803e073cfbc67e96cba4590637a2d98b4e1bdd87c54e08738da9e",
+      "bytes": 3174
+    },
+    {
+      "path": "webui/vendored/screens/tool/AskQuestionCard.module.css",
+      "source": "packages/client/ui-tool/src/client/tool/components/AskQuestionCard.module.css",
+      "sha256": "e8796a15b635851f22a0190d991ba2cb8f0fa685c354a64db68f2bf0795873fb",
+      "bytes": 1299
+    },
+    {
+      "path": "webui/vendored/screens/tool/ExitCodeBadge.module.css",
+      "source": "packages/client/ui-tool/src/client/tool/components/ExitCodeBadge.module.css",
+      "sha256": "1c844d514c65a199493fd9c112ad546caadf1d957804c3ac466213f52cce144c",
+      "bytes": 208
+    },
+    {
+      "path": "webui/vendored/screens/tool/ToolCallTree.module.css",
+      "source": "packages/client/ui-tool/src/client/tool/ToolCallTree.module.css",
+      "sha256": "7247f04ee77725aa59ed3621634fd4ac7b4ea63ae35cd5e647fdc8a6ae374dbb",
+      "bytes": 226
+    },
+    {
+      "path": "webui/vendored/screens/tool/ToolDetails.module.css",
+      "source": "packages/client/ui-tool/src/client/tool/components/ToolDetails.module.css",
+      "sha256": "ba9603a9c3d90b24fcd0ae2ddb41bff1b5a60a74cd6dd698c46d15e69638d907",
+      "bytes": 4787
+    },
+    {
+      "path": "webui/vendored/screens/tool/ToolRow.module.css",
+      "source": "packages/client/ui-tool/src/client/tool/components/ToolRow.module.css",
+      "sha256": "943c0b6205ba9eb922e1ced7223dcf6d908d3012dfbd58ccaa73b65c2ef99313",
+      "bytes": 10584
+    },
+    {
+      "path": "webui/vendored/screens/workspace/Rows.module.css",
+      "source": "packages/client/ui-workspace/src/client/rows/Rows.module.css",
+      "sha256": "7c7abb0d19d2265aa6edfb0e0b1a96cf3bb686b5c7d7806ad161f67be4d4dbad",
+      "bytes": 9592
+    },
+    {
+      "path": "webui/vendored/screens/workspace/WorkspaceBrowser.module.css",
+      "source": "packages/client/ui-workspace/src/client/rows/WorkspaceBrowser.module.css",
+      "sha256": "208fe8d00ef6e4285bd41bc979bc2362895ab2d2026e82ebd255c0bce680fbde",
+      "bytes": 13855
     },
     {
       "path": "webui/vendored/theme/base.css",

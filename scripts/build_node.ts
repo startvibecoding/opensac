@@ -91,8 +91,17 @@ export function nodePackageJson(version: string, name = NODE_PACKAGE_NAME) {
     ],
     // Additive subpaths: the CLI stays the default export, and the public SDK
     // and the served WebUI stay reachable without opening the whole package up.
+    //
+    // The module roots need explicit entries because ESM has no directory-index
+    // resolution: `opensac/sdk/plugin` must map to `sdk/plugin/mod.ts`, not to
+    // the `sdk/plugin` directory (which Node rejects with
+    // ERR_UNSUPPORTED_DIR_IMPORT). The wildcard stays for explicitly
+    // extensioned files such as `sdk/plugin/types.ts`.
     exports: {
       ".": "./bin/opensac.js",
+      "./sdk/plugin": "./sdk/plugin/mod.ts",
+      "./sdk/agent": "./sdk/agent/mod.ts",
+      "./sdk/events": "./sdk/events/mod.ts",
       "./sdk/*": "./sdk/*",
       "./webui/*": "./webui/*",
       "./package.json": "./package.json",

@@ -12,7 +12,7 @@
 // an installed CLI reports the missing bundle instead of serving an empty page.
 
 import { execFileSync } from "node:child_process";
-import { fromFileUrl, join } from "../compat/path.ts";
+import { fromFileUrl, join, resolve } from "../compat/path.ts";
 import { runtime as nodeRuntime } from "../platform/runtime.ts";
 import { type CoreCommandOptions, startCoreCommand } from "./core.ts";
 import { createStaticAssetHandler } from "../core/static_assets.ts";
@@ -28,6 +28,11 @@ export interface WebCommandOptions {
   config?: CoreCommandOptions["config"];
   /** WebUI bundle directory; defaults to `<repo>/webui/dist`. */
   distDir?: string;
+  /**
+   * Working directory new WebUI sessions use. Defaults to the process cwd, so
+   * `opensac web` launched in a project opens that project rather than `/`.
+   */
+  workDir?: string;
   /** Skip the automatic bundle build when it is missing. */
   noBuild?: boolean;
   /** Injectable output for tests. */
@@ -121,12 +126,72 @@ export function buildWebBundle(write: (line: string) => void): boolean {
   }
 }
 
+/**
+ * Stamps the launch working directory into the entry document.
+ *
+ * The page cannot infer it: a browser only knows its URL, and the Core's cwd is
+ * a server-side fact. The placeholder meta is what the WebUI reads
+ * (`webui/src/index.tsx`), so injecting it here keeps the browser a pure Core
+ * projection: sessions created from the page belong to the directory the server
+ * was launched in, not to `/`.
+ */
+export function injectWebWorkDir(html: string, workDir: string): string {
+  const escaped = escapeAttribute(workDir);
+  const meta = `<meta name="opensac-workdir" content="${escaped}" />`;
+  const pattern = /<meta\s+name="opensac-workdir"[^>]*>/i;
+  if (pattern.test(html)) return html.replace(pattern, meta);
+  // A bundle predating the placeholder still gets the fact inserted.
+  if (/<\/head>/i.test(html)) {
+    return html.replace(/<\/head>/i, `${meta}\n</head>`);
+  }
+  if (/<body[^>]*>/i.test(html)) {
+    return html.replace(/<body[^>]*>/i, `${meta}\n$&`);
+  }
+  return `${meta}\n${html}`;
+}
+
+/** Escapes a value for one double-quoted HTML attribute. */
+function escapeAttribute(value: string): string {
+  return [...value]
+    .map((character) => {
+      const code = character.charCodeAt(0);
+      if (code < 0x20 || code === 0x7f) return " ";
+      switch (character) {
+        case "&":
+          return "&amp;";
+        case '"':
+          return "&quot;";
+        case "<":
+          return "&lt;";
+        case ">":
+          return "&gt;";
+        default:
+          return character;
+      }
+    })
+    .join("");
+}
+
+/** The static handler `opensac web` mounts, with the cwd stamped into HTML. */
+export function webStaticAssets(
+  distDir: string,
+  workDir: string,
+): CoreStaticAssetHandler {
+  return createStaticAssetHandler(distDir, {
+    transformIndex: (html) => injectWebWorkDir(html, workDir),
+  });
+}
+
 /** Runs `opensac web`: the Core host with the WebUI mounted on one origin. */
 export async function executeWebCommand(
   options: WebCommandOptions = {},
 ): Promise<WebCommandResult> {
   const write = options.write ?? ((line: string) => console.log(line));
   const distDir = resolveWebDistDir(options.distDir);
+  const workDir =
+    options.workDir !== undefined && options.workDir.trim() !== ""
+      ? resolve(nodeRuntime.cwd(), options.workDir)
+      : nodeRuntime.cwd();
   if (!webBundleExists(distDir)) {
     if (options.noBuild === true) {
       return {
@@ -141,7 +206,7 @@ export async function executeWebCommand(
       };
     }
   }
-  const assets: CoreStaticAssetHandler = createStaticAssetHandler(distDir);
+  const assets: CoreStaticAssetHandler = webStaticAssets(distDir, workDir);
   const start = options.startCore ?? startCoreCommand;
   // The entry owns the process signals, so a Ctrl+C stops the Core and releases
   // its registration and lock exactly like `opensac core` does.
@@ -180,6 +245,7 @@ export async function executeWebCommand(
   }
   write("  OpenSAC WebUI");
   write(`  bundle: ${distDir}`);
+  write(`  workdir: ${workDir}`);
   write(`  web:    ${handle.url}`);
   const base = handle.url.endsWith("/") ? handle.url : `${handle.url}/`;
   write(`  rpc:    ${base}rpc`);

@@ -26,6 +26,12 @@ export interface StaticAssetOptions {
   indexFile?: string;
   /** Long-cache header for fingerprinted assets. */
   immutableCacheControl?: string;
+  /**
+   * Rewrites the entry document before it is served. The `opensac web` entry
+   * uses it to stamp the launch working directory into the page metadata; the
+   * transform never applies to fingerprinted assets.
+   */
+  transformIndex?: (html: string) => string;
 }
 
 const CONTENT_TYPES: Record<string, string> = {
@@ -66,31 +72,36 @@ export function createStaticAssetHandler(
 ): CoreStaticAssetHandler {
   const indexFile = options.indexFile ?? DEFAULT_INDEX;
   const immutable = options.immutableCacheControl ?? DEFAULT_IMMUTABLE;
+  const transformIndex = options.transformIndex;
+
+  /** Reads and transforms the entry document, or undefined when absent. */
+  const readIndex = async (): Promise<string | undefined> => {
+    const bytes = await readFile(join(root, indexFile));
+    if (bytes === undefined) return undefined;
+    const html = new TextDecoder().decode(bytes);
+    return transformIndex === undefined ? html : transformIndex(html);
+  };
 
   return {
     async resolve(pathname: string): Promise<Response | undefined> {
       const relative = safeRelativePath(pathname);
       if (relative === undefined) return notFound();
       const target = relative === "" ? indexFile : relative;
-      const file = await readFile(join(root, target));
-      if (file !== undefined) {
+      if (target === indexFile) {
         // The entry document is never cached: it references fingerprinted
         // assets, and a cached HTML is what serves a stale deploy.
-        const cacheControl = target === indexFile ? "no-store" : undefined;
-        return assetResponse(target, file, immutable, cacheControl);
+        const html = await readIndex();
+        if (html !== undefined) return htmlResponse(html, "no-store");
+      } else {
+        const file = await readFile(join(root, target));
+        if (file !== undefined) {
+          return assetResponse(target, file, immutable);
+        }
       }
       if (relative === "" || !hasExtension(relative)) {
         // Client-side route (or the root): the SPA entry owns it.
-        const index = await readFile(join(root, indexFile));
-        if (index !== undefined) {
-          return new Response(index, {
-            status: 200,
-            headers: {
-              "content-type": CONTENT_TYPES[".html"],
-              "cache-control": "no-store",
-            },
-          });
-        }
+        const html = await readIndex();
+        if (html !== undefined) return htmlResponse(html, "no-store");
       }
       return undefined;
     },
@@ -144,7 +155,6 @@ function assetResponse(
   path: string,
   body: ArrayBuffer,
   immutableCacheControl: string,
-  cacheControlOverride?: string,
 ): Response {
   const dot = path.lastIndexOf(".");
   const extension = dot >= 0 ? path.slice(dot).toLowerCase() : "";
@@ -157,9 +167,18 @@ function assetResponse(
     status: 200,
     headers: {
       "content-type": contentType,
-      "cache-control":
-        cacheControlOverride ??
-        (fingerprinted ? immutableCacheControl : "no-cache"),
+      "cache-control": fingerprinted ? immutableCacheControl : "no-cache",
+    },
+  });
+}
+
+/** Builds the HTML response for the entry document (or its SPA fallback). */
+function htmlResponse(html: string, cacheControl: string): Response {
+  return new Response(html, {
+    status: 200,
+    headers: {
+      "content-type": CONTENT_TYPES[".html"],
+      "cache-control": cacheControl,
     },
   });
 }

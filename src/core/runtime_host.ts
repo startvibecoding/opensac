@@ -239,6 +239,10 @@ import {
   type PluginHost,
 } from "../agentruntime/plugin/bootstrap.ts";
 import {
+  builtinPlugins,
+  BUILTIN_PLUGIN_API_VERSION,
+} from "../agentruntime/plugin/builtin.ts";
+import {
   discoverPlugins,
   type PluginDiscoveryResult,
 } from "../agentruntime/plugin/discovery.ts";
@@ -5098,28 +5102,66 @@ export async function createCoreRuntimeHost(
       });
       const active = new Set<string>();
       const rejected = new Map<string, string>();
+      const capabilities: Record<string, boolean> = {};
       for (const record of sessions.values()) {
         const snapshot = record.runtime.pluginSnapshot;
-        if (snapshot === undefined) continue;
-        for (const entry of await snapshot.call(record.runtime)) {
-          // Only an active plugin is loaded: a rejected one is known to the
-          // host but contributes nothing, and its reason is the useful part.
-          if (entry.state === "active") active.add(entry.id);
-          else rejected.set(entry.id, entry.reason);
+        if (snapshot !== undefined) {
+          for (const entry of await snapshot.call(record.runtime)) {
+            // Only an active plugin is loaded: a rejected one is known to the
+            // host but contributes nothing, and its reason is the useful part.
+            if (entry.state === "active") active.add(entry.id);
+            else rejected.set(entry.id, entry.reason);
+          }
+        }
+        // Per-session capabilities are the only honest source for a built-in
+        // whose enablement is not a settings field (browser/artifact). Read from
+        // the same snapshot the Runtime answers `session.capabilities` with.
+        const view = record.runtime.capabilityView;
+        if (view === undefined) continue;
+        for (const [id, entry] of Object.entries(
+          await view.call(record.runtime),
+        )) {
+          // A capability any live session enabled is reported enabled: the list
+          // describes what this Core can do, not one session's preference.
+          capabilities[id] = capabilities[id] === true || entry.enabled;
         }
       }
-      const views: CorePluginView[] = discovery.plugins.map((plugin) => ({
-        id: plugin.id,
-        source: plugin.source,
-        path: plugin.dir,
-        apiVersion: plugin.manifest.apiVersion,
-        contributes: [...plugin.manifest.contributes],
-        hooks: [...(plugin.manifest.hooks ?? [])],
-        trusted: isPluginTrusted(plugin.id),
-        enabled: true,
-        loaded: active.has(plugin.id),
-        reason: rejected.get(plugin.id) ?? "",
+      // The built-in layer first: these are the capabilities every session this
+      // build starts with, and a management list that omitted them described a
+      // plugin system nobody was running (proposal §6.4 item 1).
+      const builtins = builtinPlugins(options.settings, { capabilities });
+      const views: CorePluginView[] = builtins.map((builtin) => ({
+        id: builtin.id,
+        source: "builtin",
+        // Built-ins are compiled in, not packages: there is no directory and no
+        // manifest to point at, and their trust is construction, not a grant.
+        path: "",
+        apiVersion: BUILTIN_PLUGIN_API_VERSION,
+        contributes: [...builtin.contributes],
+        hooks: [],
+        trusted: true,
+        enabled: builtin.enabled,
+        // A compiled-in capability has no package to load: `loaded` reports
+        // whether this build installs it, which is what a management list can
+        // honestly say without a resident session. Session-level enablement is
+        // already folded into `builtin.enabled` above.
+        loaded: builtin.enabled,
+        reason: builtin.reason,
       }));
+      for (const plugin of discovery.plugins) {
+        views.push({
+          id: plugin.id,
+          source: plugin.source,
+          path: plugin.dir,
+          apiVersion: plugin.manifest.apiVersion,
+          contributes: [...plugin.manifest.contributes],
+          hooks: [...(plugin.manifest.hooks ?? [])],
+          trusted: isPluginTrusted(plugin.id),
+          enabled: true,
+          loaded: active.has(plugin.id),
+          reason: rejected.get(plugin.id) ?? "",
+        });
+      }
       for (const issue of discovery.issues) {
         views.push({
           id: issue.id,

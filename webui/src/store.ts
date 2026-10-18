@@ -15,6 +15,7 @@ import type {
   CoreClient,
   CoreDecision,
   CoreDecisionRequest,
+  CorePreparedInput,
   RunSubscription,
 } from "./core-client.ts";
 import { eventTypeOf } from "./core-client.ts";
@@ -47,6 +48,8 @@ export interface ConversationState {
   transcript: Transcript;
   /** Prompts queued while a run is active. */
   queue: string[];
+  /** Staged input resources that will travel with the next prompt. */
+  attachments: CorePreparedInput[];
   /** The input draft. */
   draft: string;
   /** The work directory the session was created for. */
@@ -79,7 +82,18 @@ export interface ConversationTransport {
   openSession(sessionId: string): Promise<void>;
   /** Projects one session's durable conversation turns. */
   transcript(sessionId: string): Promise<DurableTurn[]>;
-  prompt(sessionId: string, text: string): Promise<{ runId: string }>;
+  prompt(
+    sessionId: string,
+    text: string,
+    preparedInputs?: CorePreparedInput[],
+  ): Promise<{ runId: string }>;
+  /** Stages one file as a Runtime input resource before the next prompt. */
+  prepareInput(input: {
+    sessionId: string;
+    name: string;
+    mediaType: string;
+    contentBase64: string;
+  }): Promise<CorePreparedInput>;
   cancelRun(sessionId: string, runId: string): Promise<void>;
   replay(
     sessionId: string,
@@ -155,6 +169,7 @@ export class ConversationStore {
       phase: "idle",
       transcript: emptyTranscript(""),
       queue: [],
+      attachments: [],
       draft: "",
       workDir: options.workDir,
       error: "",
@@ -230,6 +245,7 @@ export class ConversationStore {
       phase: "idle",
       transcript: emptyTranscript(""),
       queue: [],
+      attachments: [],
       draft: "",
       decisions: [],
       error: "",
@@ -269,6 +285,7 @@ export class ConversationStore {
       phase: "idle",
       transcript: emptyTranscript(""),
       queue: [],
+      attachments: [],
       draft: "",
       decisions: [],
       error: "",
@@ -305,6 +322,53 @@ export class ConversationStore {
   }
 
   /**
+   * Stages one browser file as a Runtime input resource.
+   *
+   * The store only forwards the name, media type, and bytes. The Core
+   * materializes the resource and returns the opaque reference the next prompt
+   * carries; the browser never learns a storage path or builds provider
+   * content.
+   */
+  async attach(input: {
+    name: string;
+    mediaType: string;
+    contentBase64: string;
+  }): Promise<void> {
+    if (this.#state.phase === "running") return;
+    if (this.#state.sessionId === "") {
+      await this.open();
+      if (this.#state.sessionId === "") return;
+    }
+    try {
+      const prepared = await this.#transport.prepareInput({
+        sessionId: this.#state.sessionId,
+        ...input,
+      });
+      this.#commit({
+        attachments: [...this.#state.attachments, prepared],
+        error: "",
+      });
+    } catch (error) {
+      if (isAuthError(error)) {
+        this.#commit({ needsPassword: true, error: "" });
+        return;
+      }
+      this.#commit({
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  /** Removes one staged input resource before the prompt is sent. */
+  removeAttachment(resourceId: string): void {
+    this.#commit({
+      attachments: this.#state.attachments.filter(
+        (attachment) => attachment.resourceId !== resourceId,
+      ),
+    });
+  }
+
+  /**
    * Sends one prompt. While a run is active the prompt is queued, and queued
    * prompts are submitted as soon as the active run reaches a terminal frame.
    */
@@ -316,7 +380,7 @@ export class ConversationStore {
       return;
     }
     this.#commit({ draft: "" });
-    await this.#startRun(trimmed);
+    await this.#startRun(trimmed, [...this.#state.attachments]);
   }
 
   /** Cancels the active run. */
@@ -365,7 +429,10 @@ export class ConversationStore {
   }
 
   /** Starts one run and subscribes to its live events. */
-  async #startRun(text: string): Promise<void> {
+  async #startRun(
+    text: string,
+    preparedInputs: CorePreparedInput[] = [],
+  ): Promise<void> {
     const { sessionId } = this.#state;
     if (sessionId === "") {
       this.#commit({ error: "session is not open" });
@@ -386,7 +453,7 @@ export class ConversationStore {
     });
     let accepted: { runId: string };
     try {
-      accepted = await this.#transport.prompt(sessionId, text);
+      accepted = await this.#transport.prompt(sessionId, text, preparedInputs);
     } catch (err) {
       if (isAuthError(err)) {
         this.#commit({ needsPassword: true, phase: "idle", error: "" });
@@ -398,10 +465,13 @@ export class ConversationStore {
       });
       return;
     }
-    // The Core owns the real run id; the pending turn is re-keyed onto it.
+    // The Core owns the real run id; the pending turn is re-keyed onto it. The
+    // staged resources were accepted with this prompt, so they clear only now:
+    // a failed prompt keeps them for a retry.
     this.#commit({
       runId: accepted.runId,
       transcript: rekeyTurn(this.#state.transcript, accepted.runId),
+      attachments: [],
     });
     this.#subscription?.close();
     this.#subscription = await this.#transport.subscribeRunEvents(
@@ -565,7 +635,9 @@ export function transportFromClient(client: CoreClient): ConversationTransport {
     createSession: (workDir) => client.createSession(workDir),
     openSession: (sessionId) => client.openSession(sessionId),
     transcript: (sessionId) => client.transcript(sessionId),
-    prompt: (sessionId, text) => client.prompt(sessionId, text),
+    prompt: (sessionId, text, preparedInputs) =>
+      client.prompt(sessionId, text, preparedInputs),
+    prepareInput: (input) => client.prepareInput(input),
     cancelRun: async (sessionId, runId) => {
       await client.call("run.cancel", { sessionId, runId });
     },

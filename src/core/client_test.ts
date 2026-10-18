@@ -1,7 +1,12 @@
 import { runtime } from "../platform/runtime.ts";
 import type { Conn, NetAddr } from "../platform/runtime.ts";
 import { resolve as resolvePath } from "../compat/path.ts";
-import { assert, assertEquals, assertRejects } from "../compat/assert.ts";
+import {
+  assert,
+  assertEquals,
+  assertRejects,
+  assertThrows,
+} from "../compat/assert.ts";
 import { type ResolvedCoreConfig } from "./config.ts";
 import { CorePaths } from "./paths.ts";
 import { type CoreRegistration, CoreRegistry } from "./registry.ts";
@@ -36,7 +41,22 @@ test("Core launcher resolves the Node entrypoint", () => {
     nodeEntrypoint,
     "core",
   ]);
-  assertEquals(defaultLauncherArgs("/usr/local/bin/opensac"), ["core"]);
+});
+
+test("Core launcher refuses a non-Node runtime with an actionable error", () => {
+  // The Deno entry path is gone. A stale `deno install` shim used to spawn
+  // `deno core`, which Deno reports as `Module not found "file:///.../core"`.
+  // The launcher names the real reason instead of passing that through.
+  const error = assertThrows(
+    () => defaultLauncherArgs("/usr/local/bin/deno"),
+    CoreLauncherError,
+  );
+  assert(
+    error.message.includes("Core child requires Node") &&
+      error.message.includes("deno") &&
+      error.message.includes("npm run install:cli"),
+    `unexpected launcher error: ${error.message}`,
+  );
 });
 
 test("Core launcher forwards the parent's loader flags to the Node child", () => {

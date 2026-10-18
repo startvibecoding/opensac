@@ -14,9 +14,11 @@ import { createStaticAssetHandler } from "../core/static_assets.ts";
 import {
   buildWebBundle,
   executeWebCommand,
+  injectWebWorkDir,
   resolveWebDistDir,
   webBundleExists,
   webDistCandidates,
+  webStaticAssets,
 } from "./web.ts";
 import { test } from "#testing";
 
@@ -73,6 +75,37 @@ test("the bundle resolves in a checkout and in an installed package", () => {
   // A checkout's second candidate is never the package root, so a source tree
   // cannot accidentally resolve a sibling installation's bundle.
   assertEquals(packaged[0], join("/usr/lib/node_modules", "webui", "dist"));
+});
+
+test("the web entry stamps the launch directory into the page", async () => {
+  // The placeholder the WebUI reads (`webui/src/index.tsx`) must carry the
+  // server's cwd, not the `/` default: otherwise every session created from the
+  // browser is rooted at the filesystem root.
+  const replaced = injectWebWorkDir(
+    '<meta name="opensac-workdir" content="/" />',
+    '/work/a&b"c',
+  );
+  assertEquals(
+    replaced,
+    '<meta name="opensac-workdir" content="/work/a&amp;b&quot;c" />',
+  );
+  const inserted = injectWebWorkDir("<html><head></head></html>", "/work");
+  assertEquals(
+    inserted,
+    '<html><head><meta name="opensac-workdir" content="/work" />\n</head></html>',
+  );
+
+  const dist = bundleDir();
+  try {
+    const handler = webStaticAssets(dist, "/work/project");
+    const index = await handler.resolve("/");
+    assert((await index?.text())?.includes('content="/work/project"') ?? false);
+    // SPA reloads get the same injected document.
+    const route = await handler.resolve("/session/abc");
+    assert((await route?.text())?.includes('content="/work/project"') ?? false);
+  } finally {
+    nodeRuntime.removeSync(dist, { recursive: true });
+  }
 });
 
 test("a missing bundle is reported instead of serving an empty page", async () => {

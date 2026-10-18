@@ -32,3 +32,10 @@
 | `decision-deadline-owner.md` | W3/W5 待续 | 待决 deadline 的唯一 owner：一个纯函数 resolver → RuntimeRun 铸 instant → durable 记录 → Core/TUI/WebUI 只做投影 |
 | `plugin-hook-guards.md` | §6.5 | 插件钩子的 host 侧不变式：执行预算、上下文/返回体积上限、故障隔离与隔离后禁言 |
 | `plugin-npm-channel.md` | §8/P3 | `opensac plugin install <npm-spec>`：npm 解析、`--ignore-scripts`、先校验后落盘再授信 |
+| `p3-pilot-packages.md` | P3 | 模板包与两个试点插件的独立发布形状、诚实 skip 的契约测试、发布 bundle 驱动的 CI |
+| `session-db-truncation.md` | bugfix | `sessions.db` 被写探针以 `"w"` 截断：0 字节主文件 + WAL 导致 `database disk image is malformed` |
+| `webui-workdir-sidebar.md` | W4 follow-up | `opensac web` 把启动 cwd 注入入口文档；侧栏在新建会话/run 完成后刷新并选中 Core 铸出的 ID |
+| `webui-prompt-attachments.md` | W4 follow-up | WebUI composer 经 `input.prepare` 暂存文件，`session.prompt` 带 `preparedInputs`；附件面板与 prompt 输入的边界 |
+| `webui-dsh-theme.md` | W4 follow-up | 恢复 dsh 主题：`data-ds-dark-theme` boot 行、真实 `--osaw-*` token、app chrome 与 composer 卡片；发布包 stale copy 的注意事项 |
+| `w6-dsh-screens-vendoring.md` | W6 | 把 dsh 屏幕级 CSS Modules（列框/侧栏/会话/composer/消息行/工具行/设置）整体 vendored 进来，壳层按上游 DOM 结构重建；顺带修掉直播帧 assistant 文本从未折叠（`isAgentEventFrame` 只看 payload） |
+| `w7-builtin-plugin-projection.md` | W7 | 补上提案 §6.4 一直缺失的 builtin 发现层：`builtin.ts` 是唯一 owner，Core `plugins()` / `opensac plugin list` / WebUI 插件面板三处同源；enablement 必须读 Runtime 同一个 settings reader 或 capability 快照 |

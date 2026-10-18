@@ -19,6 +19,10 @@ import {
   readPackage,
 } from "../agentruntime/plugin/discovery.ts";
 import {
+  builtinPlugins,
+  BUILTIN_PLUGIN_API_VERSION,
+} from "../agentruntime/plugin/builtin.ts";
+import {
   looksLikeNpmSpec,
   stagePackageFromNpm,
   type StagedPluginPackage,
@@ -239,14 +243,32 @@ function listPlugins(
   // Side-effect free: listing never creates the user's global settings file.
   const settings = loadSettingsFor(workDir);
   const discovery = discoverPlugins({ workDir, settings });
-  const rows = discovery.plugins.map((plugin) => ({
-    id: plugin.id,
-    source: plugin.source,
-    path: plugin.dir,
-    apiVersion: plugin.manifest.apiVersion,
-    contributes: plugin.manifest.contributes,
-    trusted: isPluginTrusted(plugin.id),
+  // The built-in layer comes first, exactly as the Core projects it: these are
+  // the capabilities this build actually runs, so a list that omitted them
+  // described a plugin system nobody was using (proposal §6.4 item 1).
+  const builtinRows = builtinPlugins(settings).map((builtin) => ({
+    id: builtin.id,
+    source: "builtin" as const,
+    path: "",
+    apiVersion: BUILTIN_PLUGIN_API_VERSION,
+    contributes: [...builtin.contributes],
+    trusted: true,
+    enabled: builtin.enabled,
+    reason: builtin.reason,
   }));
+  const rows = [
+    ...builtinRows,
+    ...discovery.plugins.map((plugin) => ({
+      id: plugin.id,
+      source: plugin.source,
+      path: plugin.dir,
+      apiVersion: plugin.manifest.apiVersion,
+      contributes: plugin.manifest.contributes,
+      trusted: isPluginTrusted(plugin.id),
+      enabled: true,
+      reason: "",
+    })),
+  ];
   const payload = { plugins: rows, issues: discovery.issues };
   if (opts.json === true) {
     write(JSON.stringify(payload));
@@ -255,16 +277,28 @@ function listPlugins(
   write("");
   write("  OpenSAC Plugins");
   write("  ---------------");
-  if (rows.length === 0) {
+  const packages = rows.filter((row) => row.source !== "builtin");
+  if (packages.length === 0) {
     write("    (no plugin packages discovered)");
   }
-  for (const row of rows) {
+  for (const row of packages) {
     write(
       `    ${row.id}  [${row.source}]  api ${row.apiVersion}  ${
         row.trusted ? "trusted" : "not trusted"
       }`,
     );
     write(`      path: ${row.path}`);
+  }
+  write("");
+  write("  Built-in capabilities");
+  write("  --------------------");
+  for (const row of builtinRows) {
+    write(
+      `    ${row.id}  ${row.enabled ? "enabled " : "disabled"}  (${
+        row.contributes.join(", ") || "—"
+      })`,
+    );
+    write(`      ${row.reason}`);
   }
   for (const issue of discovery.issues) {
     write(

@@ -107,19 +107,40 @@ test("list projects discovery and trust without importing a plugin", () => {
     run({ action: "install", argument: source });
     const untrusted = run({ action: "list" });
     assertEquals(untrusted.result.exitCode, 0);
-    const row = (
-      untrusted.result.payload["plugins"] as Array<Record<string, unknown>>
-    )[0];
-    assertEquals(row["id"], PLUGIN_ID);
-    assertEquals(row["trusted"], true);
+    // The built-in layer leads the projection: these are the capabilities this
+    // build actually runs, so a list without them described a plugin system
+    // nobody was using (proposal §6.4 item 1).
+    const rows = untrusted.result.payload["plugins"] as Array<
+      Record<string, unknown>
+    >;
+    const builtins = rows.filter((row) => row["source"] === "builtin");
+    assert(
+      builtins.some((row) => row["id"] === "builtin:core-tools"),
+      "the always-installed core tool set must be listed",
+    );
+    assert(
+      builtins.every((row) => row["trusted"] === true),
+      "a compiled-in capability is trusted by construction",
+    );
+    const installed = rows.find((row) => row["id"] === PLUGIN_ID);
+    assertEquals(installed?.["trusted"], true);
     assert(untrusted.text.includes("trusted"));
+    assert(untrusted.text.includes("Built-in capabilities"));
 
-    // JSON output is machine-readable.
+    // JSON output is machine-readable, and keeps both layers.
     const json = run({ action: "list", json: true });
-    const parsed = JSON.parse(json.text) as { plugins: Array<{ id: string }> };
+    const parsed = JSON.parse(json.text) as {
+      plugins: Array<{ id: string; source: string }>;
+    };
     assertEquals(
-      parsed.plugins.map((entry) => entry.id),
+      parsed.plugins
+        .filter((entry) => entry.source !== "builtin")
+        .map((entry) => entry.id),
       [PLUGIN_ID],
+    );
+    assert(
+      parsed.plugins.some((entry) => entry.source === "builtin"),
+      "the JSON projection carries the built-ins too",
     );
   } finally {
     nodeRuntime.removeSync(source, { recursive: true });
@@ -210,14 +231,15 @@ test("install accepts an npm spec and trusts the staged package", async () => {
     assertEquals(result.payload["package"], "@acme/opensac-search");
     assert(text.includes("Installed plugin"));
     // The installed package is discoverable and trusted, exactly like a local
-    // install: the distribution channel is not a second class of plugin.
+    // install: the distribution channel is not a second class of plugin. The
+    // built-in layer leads the list, so the package is found by id.
     const list = run({ action: "list" });
-    const row = (
-      list.result.payload["plugins"] as Array<Record<string, unknown>>
-    )[0];
-    assertEquals(row["id"], PLUGIN_ID);
-    assertEquals(row["source"], "global");
-    assertEquals(row["trusted"], true);
+    const rows = list.result.payload["plugins"] as Array<
+      Record<string, unknown>
+    >;
+    const row = rows.find((entry) => entry["id"] === PLUGIN_ID);
+    assertEquals(row?.["source"], "global");
+    assertEquals(row?.["trusted"], true);
   } finally {
     nodeRuntime.removeSync(source, { recursive: true });
   }

@@ -7,7 +7,7 @@ the shape (manifest, contract, seams) is what the host already enforces.
 ```
 examples/plugin-template/
 ├── package.json      # the `opensac` manifest field lives here
-├── tsconfig.json     # strict, no dependencies required
+├── tsconfig.json     # strict; needs only `typescript` + `@types/node` to check
 ├── src/plugin.ts     # one tool, one hook node, one observer
 └── contract_test.ts  # drives the installed `opensac` CLI as a black box
 ```
@@ -46,6 +46,13 @@ examples/plugin-template/
 
 Types come from `opensac/sdk/plugin` and are **type-only imports**, so Node
 erases them: the plugin has no runtime dependency on the host package at all.
+For type checking, install the published host package under the alias `opensac`
+(the npm package name is `opensac-installer`):
+
+```sh
+npm install --save-dev typescript @types/node 'opensac@npm:opensac-installer'
+npx tsc -p tsconfig.json
+```
 
 ## Publishing and installing
 
@@ -63,7 +70,11 @@ Install scripts never run.
 ## Running the contract test
 
 ```sh
-OPENSAC_BIN=$(pwd)/../.. npm test        # or put `opensac` on PATH
+npm test                                 # skips when `opensac` is not on PATH
+OPENSAC_BIN=/path/to/opensac npm test     # or point it at a built/installed CLI
+npm run typecheck                         # needs the devDependencies above
 ```
 
-The test skips itself when no CLI is reachable, so a fresh clone passes.
+The test skips itself when no CLI is reachable, so a fresh clone passes. The
+repository's own CI runs the same test for this package and both pilots against
+the bundle users install (`npm run test:plugins` in the OpenSAC checkout).

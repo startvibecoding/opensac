@@ -59,7 +59,9 @@ const todoTool: ExternalTool = {
     const action = typeof params["action"] === "string" ? params["action"] : "";
     switch (action) {
       case "add":
-        return { text: add(typeof params["text"] === "string" ? params["text"] : "") };
+        return {
+          text: add(typeof params["text"] === "string" ? params["text"] : ""),
+        };
       case "list":
         return { text: list() };
       case "done":
@@ -67,7 +69,10 @@ const todoTool: ExternalTool = {
           text: done(typeof params["id"] === "number" ? params["id"] : 0),
         };
       default:
-        return { text: `todo: unknown action ${JSON.stringify(action)}`, isError: true };
+        return {
+          text: `todo: unknown action ${JSON.stringify(action)}`,
+          isError: true,
+        };
     }
   },
 };

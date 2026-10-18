@@ -85,6 +85,31 @@ test("a client-side route falls back to the index", async () => {
   }
 });
 
+test("the entry document transform reaches the root and SPA fallback", async () => {
+  const root = bundle();
+  try {
+    const handler = createStaticAssetHandler(root, {
+      transformIndex: (html) => html.replace("app", "transformed"),
+    });
+    assertEquals(
+      await (await handler.resolve("/"))?.text(),
+      "<html>transformed</html>",
+    );
+    assertEquals(
+      await (await handler.resolve("/session/abc"))?.text(),
+      "<html>transformed</html>",
+    );
+    // The transform is for the entry document only: an asset stays byte-exact.
+    assertEquals(
+      await (await handler.resolve("/assets/app.js"))?.text(),
+      "export {};",
+    );
+  } finally {
+    nodeRuntime.removeSync(root, { recursive: true });
+    nodeRuntime.removeSync(join(root, "..", "osa-static-secret.txt"));
+  }
+});
+
 test("a missing asset is not answered with the index", async () => {
   const root = bundle();
   try {

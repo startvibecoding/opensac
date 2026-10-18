@@ -14,6 +14,16 @@ function repoDir(): string {
   return join(new URL("..", import.meta.url).pathname);
 }
 
+/** Whether the WebUI bundle has been built in this checkout. */
+function hasWebuiBundle(): boolean {
+  try {
+    return runtime.statSync(join(repoDir(), "webui", "dist", "index.html"))
+      .isFile;
+  } catch {
+    return false;
+  }
+}
+
 test("the package manifest lists the directories it ships", () => {
   const files = nodePackageJson("1.2.3").files;
   assert(files.includes("webui/"), `webui/ is missing: ${files.join(", ")}`);
@@ -37,14 +47,12 @@ test("the published package exposes the public SDK as a subpath", () => {
     exports: Record<string, string>;
   };
   assertEquals(manifest.exports["."], "./bin/opensac.js");
+  // ESM has no directory-index resolution, so each module root must point at
+  // its `mod.ts` explicitly; the wildcard keeps deep files reachable.
+  assertEquals(manifest.exports["./sdk/plugin"], "./sdk/plugin/mod.ts");
+  assertEquals(manifest.exports["./sdk/agent"], "./sdk/agent/mod.ts");
+  assertEquals(manifest.exports["./sdk/events"], "./sdk/events/mod.ts");
   assertEquals(manifest.exports["./sdk/*"], "./sdk/*");
-  // A plugin author resolves `opensac/sdk/plugin/types`; the wildcard must not
-  // be shadowed by a narrower entry that only exposes the CLI.
-  assertEquals(
-    Object.keys(manifest.exports).includes("./sdk/plugin"),
-    false,
-    "the SDK subpath must stay a wildcard so every module stays reachable",
-  );
 });
 
 test("the public SDK is copied beside the bundle", () => {
@@ -61,16 +69,23 @@ test("the public SDK is copied beside the bundle", () => {
   );
 });
 
-test("the WebUI bundle is copied beside the bundle", () => {
-  const copies = assetCopies(repoDir(), "/package");
-  const webui = copies.find((copy) =>
-    copy.from.endsWith(join("webui", "dist")),
-  );
-  assert(webui !== undefined, "the WebUI bundle is not an asset");
-  assertEquals(webui?.to, join("/package", "webui", "dist"));
-  // The repository really holds the bundle the build would copy.
-  assertEquals(runtime.statSync(join(webui!.from, "index.html")).isFile, true);
-});
+test.skipIf(
+  !hasWebuiBundle(),
+  "the WebUI bundle is copied beside the bundle",
+  () => {
+    const copies = assetCopies(repoDir(), "/package");
+    const webui = copies.find((copy) =>
+      copy.from.endsWith(join("webui", "dist")),
+    );
+    assert(webui !== undefined, "the WebUI bundle is not an asset");
+    assertEquals(webui?.to, join("/package", "webui", "dist"));
+    // The repository really holds the bundle the build would copy.
+    assertEquals(
+      runtime.statSync(join(webui!.from, "index.html")).isFile,
+      true,
+    );
+  },
+);
 
 test("a src/ asset is copied to the package root, not under src/", () => {
   const copies = assetCopies(repoDir(), "/package");

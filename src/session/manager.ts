@@ -945,8 +945,14 @@ export class Manager {
       mode: 0o700,
     });
     try {
-      nodeRuntime.statSync(dbPath);
-      const handle = nodeRuntime.openSync(dbPath, { write: true });
+      // `truncate: false` is load-bearing: the default `{ write: true }` maps
+      // to flag "w", which would zero the whole database on every entry write.
+      // "r+" opens it for writing without changing its contents, and a missing
+      // file still falls through to the DB layer, which creates it.
+      const handle = nodeRuntime.openSync(dbPath, {
+        write: true,
+        truncate: false,
+      });
       handle.close();
     } catch {
       // Missing file is fine — the DB layer creates it.

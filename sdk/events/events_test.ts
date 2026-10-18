@@ -89,6 +89,14 @@ test("agentEventOf reads the inner event of an agent frame", () => {
   };
   assertEquals(isAgentEventFrame(frame), true);
   assertEquals(agentEventOf(frame)?.type, 7);
+  // The Core labels a text frame `text_delta`, not `agent_event`; the embedded
+  // canonical event must still be read, or live assistant text never folds.
+  const labeled: CoreRuntimeEventFrame = {
+    ...frame,
+    eventType: "text_delta",
+  };
+  assertEquals(isAgentEventFrame(labeled), true);
+  assertEquals(agentEventOf(labeled)?.type, 7);
   const started: CoreRuntimeEventFrame = {
     ...frame,
     eventType: "run_started",
