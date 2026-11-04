@@ -13,10 +13,10 @@
 
 原则不变——**只搬皮**。dsh 的 TSX 是 Cordis/slot 装配、store 契约是 dsh Host 的，不能整份 fork；但它的 **CSS Modules 就是"皮"**，可以直接复制。于是：
 
-1. `scripts/vendor_webui.ts` 新增 `SCREEN_STYLE_ROOTS` + `SCREEN_STYLE_MAP`：把 `ui-layout`、`ui-sidebar`、`ui-conversation`、`ui-chat`、`ui-tool`、`ui-workspace`、`ui-settings-general`、`ui-theme`、`ui-attachment`、`ui-approval` 的 **31 份屏幕级 CSS Module** vendored 到 `webui/vendored/screens/`；外壳 chrome sheet `ui-web/base.css` vendored 到 `webui/vendored/chrome/`；`ChatView.module.css` 引用的 `running-whale@2x.png` 作为**二进制资产**一并复制（新增 base64 存储 + 字节级校验路径）。
+1. `scripts/vendor_webui.ts` 新增 `SCREEN_STYLE_ROOTS` + `SCREEN_STYLE_MAP`：把 `ui-layout`、`ui-sidebar`、`ui-conversation`、`ui-chat`、`ui-tool`、`ui-workspace`、`ui-settings-general`、`ui-theme`、`ui-attachment`、`ui-approval` 的 **33 份屏幕级 CSS Module** vendored 到 `webui/vendored/screens/`；外壳 chrome sheet `ui-web/base.css` vendored 到 `webui/vendored/chrome/`；`ChatView.module.css` 引用的 `running-whale@2x.png` 作为**二进制资产**一并复制（新增 base64 存储 + 字节级校验路径）。
 2. `webui/src/shell/*` 按上游 **同样的 DOM 结构与 class 名**重建壳层（`AppFrame`、`SidebarRoot`、`ConversationRoot` 头/滚动体/composer seat、`ChatView` 列、`MessageItem` 气泡、`ReasoningRow`、`ToolRow` 的 IN/OUT 卡、`ApprovalPanel`、`SettingsRoot` 面板）。样式表是复制的，class 名是上游的，只有驱动它的状态换成 OpenSAC 的 store。手写的 `webui/src/styles.css`（约 500 行近似 CSS）与四个旧屏幕组件删除。
 3. 二进制资产在 esbuild 里以 `dataurl` 内联（保持 bundle 自包含，不散落资源文件）。
-4. 顺带纳入工具结果卡 primitive（`TerminalBlock`/`ReadBlock`/`SearchBlock`/`WebBlock`/`JsonBlock`/`Toast`），使 `ToolRow` 契约能像 dsh 客户端一样分发到同款卡。
+4. 顺带把工具结果卡 primitive（`TerminalBlock`/`ReadBlock`/`SearchBlock`/`WebBlock`/`JsonBlock`/`Toast`）纳入 vendored 闭包，为后续按工具类型分发预留。**当前尚未接线**：`shell/conversation.tsx` 的 `ToolRow` 仍渲染自己的 IN/OUT 卡，这些 primitive 暂时没有消费者；接线时需要用它们替换本地 IN/OUT 渲染，而不是让第二套卡片并行。
 
 ## 附带修复：直播帧的 assistant 文本从未折叠
 

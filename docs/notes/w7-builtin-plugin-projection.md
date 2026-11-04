@@ -27,7 +27,7 @@ builtinPlugins(settings, { capabilities }) => BuiltinPluginDescriptor[]
 
 两条不变式：
 
-1. **不发明状态。** 每行的 `enabled` 都来自 Runtime 自己用的那个 reader —— `isPlanToolEnabled`、`isImageGenerationEnabled`、`isArtifactEnabled`，或居民会话的 `capabilityView()` 快照（browser 是 per-session capability，默认关）。构建里没有安装的能力就不在表里。
+1. **不发明状态。** 每行的 `enabled` 都来自 Runtime 自己用的那个 reader —— `isPlanToolEnabled`、`isImageGenerationEnabled`、`isArtifactEnabled`，或居民会话的 `capabilityView()` 快照（browser/artifact 以快照为准，无居民会话时 artifact 回退 `settings.json`；browser 默认关）。构建里没有安装的能力就不在表里。
 2. **同扇门。** 每行写名字自己贡献的 seam；`builtin:browser` 直接引用 `BROWSER_TOOL_CONTRIBUTION.id` 常量，所以清单与 registry 不可能漂移：一个内置能力不再走贡献门，它也会从这份投影里消失。
 
 三处消费者全部改为读同一个函数：

@@ -8,7 +8,12 @@
 import { assert, assertEquals } from "../../compat/assert.ts";
 import { defaultSettings } from "../../config/settings.ts";
 import { BROWSER_TOOL_CONTRIBUTION } from "../../browser/mod.ts";
-import { BUILTIN_PLUGIN_API_VERSION, builtinPlugins } from "./builtin.ts";
+import { createRegistry } from "../../tools/tool.ts";
+import {
+  BUILTIN_PLUGIN_API_VERSION,
+  builtinPlugins,
+  CORE_TOOL_NAMES,
+} from "./builtin.ts";
 import { test } from "#testing";
 
 /** The ids every build advertises, in install order. */
@@ -72,6 +77,18 @@ test("enablement follows settings.json, not a local default", () => {
   );
 });
 
+test("the core tool row names the registry's actual defaults", () => {
+  // The row is a projection, so its copy of the tool set must not drift from
+  // the registry that installs it. `registerDefaultsWithPlanTool(true)` with no
+  // SkillsManager is exactly `CORE_TOOL_NAMES` in install order.
+  const registry = createRegistry("/tmp/opensac-builtin-test", undefined);
+  registry.registerDefaultsWithPlanTool(true);
+  assertEquals(
+    registry.all().map((tool) => tool.name()),
+    [...CORE_TOOL_NAMES],
+  );
+});
+
 test("image generation follows its own settings block", () => {
   const settings = defaultSettings();
   settings.imageGeneration = { enabled: true };
@@ -87,6 +104,31 @@ test("image generation follows its own settings block", () => {
       (entry) => entry.id === "builtin:image-generation",
     )?.enabled,
     false,
+  );
+});
+
+test("a resident capability snapshot wins over the settings fallback", () => {
+  const settings = defaultSettings();
+  settings.enableArtifact = true;
+  // No resident session: the settings reader decides.
+  assertEquals(
+    builtinPlugins(settings).find((entry) => entry.id === "builtin:artifact")
+      ?.enabled,
+    true,
+  );
+  // A resident session's snapshot is the capability the Runtime actually runs.
+  assertEquals(
+    builtinPlugins(settings, { capabilities: { artifact: false } }).find(
+      (entry) => entry.id === "builtin:artifact",
+    )?.enabled,
+    false,
+  );
+  settings.enableArtifact = false;
+  assertEquals(
+    builtinPlugins(settings, { capabilities: { artifact: true } }).find(
+      (entry) => entry.id === "builtin:artifact",
+    )?.enabled,
+    true,
   );
 });
 

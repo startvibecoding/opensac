@@ -35,15 +35,24 @@ export function applyTheme(preference: ThemePreference): void {
   }
 }
 
-/** Installs the stored preference and the system-change listener. */
+/**
+ * Installs the stored preference and the system-change listener.
+ *
+ * The listener is always installed: the preference can change at runtime (the
+ * Appearance row), and a listener attached only when the boot preference was
+ * `system` would either ignore a later switch to `system` or override a later
+ * explicit `light`/`dark` choice on the next OS change.
+ */
 export function installTheme(): () => void {
-  const preference = readTheme();
-  setDarkAttribute(preference);
-  if (preference !== "system" || typeof matchMedia === "undefined") {
+  setDarkAttribute(readTheme());
+  if (typeof matchMedia === "undefined") {
     return () => {};
   }
   const query = matchMedia("(prefers-color-scheme: dark)");
-  const onChange = (): void => setDarkAttribute("system");
+  const onChange = (): void => {
+    // Only the `system` preference follows the OS; an explicit choice wins.
+    if (readTheme() === "system") setDarkAttribute("system");
+  };
   query.addEventListener("change", onChange);
   return () => query.removeEventListener("change", onChange);
 }

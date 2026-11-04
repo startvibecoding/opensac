@@ -152,7 +152,7 @@ export function PluginsSection({
           </section>
         )}
 
-        <section className={inventoryCss.group} data-plugin-scope="global">
+        <section className={inventoryCss.group} data-plugin-scope="packages">
           <div className={inventoryCss.groupTitleRow}>
             <button
               type="button"
@@ -176,8 +176,8 @@ export function PluginsSection({
               <ul className={inventoryCss.cards}>
                 {packages.map((row) => (
                   <PluginCard
-                    key={`global:${row.id}`}
-                    rowKey={`global:${row.id}`}
+                    key={`${row.source}:${row.id}`}
+                    rowKey={`${row.source}:${row.id}`}
                     row={row}
                     stateText={
                       row.loaded

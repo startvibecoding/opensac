@@ -2,7 +2,7 @@
 
 - 日期：2026-10-18
 - 关联：`docs/proposal/everything-is-a-plugin-proposal.md` §12.2 第 5 条（附件/工件走 Runtime 契约）；AGENTS.md「One input/content path」
-- 涉及模块：`webui/src/core-client.ts`、`webui/src/store.ts`、`webui/src/conversation-screen.tsx`、`webui/src/styles.css`、`webui/src/conversation_test.ts`、`webui/src/management.e2e_test.ts`
+- 涉及模块：`webui/src/core-client.ts`、`webui/src/store.ts`、`webui/src/shell/composer.tsx`、`webui/src/conversation_test.ts`、`webui/src/management.e2e_test.ts`
 - 状态：done
 
 ## 背景

@@ -86,20 +86,19 @@ export function createStaticAssetHandler(
     async resolve(pathname: string): Promise<Response | undefined> {
       const relative = safeRelativePath(pathname);
       if (relative === undefined) return notFound();
-      const target = relative === "" ? indexFile : relative;
-      if (target === indexFile) {
-        // The entry document is never cached: it references fingerprinted
-        // assets, and a cached HTML is what serves a stale deploy.
+      // The entry document is never cached: it references fingerprinted assets,
+      // and a cached HTML is what serves a stale deploy. `/` and `/index.html`
+      // are the same document, so they are read (and transformed) once.
+      if (relative === "" || relative === indexFile) {
         const html = await readIndex();
-        if (html !== undefined) return htmlResponse(html, "no-store");
-      } else {
-        const file = await readFile(join(root, target));
-        if (file !== undefined) {
-          return assetResponse(target, file, immutable);
-        }
+        return html === undefined ? undefined : htmlResponse(html, "no-store");
       }
-      if (relative === "" || !hasExtension(relative)) {
-        // Client-side route (or the root): the SPA entry owns it.
+      const file = await readFile(join(root, relative));
+      if (file !== undefined) {
+        return assetResponse(relative, file, immutable);
+      }
+      if (!hasExtension(relative)) {
+        // Client-side route: the SPA entry owns it.
         const html = await readIndex();
         if (html !== undefined) return htmlResponse(html, "no-store");
       }

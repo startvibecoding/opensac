@@ -2,7 +2,7 @@
 
 - 日期：2026-10-18
 - 关联：`docs/proposal/everything-is-a-plugin-proposal.md` §12.2（WebUI 是 Core 投影，展示层来自 dsh）
-- 涉及模块：`webui/src/index.html`、`webui/src/styles.css`、`webui/src/index.tsx`、`webui/src/session-sidebar.tsx`
+- 涉及模块：`webui/src/index.html`、`webui/src/app.css`、`webui/src/index.tsx`、`webui/src/shell/{app_frame,sidebar,conversation,settings,theme}.ts*`、`webui/vendored/{chrome,theme,screens}/`
 - 状态：done
 
 ## 现象
@@ -47,5 +47,4 @@ DARK  composer rgb(44,44,46) radius 28px shadow rgba(255,255,255,.2) 0 0 0 .5px,
 
 ## 剩余
 
-- 真正把 dsh `AppFrame`/`SidebarRoot`/`ConversationRoot` 的 CSS Modules 也纳入 vendoring，可以让布局细节进一步逼近上游；当前是按这些文件的规则和 token 手工对齐，因为我们的 DOM/组件不是 dsh 的 Cordis slots 装配。
-- 主题偏好（light/dark/system）目前固定跟随系统，WebUI 还没有 Appearance 设置行。
+- 主题偏好（light/dark/system）已落到 Appearance 行：`shell/theme.ts` 只写 `data-ds-dark-theme` 与 `localStorage`，不进入 Core 的 `settings.json`；`system` 跟随 OS，显式选择不被 OS 变化覆盖。

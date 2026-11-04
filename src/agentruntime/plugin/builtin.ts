@@ -38,14 +38,14 @@ export interface BuiltinPluginDescriptor {
   id: string;
   /** The seams this built-in contributes through. */
   contributes: ReadonlyArray<"tools" | "hooks" | "events">;
-  /** Whether the capability is enabled for this host (settings-derived). */
+  /** Whether the capability is enabled for this host (settings/capability). */
   enabled: boolean;
   /** Which setting (or host fact) decided `enabled`, for the management copy. */
   reason: string;
 }
 
 /** The tool names the default registry installs (the core tool set). */
-const CORE_TOOL_NAMES = [
+export const CORE_TOOL_NAMES = [
   "read",
   "ls",
   "grep",
@@ -60,18 +60,24 @@ const CORE_TOOL_NAMES = [
 ] as const;
 
 /**
+ * The core set without the plan tool, which has its own row. `builtin_test`
+ * pins this against a real default registry so the two cannot drift.
+ */
+const CORE_TOOL_NAMES_WITHOUT_PLAN = CORE_TOOL_NAMES.filter(
+  (name) => name !== "plan",
+);
+
+/**
  * The built-in capabilities of this build, in the order the Runtime installs
- * them. `capabilities` carries facts a settings document cannot answer (the
- * browser capability is per session and defaults off), and `loaded` carries what
- * a resident session's registry actually holds.
+ * them. `capabilities` carries facts a settings document cannot answer: the
+ * browser and artifact capabilities are reported by resident sessions, so a
+ * live session's snapshot wins over the settings fallback.
  */
 export function builtinPlugins(
   settings: Settings | undefined,
   state: {
     /** Per-capability enablement observed from resident sessions. */
     capabilities?: Readonly<Record<string, boolean>>;
-    /** Ids a resident session reports as installed. */
-    loaded?: ReadonlySet<string>;
   } = {},
 ): BuiltinPluginDescriptor[] {
   const capability = (id: string, fallback: boolean): boolean =>
@@ -83,7 +89,7 @@ export function builtinPlugins(
       // The default registry (read/ls/grep/find/write/edit/insert/bash/jobs/
       // kill) is unconditional for every session this build starts.
       enabled: true,
-      reason: `always installed (${CORE_TOOL_NAMES.join(", ")})`,
+      reason: `always installed (${CORE_TOOL_NAMES_WITHOUT_PLAN.join(", ")})`,
     },
     {
       id: "builtin:plan-tool",
@@ -108,15 +114,21 @@ export function builtinPlugins(
     {
       id: "builtin:artifact",
       contributes: ["tools"],
-      enabled: settings !== undefined && isArtifactEnabled(settings),
-      reason: "settings.json enableArtifact",
+      // A resident session reports the capability it actually runs with; the
+      // settings document is the fallback when no session has answered.
+      enabled: capability(
+        "artifact",
+        settings !== undefined && isArtifactEnabled(settings),
+      ),
+      reason: "session capability artifact (settings.json enableArtifact)",
     },
     {
       id: "builtin:skills",
       contributes: ["tools"],
-      // The skill registry always exists: built-in skills ship in the bundle.
+      // The skill registry always exists: built-in skills ship in the bundle and
+      // the default registry installs the `skill_ref` tool beside them.
       enabled: true,
-      reason: "always installed (built-in skill index)",
+      reason: "always installed (built-in skill guides and skill_ref tool)",
     },
   ];
   return rows;

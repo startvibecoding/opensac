@@ -104,4 +104,11 @@ test("agentEventOf reads the inner event of an agent frame", () => {
   };
   assertEquals(isAgentEventFrame(started), false);
   assertEquals(agentEventOf(started), undefined);
+  // A payload object is not enough: the canonical event carries a numeric type.
+  const malformed: CoreRuntimeEventFrame = {
+    ...frame,
+    payload: { agentEvent: { type: "text_delta" } },
+  };
+  assertEquals(isAgentEventFrame(malformed), false);
+  assertEquals(agentEventOf(malformed), undefined);
 });

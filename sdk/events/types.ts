@@ -130,7 +130,8 @@ export interface CoreAgentEvent {
  * Agent event embeds it as `payload.agentEvent`, whether the Core labeled the
  * frame `agent_event` or a semantic kind such as `text_delta`. Keying on the
  * label would silently drop live assistant text (the Core labels a text frame
- * `text_delta`), so the label is never consulted here.
+ * `text_delta`), so the label is never consulted here. A payload object without
+ * the canonical numeric `type` is not an Agent event and is rejected.
  */
 export function isAgentEventFrame(
   frame: CoreRuntimeEventFrame,
@@ -138,7 +139,9 @@ export function isAgentEventFrame(
   payload: { agentEvent: CoreAgentEvent };
 } {
   const agentEvent = frame.payload["agentEvent"];
-  return agentEvent !== null && typeof agentEvent === "object";
+  if (agentEvent === null || typeof agentEvent !== "object") return false;
+  const type = (agentEvent as Record<string, unknown>)["type"];
+  return typeof type === "number";
 }
 
 /** Extracts the canonical Agent event of one frame, when it carries one. */

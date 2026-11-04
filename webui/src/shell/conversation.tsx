@@ -77,9 +77,8 @@ export function ConversationScreen({
   // hero = the blank new-session state; active = anything with content.
   const hero = state.transcript.rows.length === 0 && state.phase === "idle";
 
-  useEffect(() => {
-    void store.open();
-  }, [store]);
+  // Session creation/resume is owned by the shell (`index.tsx`): opening here
+  // as well minted a second Core session on every page load.
   useEffect(() => {
     const node = scroller.current;
     if (node === null) return;

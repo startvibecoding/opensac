@@ -90,10 +90,8 @@ export function AppFrame({
   );
   const sidebarNode = renderSidebar(toggle);
 
-  const onDrag = useCallback((dx: number) => {
-    setPreference((current) =>
-      clampWidth((current === 0 ? SIDEBAR_DEFAULT : current) + dx),
-    );
+  const onResize = useCallback((width: number) => {
+    setPreference(clampWidth(width));
   }, []);
 
   return (
@@ -115,7 +113,13 @@ export function AppFrame({
       <div className={appCss.overlayLayer} data-shell-overlay>
         {overlay}
       </div>
-      {!collapsed && <DragHandle left={sidebarWidth} onDrag={onDrag} />}
+      {!collapsed && (
+        <DragHandle
+          left={sidebarWidth}
+          baseWidth={sidebarWidth}
+          onResize={onResize}
+        />
+      )}
     </div>
   );
 }
@@ -132,20 +136,24 @@ export interface SidebarToggle {
 }
 
 /**
- * One drag handle: pointer capture and rAF-throttled dx reports against the
- * drag-start origin (the upstream frame's own handle, without its easing).
+ * One drag handle: pointer capture and rAF-throttled width reports against the
+ * width the drag started from (the upstream frame's own handle, without its
+ * easing). Reporting an absolute width keeps a multi-frame drag from applying
+ * the same cumulative delta on every frame.
  */
 function DragHandle(props: {
   left: number;
-  onDrag: (dx: number) => void;
+  baseWidth: number;
+  onResize: (width: number) => void;
 }): React.ReactNode {
   const [dragging, setDragging] = useState(false);
   const origin = useRef(0);
+  const base = useRef(props.baseWidth);
   const latest = useRef(0);
   const frame = useRef<number | null>(null);
   const capture = useRef<{ element: HTMLDivElement; id: number } | null>(null);
-  const callback = useRef(props.onDrag);
-  callback.current = props.onDrag;
+  const callback = useRef(props.onResize);
+  callback.current = props.onResize;
 
   const endDrag = useCallback(() => {
     const active = capture.current;
@@ -173,6 +181,7 @@ function DragHandle(props: {
         event.currentTarget.setPointerCapture(event.pointerId);
         capture.current = { element: event.currentTarget, id: event.pointerId };
         origin.current = event.clientX;
+        base.current = props.baseWidth;
         latest.current = event.clientX;
         setDragging(true);
       }}
@@ -181,12 +190,12 @@ function DragHandle(props: {
         latest.current = event.clientX;
         frame.current ??= requestAnimationFrame(() => {
           frame.current = null;
-          callback.current(latest.current - origin.current);
+          callback.current(base.current + (latest.current - origin.current));
         });
       }}
       onPointerUp={(event) => {
         if (capture.current?.id !== event.pointerId) return;
-        callback.current(event.clientX - origin.current);
+        callback.current(base.current + (event.clientX - origin.current));
         endDrag();
       }}
       onPointerCancel={endDrag}

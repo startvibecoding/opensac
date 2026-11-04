@@ -125,6 +125,10 @@ export function Composer(props: ComposerProps): React.ReactNode {
                         contentBase64: await fileToBase64(file),
                       });
                     }
+                  } catch {
+                    // A file the browser cannot read never reaches the store, so
+                    // there is nothing staged to report; the store surfaces its
+                    // own `input.prepare` failures through `state.error`.
                   } finally {
                     setUploading(false);
                   }

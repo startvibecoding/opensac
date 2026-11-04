@@ -71,8 +71,10 @@ export interface CoreSkillView {
  *
  * Discovery and trust are projected without importing the package: a management
  * list must stay safe when a package on disk is broken or hostile, exactly like
- * `opensac plugin list`. `loaded` is therefore only ever true when a resident
- * session of this Core already holds the plugin in its host.
+ * `opensac plugin list`. For a discovered package, `loaded` is therefore only
+ * ever true when a resident session of this Core already holds it in its host. A
+ * compiled-in capability has nothing to load; its `loaded` mirrors `enabled`, so
+ * a disabled built-in is never claimed as running.
  */
 export interface CorePluginView {
   /** The manifest id, which is the trust key. */

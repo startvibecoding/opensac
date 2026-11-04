@@ -13,7 +13,7 @@
 // The Core endpoint comes from the page itself (`<meta name="opensac-core">`),
 // which the `opensac web` entry sets; it defaults to the page's own origin.
 
-import { StrictMode, useEffect, useState } from "react";
+import { StrictMode, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 
 import "./styles.ts";
@@ -117,7 +117,13 @@ function App(): React.ReactNode {
     return unsubscribe;
   }, [shell]);
 
+  // The shell is the single owner of session creation/resume. The guard makes
+  // the effect idempotent: React's StrictMode replays effects on mount, and a
+  // second `startNew()` would mint an orphaned Core session every page load.
+  const handledSelection = useRef<string | null>(null);
   useEffect(() => {
+    if (handledSelection.current === selected) return;
+    handledSelection.current = selected;
     if (selected === "") {
       void shell.conversation.startNew();
       void shell.attachments.open("");
@@ -130,10 +136,18 @@ function App(): React.ReactNode {
 
   // A new Core session is minted by the first accepted prompt; re-read the
   // Core's own list and select the new identity without a second open.
+  //
+  // Only a session/phase *transition* refreshes: a running turn commits once per
+  // streamed event, and refreshing on every commit would issue one
+  // `session.listPersisted` RPC per delta.
   useEffect(() => {
+    let lastKey = "";
     const unsubscribe = shell.conversation.subscribe(() => {
       const state = shell.conversation.getState();
       if (state.sessionId === "" || state.phase === "idle") return;
+      const key = `${state.sessionId}:${state.phase}`;
+      if (key === lastKey) return;
+      lastKey = key;
       void shell.sessions.refresh().then(() => {
         if (shell.sessions.getState().activeSessionId === "") {
           shell.sessions.select(state.sessionId);
