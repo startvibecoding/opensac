@@ -487,6 +487,32 @@ export function normalizeThinkingLevel(level: ThinkingLevel): ThinkingLevel {
   }
 }
 
+/**
+ * ParameterFallback describes a request parameter that a provider rejected and
+ * that will be omitted from the retried request.
+ */
+export interface ParameterFallback {
+  /** Model whose request was rejected. */
+  modelId: string;
+  /** Canonical parameter name, for example "reasoning_effort". */
+  parameter: string;
+  /**
+   * Compatibility value to record for the model when non-empty, so later
+   * requests use it instead of the rejected parameter (for example
+   * "thinking-only").
+   */
+  thinkingFormat?: string;
+}
+
+/**
+ * ParameterFallbackHandler records a runtime-discovered parameter fallback.
+ * Implementations must be best-effort: a handler failure never fails the run.
+ */
+export type ParameterFallbackHandler = (fallback: ParameterFallback) => void;
+
+/** Canonical name of the OpenAI-compatible reasoning_effort parameter. */
+export const parameterReasoningEffort = "reasoning_effort";
+
 /** ToolDefinition describes a tool available to the model. */
 export interface ToolDefinition {
   name: string;

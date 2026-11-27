@@ -113,13 +113,7 @@ export function AppFrame({
       <div className={appCss.overlayLayer} data-shell-overlay>
         {overlay}
       </div>
-      {!collapsed && (
-        <DragHandle
-          left={sidebarWidth}
-          baseWidth={sidebarWidth}
-          onResize={onResize}
-        />
-      )}
+      {!collapsed && <DragHandle left={sidebarWidth} onResize={onResize} />}
     </div>
   );
 }
@@ -143,12 +137,11 @@ export interface SidebarToggle {
  */
 function DragHandle(props: {
   left: number;
-  baseWidth: number;
   onResize: (width: number) => void;
 }): React.ReactNode {
   const [dragging, setDragging] = useState(false);
   const origin = useRef(0);
-  const base = useRef(props.baseWidth);
+  const base = useRef(props.left);
   const latest = useRef(0);
   const frame = useRef<number | null>(null);
   const capture = useRef<{ element: HTMLDivElement; id: number } | null>(null);
@@ -181,7 +174,7 @@ function DragHandle(props: {
         event.currentTarget.setPointerCapture(event.pointerId);
         capture.current = { element: event.currentTarget, id: event.pointerId };
         origin.current = event.clientX;
-        base.current = props.baseWidth;
+        base.current = props.left;
         latest.current = event.clientX;
         setDragging(true);
       }}

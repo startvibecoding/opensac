@@ -1463,6 +1463,100 @@ export function saveGlobalSettingsPatch(
   writeGlobalSettingsData(JSON.stringify(existing, null, 2));
 }
 
+/**
+ * ModelCompatFallback describes a compatibility fact learned from a provider
+ * response that should be recorded on one model.
+ */
+export interface ModelCompatFallback {
+  /** When non-empty, replaces the model's thinking format. */
+  thinkingFormat?: string;
+  /** When defined, replaces the model's reasoning-effort flag. */
+  supportsReasoningEffort?: boolean;
+}
+
+/**
+ * Persists a runtime-discovered compatibility fallback for one model in the
+ * global settings file. Callers keep process-wide behavior in their own cache;
+ * this function owns only the durable patch.
+ */
+export function recordModelCompatFallback(
+  providerName: string,
+  modelID: string,
+  fallback: ModelCompatFallback,
+): void {
+  providerName = providerName.trim();
+  modelID = modelID.trim();
+  if (providerName === "" || modelID === "") {
+    throw new Error("provider and model are required");
+  }
+  if (
+    (fallback.thinkingFormat ?? "") === "" &&
+    fallback.supportsReasoningEffort === undefined
+  ) {
+    return;
+  }
+  const global = loadGlobalSettingsOrDefault();
+  const pc = resolveProviderConfig(providerName, global);
+  let updated = false;
+  for (const model of pc.models) {
+    if (model.id !== modelID) continue;
+    applyModelCompatFallback(model, fallback);
+    updated = true;
+    break;
+  }
+  if (!updated) return;
+  saveProviderModels(providerName, pc.models);
+}
+
+function applyModelCompatFallback(
+  model: ModelConfig,
+  fallback: ModelCompatFallback,
+): void {
+  if (model.compat === undefined) model.compat = {};
+  if ((fallback.thinkingFormat ?? "") !== "") {
+    model.compat.thinkingFormat = fallback.thinkingFormat;
+  }
+  if (fallback.supportsReasoningEffort !== undefined) {
+    model.compat.supportsReasoningEffort = fallback.supportsReasoningEffort;
+  }
+}
+
+/**
+ * Writes a provider's model list into the global settings file while keeping
+ * every sibling provider field intact and unrelated providers sparse.
+ */
+function saveProviderModels(providerName: string, models: ModelConfig[]): void {
+  const settingsPath = globalSettingsPath();
+  let raw: Record<string, unknown> = {};
+  const data = readTextFileIfExists(settingsPath);
+  if (data !== undefined && data.trim() !== "") {
+    try {
+      raw = JSON.parse(data) as Record<string, unknown>;
+    } catch (err) {
+      throw new Error(`parse global settings: ${(err as Error).message}`);
+    }
+  }
+  let providers: Record<string, unknown> = {};
+  const rawProviders = raw["providers"];
+  if (rawProviders !== undefined && rawProviders !== null) {
+    if (typeof rawProviders !== "object" || Array.isArray(rawProviders)) {
+      throw new Error("parse settings providers: providers is not an object");
+    }
+    providers = rawProviders as Record<string, unknown>;
+  }
+  let entry: Record<string, unknown> = {};
+  const existing = providers[providerName];
+  if (existing !== undefined && existing !== null) {
+    if (typeof existing !== "object" || Array.isArray(existing)) {
+      throw new Error(`parse provider ${providerName}: not an object`);
+    }
+    entry = existing as Record<string, unknown>;
+  }
+  entry["models"] = models.map(jsonModel);
+  providers[providerName] = entry;
+  saveGlobalSettingsPatch({ providers });
+}
+
 function writeGlobalSettingsData(data: string): void {
   const dir = configDir();
   nodeRuntime.mkdirSync(dir, { recursive: true, mode: 0o700 });

@@ -38,6 +38,7 @@ import {
   type DecisionKind,
 } from "../agentruntime/decision.ts";
 import { AgentActivityStore } from "./activity.ts";
+import { TokenSpeedMeter } from "./token_speed.ts";
 import { ActivityManager } from "./activity_manager.ts";
 import { type MessageKind, TranscriptStore } from "./transcript_store.ts";
 import { type TUICoreConnectionState } from "./service.ts";
@@ -165,6 +166,11 @@ export class AppController {
   coreConnectionNotice = "";
   /** Latest provider-reported context usage (mothx a.contextUsage). */
   contextUsage: ContextUsage | undefined;
+  /**
+   * Live output-throughput estimate for the busy footer. Display-only: it is
+   * derived from streamed text, never from (or into) the Agent's accounting.
+   */
+  #tokenSpeedMeter = new TokenSpeedMeter();
 
   readonly approvalQueue: PendingApproval[] = [];
   readonly questionQueue: PendingQuestion[] = [];
@@ -221,6 +227,13 @@ export class AppController {
   attachRun(run: RunHandle | undefined): void {
     this.#run = run;
     this.runTerminalHandled = false;
+    // A new run owns a fresh throughput window.
+    this.#tokenSpeedMeter.reset();
+  }
+
+  /** Live output tokens/second, or undefined when nothing is streaming. */
+  get tokenSpeed(): number | undefined {
+    return this.#tokenSpeedMeter.rate();
   }
 
   /** The handle of the currently attached run, if any. */
@@ -285,12 +298,14 @@ export class AppController {
     switch (event.type) {
       case EVENT_TEXT_DELTA:
         this.store.appendAssistantDelta(event.textDelta ?? "");
+        this.#tokenSpeedMeter.record(event.textDelta ?? "");
         this.#cb.scheduleRender();
         return;
 
       case EVENT_THINK_DELTA: {
         const delta = event.thinkDelta ?? "";
         this.store.appendThinkDelta(delta);
+        this.#tokenSpeedMeter.record(delta);
         if (!this.#thinkBlockOpen) {
           this.activityManager.startThinking("turn");
           this.#thinkBlockOpen = true;
@@ -593,6 +608,7 @@ export class AppController {
       this.#run = undefined;
     }
     // No tool can still be executing once the run is terminal.
+    this.#tokenSpeedMeter.reset();
     this.store.finalizeInterruptedTools();
     this.isThinking = false;
     this.store.commitActiveStream();

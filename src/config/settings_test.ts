@@ -37,6 +37,7 @@ import {
   resolveKeyValue,
   resolveModelConfig,
   resolveProviderHeaders,
+  recordModelCompatFallback,
   saveGlobalSettingsPatch,
   setModelMaxTokens,
   skillsDisabled,
@@ -724,5 +725,33 @@ test("saveGlobalSettingsPatch rejects invalid existing json", () => {
     nodeRuntime.mkdirSync(path.dirname(p), { recursive: true });
     nodeRuntime.writeTextFileSync(p, "{not json");
     assertThrows(() => saveGlobalSettingsPatch({ theme: "dark" }));
+  });
+});
+
+test("recordModelCompatFallback persists compat and keeps siblings sparse", () => {
+  withConfigDir(() => {
+    recordModelCompatFallback("gitee", "glm-5", {
+      thinkingFormat: "thinking-only",
+      supportsReasoningEffort: false,
+    });
+    const loaded = loadGlobalSettingsOrDefault();
+    const model = getModelConfig(loaded, "gitee", "glm-5");
+    assertEquals(model?.compat?.thinkingFormat, "thinking-only");
+    assertEquals(model?.compat?.supportsReasoningEffort, false);
+    // The built-in metadata survives the write.
+    assertEquals(model?.contextWindow, 200000);
+    const raw = JSON.parse(
+      nodeRuntime.readTextFileSync(globalSettingsPath()),
+    ) as Record<string, unknown>;
+    const providers = raw["providers"] as Record<
+      string,
+      Record<string, unknown>
+    >;
+    assertEquals(Object.keys(providers), ["gitee"]);
+    // Existing sibling provider fields are preserved and unrelated providers
+    // are not materialized into settings.json.
+    const entry = providers["gitee"];
+    assert(!("api" in entry));
+    assert(!("openai" in providers));
   });
 });

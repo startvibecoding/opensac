@@ -345,6 +345,12 @@ interface SessionRecord {
   runs: Map<string, CoreRunView>;
   activeSkills: Map<string, boolean>;
   eventWaiters: Set<() => void>;
+  /**
+   * Runs whose canonical event stream this host is consuming. A cancel waits
+   * for such a run's terminal event before reporting completion; a runtime
+   * without an event stream has no event to wait for.
+   */
+  streamingRuns: Set<string>;
 }
 
 function defaultId(): string {
@@ -4665,9 +4671,19 @@ class ProductionCoreSessionRuntime implements CoreSessionRuntime {
     await pending.finished;
   }
 
-  async cancelRun(_runId: string): Promise<void> {
+  async cancelRun(runId: string): Promise<void> {
     await this.#ensureRuntime();
-    this.#runtime?.execution?.cancel();
+    const execution = this.#runtime?.execution;
+    if (execution === undefined) return;
+    const active = execution.active();
+    if (!active.active) return;
+    // Never cancel a newer run: the caller names the run it started.
+    if (runId !== "" && active.runId !== runId) return;
+    // Persist the canonical cancelling state, abort the live loop, and wait for
+    // its terminal transition. Resolving before the durable Run is terminal
+    // would let the next prompt hit the one-active-run unique index.
+    execution.cancelDurable("run cancellation requested by user");
+    await execution.wait();
   }
 
   /** The run currently executing in this session, when one is active. */
@@ -4757,6 +4773,23 @@ export async function createCoreRuntimeHost(
     record.eventWaiters.clear();
   };
 
+  /**
+   * Resolves once the run's projection is terminal. It waits on the host's
+   * event notification rather than a timer, so a long-running cancellation is
+   * never abandoned by a wall-clock deadline.
+   */
+  const waitForRunTerminal = (
+    record: SessionRecord,
+    run: CoreRunView,
+  ): Promise<void> => {
+    if (run.status !== "running") return Promise.resolve();
+    return (async () => {
+      while (run.status === "running") {
+        await new Promise<void>((resolve) => record.eventWaiters.add(resolve));
+      }
+    })();
+  };
+
   const createRecord = (
     input: CoreSessionCreateInput,
     sessionId = "",
@@ -4830,6 +4863,7 @@ export async function createCoreRuntimeHost(
       runs: new Map(),
       activeSkills: new Map(),
       eventWaiters: new Set(),
+      streamingRuns: new Set(),
     };
     sessions.set(resolvedId, record);
     return record;
@@ -4896,6 +4930,8 @@ export async function createCoreRuntimeHost(
         },
         true,
       );
+    } finally {
+      record.streamingRuns.delete(run.runId);
     }
   };
 
@@ -4997,6 +5033,7 @@ export async function createCoreRuntimeHost(
       record.runs.set(run.runId, run);
       publish(record, run, "run_started", { text: input.text });
       if (accepted.events !== undefined) {
+        record.streamingRuns.add(run.runId);
         void consumeRuntimeEvents(record, run, accepted.events);
       }
       return {
@@ -5013,9 +5050,18 @@ export async function createCoreRuntimeHost(
       const record = requireSession(input.sessionId);
       const run = record.runs.get(input.runId);
       if (run === undefined) throw new Error(`run not found: ${input.runId}`);
+      // The Runtime owns the run's one canonical terminal event: cancellation
+      // waits for the durable Run to terminalize and for that event to reach
+      // the log, so a front end that starts its next prompt on this response
+      // cannot collide with the one-active-run index and no second terminal
+      // event is synthesized here.
       await record.runtime.cancelRun(input.runId);
-      run.status = "cancelled";
-      publish(record, run, "run_finished", { status: run.status }, true);
+      if (
+        record.streamingRuns.has(input.runId) &&
+        run.status === "running"
+      ) {
+        await waitForRunTerminal(record, run);
+      }
       return cloneRun(run);
     },
 
@@ -5382,6 +5428,7 @@ export async function createCoreRuntimeHost(
       record.runs.set(run.runId, run);
       publish(record, run, "run_started", { text: "" });
       if (execution.events !== undefined) {
+        record.streamingRuns.add(run.runId);
         void consumeRuntimeEvents(record, run, execution.events);
       }
       return { runId: run.runId, started: true };
@@ -5435,6 +5482,7 @@ export async function createCoreRuntimeHost(
       record.runs.set(run.runId, run);
       publish(record, run, "run_started", { text: "", compact: true });
       if (execution.events !== undefined) {
+        record.streamingRuns.add(run.runId);
         void consumeRuntimeEvents(record, run, execution.events);
       }
       return {

@@ -20,17 +20,31 @@ import { fileURLToPath } from "node:url";
 
 const packageDir = fileURLToPath(new URL(".", import.meta.url));
 
-/** Resolves the CLI to drive, or undefined when none is installed. */
+/**
+ * Resolves the CLI to drive, or undefined when none is usable.
+ *
+ * A binary on `PATH` is not enough: a stale global install predating the
+ * `plugin` command would fail the lifecycle instead of skipping it. Probe the
+ * exact contract these tests exercise, in a throwaway config directory.
+ */
 function resolveCli(): string[] | undefined {
   const override = process.env["OPENSAC_BIN"];
   if (override !== undefined && override.trim() !== "") {
     return [override.trim()];
   }
+  const probeDir = mkdtempSync(join(tmpdir(), "opensac-cli-probe-"));
   try {
-    execFileSync("opensac", ["--version"], { stdio: "ignore" });
+    const output = execFileSync("opensac", ["plugin", "list", "--json"], {
+      env: { ...process.env, OPENSAC_DIR: probeDir },
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    JSON.parse(output);
     return ["opensac"];
   } catch {
     return undefined;
+  } finally {
+    rmSync(probeDir, { recursive: true, force: true });
   }
 }
 

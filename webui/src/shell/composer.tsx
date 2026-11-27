@@ -37,6 +37,9 @@ export interface ComposerProps {
 export function Composer(props: ComposerProps): React.ReactNode {
   const [value, setValue] = useState(props.draft);
   const [uploading, setUploading] = useState(false);
+  // A browser-side read failure never reaches the store, so the composer owns
+  // that one message; `input.prepare` failures arrive through `state.error`.
+  const [attachError, setAttachError] = useState("");
   const fileInput = useRef<HTMLInputElement>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
 
@@ -116,6 +119,7 @@ export function Composer(props: ComposerProps): React.ReactNode {
                 event.target.value = "";
                 if (files.length === 0) return;
                 setUploading(true);
+                setAttachError("");
                 void (async () => {
                   try {
                     for (const file of files) {
@@ -125,10 +129,14 @@ export function Composer(props: ComposerProps): React.ReactNode {
                         contentBase64: await fileToBase64(file),
                       });
                     }
-                  } catch {
-                    // A file the browser cannot read never reaches the store, so
-                    // there is nothing staged to report; the store surfaces its
-                    // own `input.prepare` failures through `state.error`.
+                  } catch (error) {
+                    // The file never reached the store, so there is nothing
+                    // staged to report: say which read failed instead.
+                    setAttachError(
+                      error instanceof Error
+                        ? error.message
+                        : "Could not attach that file.",
+                    );
                   } finally {
                     setUploading(false);
                   }
@@ -147,11 +155,19 @@ export function Composer(props: ComposerProps): React.ReactNode {
           </div>
           <div className={inputCss.trailing}>
             <div className={inputCss.standardControls}>
-              {uploading && (
+              {uploading ? (
                 <TextShimmer active className={inputCss.select}>
                   Attaching…
                 </TextShimmer>
-              )}
+              ) : attachError !== "" ? (
+                <span
+                  className={inputCss.select}
+                  role="alert"
+                  title={attachError}
+                >
+                  {attachError}
+                </span>
+              ) : null}
             </div>
             <button
               type="button"

@@ -401,6 +401,7 @@ export interface ResponsesProviderHost extends ResponsesConfigHost {
   retryConfig?: RetryConfig;
   models(): Model[];
   getModel(id: string): Model | undefined;
+  thinkingFormatForModel(model: Model | undefined): string;
   maxImagesPerRequestForRequest(params?: ChatParams): number;
   supportsImageDetail(): boolean;
 }
@@ -751,16 +752,23 @@ export function buildResponsesRequest(
     }
   }
 
-  if (
-    !p.disableReasoning &&
-    params.thinkingLevel !== thinkingOff &&
-    model !== undefined &&
-    model.reasoning
-  ) {
-    reqBody.reasoning = {
-      effort: responsesReasoningEffort(params.thinkingLevel),
-      summary: responsesReasoningSummary(p, model),
-    };
+  if (!p.disableReasoning && model !== undefined && model.reasoning) {
+    if (params.thinkingLevel === thinkingOff) {
+      // DeepSeek Responses API defaults to thinking on; explicit "none" is the
+      // documented off switch. Without it an explicit off would silently keep
+      // thinking enabled.
+      switch (p.thinkingFormatForModel(model)) {
+        case "deepseek":
+        case "deepseek-v4.1":
+          reqBody.reasoning = { effort: "none" };
+          break;
+      }
+    } else {
+      reqBody.reasoning = {
+        effort: responsesReasoningEffort(params.thinkingLevel),
+        summary: responsesReasoningSummary(p, model),
+      };
+    }
   }
   if (
     p.responsesConfig !== undefined &&
@@ -773,8 +781,11 @@ export function buildResponsesRequest(
   }
 
   // Responses-API reasoning models reject temperature/top_p, and some models
-  // reject sampling parameters entirely (compat flag).
-  if (reqBody.reasoning !== undefined || samplingParamsDisabled(model)) {
+  // reject sampling parameters entirely (compat flag). An explicit "none"
+  // effort means thinking is off, so sampling remains valid.
+  const reasoningActive =
+    reqBody.reasoning !== undefined && reqBody.reasoning.effort !== "none";
+  if (reasoningActive || samplingParamsDisabled(model)) {
     reqBody.temperature = undefined;
     reqBody.top_p = undefined;
   }

@@ -14,6 +14,7 @@ import { createStaticAssetHandler } from "../core/static_assets.ts";
 import {
   buildWebBundle,
   executeWebCommand,
+  type WebCommandOptions,
   injectWebWorkDir,
   resolveWebDistDir,
   webBundleExists,
@@ -154,6 +155,51 @@ test("the WebUI and the Core protocol share one origin", async () => {
     await handle.stop();
     nodeRuntime.removeSync(dist, { recursive: true });
   }
+});
+
+test({
+  name: "an abort after startup stops the running web entry",
+  time: 5_000,
+  async fn() {
+    const dist = bundleDir();
+    try {
+      const controller = new AbortController();
+      let aborted = false;
+      let signalStarted!: () => void;
+      const started = new Promise<void>((resolve) => {
+        signalStarted = resolve;
+      });
+      const startCore = (async (options: {
+        signal?: AbortSignal;
+      }): Promise<unknown> => {
+        const done = new Promise<number>((resolve) => {
+          const stop = (): void => {
+            aborted = true;
+            resolve(0);
+          };
+          if (options.signal?.aborted === true) stop();
+          else options.signal?.addEventListener("abort", stop, { once: true });
+        });
+        signalStarted();
+        return { url: "http://127.0.0.1:1", done, stop: async () => {} };
+      }) as unknown as WebCommandOptions["startCore"];
+      const lines: string[] = [];
+      const running = executeWebCommand({
+        distDir: dist,
+        noBuild: true,
+        signal: controller.signal,
+        startCore,
+        write: (line) => lines.push(line),
+      });
+      await started;
+      controller.abort();
+      assertEquals((await running).exitCode, 0);
+      assertEquals(aborted, true);
+      assert(lines.some((line) => line.includes("web:")));
+    } finally {
+      nodeRuntime.removeSync(dist, { recursive: true });
+    }
+  },
 });
 
 test("the storyboard bundle builds and is detected", () => {

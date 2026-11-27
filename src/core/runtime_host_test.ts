@@ -2502,6 +2502,40 @@ class HangingProvider extends MockProvider {
   }
 }
 
+/**
+ * Holds the first chat open until cancellation, then takes a moment to
+ * terminalize. Used to prove a cancel request waits for the durable Run
+ * instead of letting the next prompt race its still-active row.
+ */
+class SlowAbortProvider extends MockProvider {
+  #calls = 0;
+
+  override async *chat(
+    params: import("../provider/types.ts").ChatParams,
+  ): AsyncGenerator<import("../provider/types.ts").StreamEvent> {
+    this.#calls++;
+    if (this.#calls > 1) {
+      yield { type: streamTextDelta, textDelta: "second" };
+      yield { type: streamDone, stopReason: "end_turn" };
+      return;
+    }
+    await new Promise<void>((resolve) => {
+      const finish = () => {
+        setTimeout(resolve, 25);
+      };
+      if (params.abort?.aborted === true) {
+        finish();
+        return;
+      }
+      params.abort?.addEventListener("abort", finish, { once: true });
+    });
+    yield {
+      type: streamError,
+      error: new DOMException("The operation was aborted.", "AbortError"),
+    };
+  }
+}
+
 const CORE_TEST_MODEL: Model = {
   id: "mock-model",
   name: "Mock Model",
@@ -2849,6 +2883,83 @@ test("production Core session source and run policy reach the canonical run reco
       assertEquals(policy.source, "cli");
       assertEquals(policy.approvalPolicy, "print");
       assertEquals(policy.questionPolicy, "unattended");
+      await host.close();
+    } finally {
+      await nodeRuntime.remove(workDir, { recursive: true });
+    }
+  }));
+
+test("production Core cancel terminalizes the run before another prompt is admitted", () =>
+  withIsolatedConfig(async () => {
+    const workDir = await nodeRuntime.makeTempDir({
+      prefix: "opensac-core-cancel-",
+    });
+    const model = CORE_TEST_MODEL;
+    const provider = new SlowAbortProvider("mock", [model], []);
+    try {
+      const settings = defaultSettings();
+      settings.sessionDir = join(workDir, "sessions");
+      const host = await createCoreRuntimeHost({
+        source: SOURCE_ACP,
+        workDir,
+        settings,
+        providerName: "mock",
+        modelID: model.id,
+        dependencies: createProductionCoreRuntimeDependencies(settings, () => ({
+          provider,
+          model,
+        })),
+      });
+      const session = await host.createSession({ workDir });
+      const first = await host.prompt({
+        sessionId: session.sessionId,
+        text: "first",
+      });
+      const firstEvents: CoreRuntimeEvent[] = [];
+      const draining = (async () => {
+        for await (const event of host.subscribeRunEvents(
+          session.sessionId,
+          first.runId,
+        )) {
+          firstEvents.push(event);
+        }
+      })();
+
+      const cancelled = await host.cancelRun({
+        sessionId: session.sessionId,
+        runId: first.runId,
+      });
+      await draining;
+
+      // The cancel response is terminal and the stream carries exactly one
+      // terminal event; no synthetic duplicate is published.
+      console.log(
+        "DEBUG cancel",
+        cancelled.status,
+        firstEvents.map((event) => `${event.eventType}:${String(event.payload.status ?? "")}`),
+      );
+      assertEquals(cancelled.status, "cancelled");
+      const terminals = firstEvents.filter((event) => event.terminal);
+      assertEquals(terminals.length, 1);
+      assertEquals(terminals[0].payload.status, "cancelled");
+
+      // Awaiting the terminal transition is what makes the next prompt
+      // admissible: the durable Run row is no longer active.
+      const run = getDurableRun(join(workDir, "sessions"), first.runId);
+      assert(run !== null);
+      assertEquals(run.status, "cancelled");
+      const second = await host.prompt({
+        sessionId: session.sessionId,
+        text: "second",
+      });
+      const secondEvents: CoreRuntimeEvent[] = [];
+      for await (const event of host.subscribeRunEvents(
+        session.sessionId,
+        second.runId,
+      )) {
+        secondEvents.push(event);
+      }
+      assertEquals(secondEvents.at(-1)?.payload.status, "completed");
       await host.close();
     } finally {
       await nodeRuntime.remove(workDir, { recursive: true });
@@ -3228,6 +3339,10 @@ test("Core plugin projection reports discovery, trust, and loaded state", async 
         assert(
           builtins.every((view) => view.trusted),
           "a compiled-in capability is trusted by construction",
+        );
+        assert(
+          builtins.every((view) => view.loaded === view.enabled),
+          "a compiled-in capability's loaded state mirrors its enablement",
         );
         // Enablement follows the same settings/capability readers the Runtime
         // uses, so a capability this build does not turn on is reported off

@@ -226,6 +226,7 @@ export async function executeWebCommand(
     }
   }
   let handle: Awaited<ReturnType<typeof startCoreCommand>>;
+  let stopOnAbort: (() => void) | undefined;
   try {
     handle = await start({
       ...(options.stateDir === undefined ? {} : { stateDir: options.stateDir }),
@@ -233,7 +234,36 @@ export async function executeWebCommand(
       staticAssets: assets,
       signal: controller.signal,
     });
+    // A later abort (Ctrl+C, external cancellation) must run the same stop path
+    // as `opensac core`. Aborting only the server would shut the listener down
+    // but leave registration/lock cleanup unrun and `done` pending forever.
+    stopOnAbort = () => {
+      void handle.stop().catch(() => undefined);
+    };
+    if (controller.signal.aborted) stopOnAbort();
+    else {
+      controller.signal.addEventListener("abort", stopOnAbort, {
+        once: true,
+      });
+    }
+    write("  OpenSAC WebUI");
+    write(`  bundle: ${distDir}`);
+    write(`  workdir: ${workDir}`);
+    write(`  web:    ${handle.url}`);
+    const base = handle.url.endsWith("/") ? handle.url : `${handle.url}/`;
+    write(`  rpc:    ${base}rpc`);
+    write(`  events: ${base.replace(/^http/, "ws")}events`);
+    write("");
+    write("  Open the web URL in a browser. Ctrl+C stops the Core.");
+    const exitCode = await handle.done;
+    return { exitCode, url: handle.url };
   } finally {
+    // The relay must live for the whole serving lifetime, not just startup:
+    // removing it after `start` resolves would leave the server with no way to
+    // stop the Core on Ctrl+C and release its registration and lock.
+    if (stopOnAbort !== undefined) {
+      controller.signal.removeEventListener("abort", stopOnAbort);
+    }
     for (const signal of signals) {
       try {
         process.off(signal, relay);
@@ -243,15 +273,4 @@ export async function executeWebCommand(
     }
     if (external !== undefined) external.removeEventListener("abort", relay);
   }
-  write("  OpenSAC WebUI");
-  write(`  bundle: ${distDir}`);
-  write(`  workdir: ${workDir}`);
-  write(`  web:    ${handle.url}`);
-  const base = handle.url.endsWith("/") ? handle.url : `${handle.url}/`;
-  write(`  rpc:    ${base}rpc`);
-  write(`  events: ${base.replace(/^http/, "ws")}events`);
-  write("");
-  write("  Open the web URL in a browser. Ctrl+C stops the Core.");
-  const exitCode = await handle.done;
-  return { exitCode, url: handle.url };
 }

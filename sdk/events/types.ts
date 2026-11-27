@@ -141,7 +141,7 @@ export function isAgentEventFrame(
   const agentEvent = frame.payload["agentEvent"];
   if (agentEvent === null || typeof agentEvent !== "object") return false;
   const type = (agentEvent as Record<string, unknown>)["type"];
-  return typeof type === "number";
+  return typeof type === "number" && Number.isInteger(type);
 }
 
 /** Extracts the canonical Agent event of one frame, when it carries one. */

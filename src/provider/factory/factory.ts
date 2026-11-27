@@ -1,9 +1,11 @@
 import {
   defaultProviderConfig,
   type ModelCompat as ConfigModelCompat,
+  type ModelCompatFallback as ConfigModelCompatFallback,
   type ModelConfig,
   normalizeSamplingPtr,
   type ProviderConfig,
+  recordModelCompatFallback,
   resolveKey,
   resolveProviderConfig,
   resolveProviderHeaders,
@@ -19,9 +21,55 @@ import { type Provider } from "../provider.ts";
 import { type HTTPClientOptions } from "../http_client.ts";
 import { type RetryConfig } from "../retry.ts";
 import { resolveAdapterConfig } from "../vendor.ts";
-import { type Model, type ModelCompat, type ModelPricing } from "../types.ts";
+import {
+  type Model,
+  type ModelCompat,
+  type ModelPricing,
+  parameterReasoningEffort,
+} from "../types.ts";
 
 export type { RetryConfig };
+
+/**
+ * Caches compatibility fallbacks discovered from provider responses. It keeps
+ * later providers in this process aligned with the persisted settings even when
+ * the caller does not reload them.
+ */
+const learnedModelCompat = new Map<string, ConfigModelCompatFallback>();
+
+function learnedModelCompatKey(providerName: string, modelID: string): string {
+  return `${providerName}\u0000${modelID}`;
+}
+
+function applyLearnedModelCompat(
+  providerName: string,
+  models: Model[],
+): Model[] {
+  for (const model of models) {
+    // An explicit model compatibility block wins over a learned fallback, so a
+    // later settings edit can re-enable reasoning_effort.
+    if (
+      model.compat !== undefined &&
+      ((model.compat.thinkingFormat ?? "") !== "" ||
+        model.compat.supportsReasoningEffort !== undefined)
+    ) {
+      continue;
+    }
+    const fallback = learnedModelCompat.get(
+      learnedModelCompatKey(providerName, model.id),
+    );
+    if (fallback === undefined) continue;
+    const compat: ModelCompat = model.compat ?? {};
+    if ((fallback.thinkingFormat ?? "") !== "") {
+      compat.thinkingFormat = fallback.thinkingFormat;
+    }
+    if (fallback.supportsReasoningEffort !== undefined) {
+      compat.supportsReasoningEffort = fallback.supportsReasoningEffort;
+    }
+    model.compat = compat;
+  }
+  return models;
+}
 
 /** Compatibility behavior outside the settings schema. */
 export interface Options {
@@ -66,7 +114,10 @@ export function create(
 
   const pc = resolveProviderConfig(providerName, settings);
   const apiKey = resolveKey(settings, providerName);
-  const models = convertModelConfigs(providerName, pc.models);
+  const models = applyLearnedModelCompat(
+    providerName,
+    convertModelConfigs(providerName, pc.models),
+  );
   const resolved = resolveAdapterConfig(pc);
   const httpOpts: HTTPClientOptions = {
     proxyUrl: pc.httpProxy,
@@ -108,6 +159,25 @@ export function create(
       if (resolved.thinkingFormat !== "") {
         op.setThinkingFormat(resolved.thinkingFormat);
       }
+      op.setParameterFallbackHandler((fb) => {
+        if (fb.modelId === "" || fb.parameter !== parameterReasoningEffort) {
+          return;
+        }
+        const fallback: ConfigModelCompatFallback = {
+          thinkingFormat: fb.thinkingFormat,
+          supportsReasoningEffort: false,
+        };
+        learnedModelCompat.set(
+          learnedModelCompatKey(providerName, fb.modelId),
+          fallback,
+        );
+        // Best-effort: a failed settings write must never fail the run.
+        try {
+          recordModelCompatFallback(providerName, fb.modelId, fallback);
+        } catch {
+          // ignore
+        }
+      });
       if (resolved.api === "openai-responses" || resolved.api === "responses") {
         op.setUseResponsesAPI(true);
         try {
@@ -200,7 +270,10 @@ export function resolvedModels(
   providerName = providerName.trim();
   if (providerName === "") return [];
   const pc = resolveProviderConfig(providerName, settings);
-  return convertModelConfigs(providerName, pc.models);
+  return applyLearnedModelCompat(
+    providerName,
+    convertModelConfigs(providerName, pc.models),
+  );
 }
 
 /**

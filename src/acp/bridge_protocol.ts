@@ -180,13 +180,18 @@ function projectUpdate(event: CoreRuntimeEvent): Record<string, unknown> {
         runId: event.runId,
       };
     case "reasoning_delta":
+    case "thinking_delta":
       return {
         sessionUpdate: "agent_thought_chunk",
         messageId:
           stringValue(payload.messageId) ?? `acp_${event.runId}_thought`,
         content: payload.content ?? {
           type: "text",
-          text: stringValue(payload.text) ?? "",
+          // The canonical flattened payload names this field "thinking";
+          // "text" is kept for producers that project a reasoning delta as
+          // plain text.
+          text:
+            stringValue(payload.thinking) ?? stringValue(payload.text) ?? "",
         },
         runId: event.runId,
       };

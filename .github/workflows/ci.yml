@@ -67,6 +67,15 @@ jobs:
       - name: Build the Node package
         run: npm run build:node
 
+      # Installing the packed tarball into a throwaway prefix and driving the
+      # installed CLI is the only check that proves a user's artifact works:
+      # version, doctor, plugin lifecycle, `web`, and the ACP stdio bridge.
+      - name: Pack the Node package
+        run: node scripts/pack_node.ts
+
+      - name: Installed-package smoke
+        run: npm run smoke:installed
+
       # The plugin contract is proven against what users install, not against
       # the source tree it was developed beside (proposal §10 P3). The test
       # skips itself when the bundle is absent, so this step is what makes it

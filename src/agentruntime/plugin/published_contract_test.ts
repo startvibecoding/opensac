@@ -23,11 +23,41 @@ function repoDir(): string {
   return join(new URL("../../../", import.meta.url).pathname);
 }
 
+/** The newest mtime under a file or directory tree, or 0 when unreadable. */
+function newestMtime(path: string): number {
+  let newest = 0;
+  try {
+    const info = nodeRuntime.statSync(path);
+    if (!info.isDirectory) return info.mtime?.getTime() ?? 0;
+    for (const entry of nodeRuntime.readDirSync(path)) {
+      // Tests never reach the bundle, so editing one must not mark it stale.
+      if (entry.name.endsWith("_test.ts") || entry.name.endsWith("_test.tsx"))
+        continue;
+      newest = Math.max(newest, newestMtime(join(path, entry.name)));
+    }
+  } catch {
+    return newest;
+  }
+  return newest;
+}
+
 /** The bundled CLI this test drives, or undefined when it was not built. */
 function publishedBundle(): string | undefined {
   const candidate = join(repoDir(), "dist", "node", "bin", "opensac.js");
   try {
-    if (nodeRuntime.statSync(candidate).isFile) return candidate;
+    const bundle = nodeRuntime.statSync(candidate);
+    if (!bundle.isFile) return undefined;
+    // A source checkout can carry a `dist/node` left behind by an older build.
+    // Driving it would test neither the published contract nor the current
+    // sources, so an outdated bundle counts as "not built" and skips.
+    const sourceMtime = Math.max(
+      newestMtime(join(repoDir(), "src")),
+      newestMtime(join(repoDir(), "sdk")),
+      newestMtime(join(repoDir(), "package.json")),
+    );
+    const bundleMtime = bundle.mtime?.getTime() ?? 0;
+    if (bundleMtime === 0 || bundleMtime < sourceMtime) return undefined;
+    return candidate;
   } catch {
     // Not built: the test skips rather than failing.
   }
@@ -163,12 +193,13 @@ test.skipIf(
       assertEquals(removed.code, 0, removed.stderr);
       const after = runBundle(bundle, configDir, ["plugin", "list", "--json"]);
       assertEquals(after.code, 0, after.stderr);
+      // The built-in layer always leads the list; removal must drop the package.
       assertEquals(
         (
           JSON.parse(after.stdout) as {
             plugins: Array<Record<string, unknown>>;
           }
-        ).plugins,
+        ).plugins.filter((row) => row["source"] !== "builtin"),
         [],
       );
     } finally {

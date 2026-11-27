@@ -3,8 +3,9 @@
 # `npm run` is the interface for day-to-day development; this Makefile is the
 # interface for releases. A release is a single platform-independent npm package
 # (plain JS, bundled with esbuild and run on Node), not per-platform compiled
-# binaries: `node-build` produces $(NODE_DIR), `node-pack` inspects it, and the
-# `node-publish-*` targets push it to a registry.
+# binaries: `node-build` produces $(NODE_DIR), `node-pack` inspects it,
+# `node-verify` installs and drives the packed artifact, and the
+# `node-publish-*` targets push it to a registry only after that verification.
 #
 # Publish targets are slow and hit a shared registry. Run them only when you
 # intend to cut a release.
@@ -28,9 +29,9 @@ NODE_SCOPE ?=
 # package.json version, and is embedded into the published package at build time.
 VERSION := $(shell $(NODE) scripts/version.ts 2>/dev/null)
 
-.PHONY: help node-build node-pack node-publish node-publish-pre \
-        node-publish-github install run test test-arch test-all check lint \
-        fmt check-fmt fuzz version clean clean-all docker-build
+.PHONY: help node-build node-pack node-verify node-publish node-publish-pre \
+        node-publish-github webui-bundle install run test test-arch test-all \
+        check lint fmt check-fmt fuzz version clean clean-all docker-build
 
 help:
 	@echo "opensac build system"
@@ -38,7 +39,8 @@ help:
 	@echo "Release targets (npm, platform-independent JS):"
 	@echo "  node-build            Build the Node package into $(NODE_DIR)/"
 	@echo "  node-pack             Build and pack a tarball into $(DIST_DIR)/npm/"
-	@echo "  node-publish          Publish $(NODE_DIR) under the latest tag"
+	@echo "  node-verify           Build, pack, and black-box verify the installed package"
+	@echo "  node-publish          Verify, then publish $(NODE_DIR) under the latest tag"
 	@echo "  node-publish-pre      Publish $(NODE_DIR) under the next tag"
 	@echo "  node-publish-github   Publish a scoped build to GitHub Packages (NODE_SCOPE=@owner)"
 	@echo "  (npmjs publishes opensac-installer; the bare name 'opensac' collides with 'openai')"
@@ -73,32 +75,38 @@ node-build:
 node-pack:
 	$(NPM) run pack:node
 
-node-publish:
+# The WebUI bundle is shipped inside the Node package, so a release must build
+# it before the package is assembled.
+webui-bundle:
+	$(NPM) run webui:storyboard
+
+# What a release actually ships: the tarball is installed into a throwaway npm
+# prefix and driven as a user would drive it (version, doctor, plugins, `web`,
+# `acp`). A publish target cannot run until this passes.
+node-verify: webui-bundle
 	@if [ -n "$(NODE_SCOPE)" ]; then \
 		$(NODE) scripts/build_node.ts --scope=$(NODE_SCOPE); \
 	else \
 		$(NPM) run build:node; \
 	fi
+	$(NODE) scripts/pack_node.ts
+	$(NODE) scripts/smoke_installed.ts
+
+node-publish: node-verify
 	$(NODE) scripts/npm_publish_if_needed.ts \
 		--tag latest --registry $(NPM_REGISTRY) $(NODE_DIR) \
 		$(if $(NODE_SCOPE),-- --access public)
 
-node-publish-pre:
-	@if [ -n "$(NODE_SCOPE)" ]; then \
-		$(NODE) scripts/build_node.ts --scope=$(NODE_SCOPE); \
-	else \
-		$(NPM) run build:node; \
-	fi
+node-publish-pre: node-verify
 	$(NODE) scripts/npm_publish_if_needed.ts \
 		--tag next --registry $(NPM_REGISTRY) $(NODE_DIR) \
 		$(if $(NODE_SCOPE),-- --access public)
 
-node-publish-github:
+node-publish-github: node-verify
 	@if [ -z "$(NODE_SCOPE)" ]; then \
 		echo "NODE_SCOPE is required, e.g. make node-publish-github NODE_SCOPE=@owner"; \
 		exit 1; \
 	fi
-	$(NODE) scripts/build_node.ts --scope=$(NODE_SCOPE)
 	$(NODE) scripts/npm_publish_if_needed.ts \
 		--tag latest --registry $(NPM_REGISTRY_GITHUB) $(NODE_DIR)
 

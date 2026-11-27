@@ -17,6 +17,7 @@ import type { TUISession } from "./tui_session.ts";
 import type { InputState } from "./input_state.ts";
 import { coalesceSplitPaste, type KeyEvent, splitInputChunk } from "./keys.ts";
 import { formatCachePercent, formatTokens } from "./formatters.ts";
+import { formatTokenSpeed } from "./token_speed.ts";
 import { SPINNER_INTERVAL_MS, spinnerFrame } from "./spinner.ts";
 
 export interface TuiShellProps {
@@ -213,7 +214,9 @@ export function TuiShell({
       )}
       <Text dimColor>
         {session.busy
-          ? `${spinnerFrame(spin)} ${session.translator.text("shell.busy")}`
+          ? `${spinnerFrame(spin)} ${session.translator.text("shell.busy")}${tokenSpeedSuffix(
+              controller,
+            )}`
           : session.translator.text("shell.hint")}
       </Text>
       <Text dimColor>
@@ -267,6 +270,15 @@ function statusSuffix(controller: AppController): string {
   });
   if (cache !== "") parts.push(cache);
   return parts.length > 0 ? ` · ${parts.join(" | ")}` : "";
+}
+
+/**
+ * Live output-speed suffix for the busy line. Recomputed on the spinner tick,
+ * so the number tracks the last couple of seconds of streamed output.
+ */
+function tokenSpeedSuffix(controller: AppController): string {
+  const speed = formatTokenSpeed(controller.tokenSpeed);
+  return speed === "" ? "" : ` · ${speed}`;
 }
 
 interface ShellHandlers {

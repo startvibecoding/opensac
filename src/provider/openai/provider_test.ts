@@ -10,6 +10,8 @@ import {
   createUserMessage,
   type Message,
   type Model,
+  parameterReasoningEffort,
+  type ParameterFallback,
   streamDone,
   streamError,
   type StreamEvent,
@@ -19,6 +21,7 @@ import {
   thinkingHigh,
   type ThinkingLevel,
   thinkingLow,
+  thinkingMax,
   thinkingMedium,
   thinkingMinimal,
   thinkingOff,
@@ -26,8 +29,13 @@ import {
 } from "../types.ts";
 import {
   deepseekReasoningEffort,
+  deepSeekV41ReasoningEffort,
   doubaoSeedReasoningEffort,
+  glmReasoningEffort,
   isDoubaoSeedModel,
+  isGLMModel,
+  isKimiModel,
+  isMiMoModel,
   isQwenModel,
   kimiReasoningEffort,
   normalizeToolResultSequence,
@@ -584,11 +592,12 @@ test("OpenAIKimiThinkingEffort", () => {
 });
 
 test("DeepSeekReasoningEffort", () => {
-  assertEquals(deepseekReasoningEffort(thinkingMinimal), "high");
-  assertEquals(deepseekReasoningEffort(thinkingLow), "high");
+  assertEquals(deepseekReasoningEffort(thinkingMinimal), "low");
+  assertEquals(deepseekReasoningEffort(thinkingLow), "low");
   assertEquals(deepseekReasoningEffort(thinkingMedium), "high");
   assertEquals(deepseekReasoningEffort(thinkingHigh), "high");
-  assertEquals(deepseekReasoningEffort(thinkingXHigh), "max");
+  assertEquals(deepseekReasoningEffort(thinkingXHigh), "high");
+  assertEquals(deepseekReasoningEffort(thinkingMax), "max");
 });
 
 test("DoubaoSeedReasoningEffort", () => {
@@ -660,7 +669,7 @@ test("OpenAIThinkingFormatDeepSeekAutoDetect", async () => {
   );
   const req = JSON.parse(body) as OpenAIChatRequest;
   assertEquals(req.thinking?.type, "enabled");
-  assertEquals(req.reasoning_effort, "max");
+  assertEquals(req.reasoning_effort, "high");
 });
 
 test("OpenAIThinkingFormatDeepSeekHighEffort", async () => {
@@ -685,6 +694,220 @@ test("OpenAIThinkingFormatDeepSeekHighEffort", async () => {
   const req = JSON.parse(body) as OpenAIChatRequest;
   assertEquals(req.thinking?.type, "enabled");
   assertEquals(req.reasoning_effort, "high");
+});
+
+async function captureChatRequest(
+  models: Model[],
+  baseURLSuffix: string,
+  thinkingLevel: ThinkingLevel,
+  format = "",
+): Promise<OpenAIChatRequest> {
+  const { provider: p } = createMockOpenAIProvider(models, "data: [DONE]\n");
+  p.baseURL = p.baseURL + baseURLSuffix;
+  if (format !== "") p.setThinkingFormat(format);
+  let body = "";
+  p.client = mockClient((req) => {
+    body = req.body;
+    return new Response("data: [DONE]\n", { status: 200 });
+  });
+  await chatAndCollect(
+    p,
+    params({
+      modelId: models[0].id,
+      messages: [createUserMessage("hi")],
+      thinkingLevel,
+    }),
+  );
+  return JSON.parse(body) as OpenAIChatRequest;
+}
+
+test("OpenAIThinkingFormatDeepSeekOffSendsDisabled", async () => {
+  const req = await captureChatRequest(
+    [model("deepseek-test", { reasoning: true })],
+    "/deepseek",
+    thinkingOff,
+  );
+  assertEquals(req.thinking?.type, "disabled");
+  assertEquals(req.reasoning_effort, undefined);
+});
+
+test("OpenAIThinkingOnlyOffSendsDisabled", async () => {
+  const req = await captureChatRequest(
+    [model("thinking-only-model", { reasoning: true })],
+    "",
+    thinkingOff,
+    "thinking-only",
+  );
+  assertEquals(req.thinking?.type, "disabled");
+  assertEquals(req.reasoning_effort, undefined);
+});
+
+test("OpenAIThinkingFormatDeepSeekV41OffSendsNone", async () => {
+  const req = await captureChatRequest(
+    [model("deepseek-v4.1-flash", { reasoning: true })],
+    "",
+    thinkingOff,
+  );
+  assertEquals(req.reasoning_effort, "none");
+  assertEquals(req.thinking, undefined);
+});
+
+test("OpenAIThinkingFormatDeepSeekV41EffortScale", async () => {
+  const cases: Array<[ThinkingLevel, string]> = [
+    [thinkingMinimal, "minimal"],
+    [thinkingLow, "low"],
+    [thinkingMedium, "medium"],
+    [thinkingHigh, "high"],
+    [thinkingXHigh, "xhigh"],
+    [thinkingMax, "max"],
+  ];
+  for (const [level, want] of cases) {
+    assertEquals(deepSeekV41ReasoningEffort(level), want);
+  }
+  assertEquals(deepSeekV41ReasoningEffort(""), "medium");
+});
+
+test("OpenAIThinkingFormatQwenOffSendsDisabled", async () => {
+  const req = await captureChatRequest(
+    [model("qwen3.5-flash", { reasoning: true })],
+    "",
+    thinkingOff,
+  );
+  assertEquals(req.enable_thinking, false);
+  assertEquals(req.thinking, undefined);
+});
+
+test("OpenAIThinkingFormatGLMEffortAndOff", async () => {
+  const enabled = await captureChatRequest(
+    [model("glm-5.3-flash", { reasoning: true })],
+    "",
+    thinkingMedium,
+  );
+  assertEquals(enabled.thinking?.type, "enabled");
+  assertEquals(enabled.reasoning_effort, "high");
+
+  const disabled = await captureChatRequest(
+    [model("glm-5.3-flash", { reasoning: true })],
+    "",
+    thinkingOff,
+  );
+  // GLM always reasons and rejects thinking.type=disabled; an explicit off
+  // leaves the default enabled mode instead of sending an invalid switch.
+  assertEquals(disabled.thinking, undefined);
+  assertEquals(disabled.reasoning_effort, undefined);
+});
+
+test("IsGLMModel", () => {
+  assertEquals(isGLMModel("glm-5.3-flash"), true);
+  assertEquals(isGLMModel("zai/GLM-5"), true);
+  assertEquals(isGLMModel("claude-sonnet-4-6"), false);
+});
+
+test("GLMReasoningEffort", () => {
+  assertEquals(glmReasoningEffort(thinkingMinimal), "low");
+  assertEquals(glmReasoningEffort(thinkingLow), "low");
+  assertEquals(glmReasoningEffort(thinkingMedium), "high");
+  assertEquals(glmReasoningEffort(thinkingHigh), "high");
+  assertEquals(glmReasoningEffort(thinkingXHigh), "high");
+  assertEquals(glmReasoningEffort(thinkingMax), "max");
+});
+
+test("OpenAIRequiresReasoningContentForGatewayModels", () => {
+  const p = createOpenAIProvider("k", "https://gateway.test/v1", []);
+  // The requested ID is authoritative for IDs the gateway catalog omits.
+  assertEquals(
+    p.requiresReasoningContentOnAssistant(undefined, "mimo-v2.5-pro"),
+    true,
+  );
+  assertEquals(
+    p.requiresReasoningContentOnAssistant(undefined, "xiaomi/mimo-v2.5"),
+    true,
+  );
+  assertEquals(
+    p.requiresReasoningContentOnAssistant(undefined, "moonshotai/kimi-k2.5"),
+    true,
+  );
+  assertEquals(
+    p.requiresReasoningContentOnAssistant(undefined, "qwen3.5-flash"),
+    false,
+  );
+  // Gateway-hosted DeepSeek must not synthesize an empty placeholder.
+  assertEquals(
+    p.requiresReasoningContentOnAssistant(
+      model("deepseek-v4.1-flash-1017", { reasoning: true }),
+      "deepseek-v4.1-flash-1017",
+    ),
+    false,
+  );
+  assertEquals(isKimiModel("Kimi-K3"), true);
+  assertEquals(isMiMoModel("MIMO-v2.5"), true);
+});
+
+test("OpenAIReasoningEffortUnsupportedRetriesWithoutIt", async () => {
+  let requests = 0;
+  const fallbacks: ParameterFallback[] = [];
+  const { provider: p } = createMockOpenAIProvider(
+    [model("deepseek-v4.1-flash", { reasoning: true })],
+    "data: [DONE]\n",
+  );
+  p.setParameterFallbackHandler((fb) => fallbacks.push(fb));
+  p.client = mockClient(() => {
+    requests++;
+    if (requests === 1) {
+      return new Response(
+        JSON.stringify({
+          error: { message: "unknown parameter: reasoning_effort" },
+        }),
+        { status: 400 },
+      );
+    }
+    return new Response("data: [DONE]\n", { status: 200 });
+  });
+  const events = await chatAndCollect(
+    p,
+    params({
+      modelId: "deepseek-v4.1-flash",
+      messages: [createUserMessage("hi")],
+      thinkingLevel: thinkingHigh,
+    }),
+  );
+  assertEquals(requests, 2);
+  const retryDetail = events.find((e) => e.type === streamRetry)?.retryDetail;
+  assert((retryDetail ?? "").includes("reasoning_effort"));
+  assertEquals(fallbacks.length, 1);
+  assertEquals(fallbacks[0].modelId, "deepseek-v4.1-flash");
+  assertEquals(fallbacks[0].parameter, parameterReasoningEffort);
+  assertEquals(fallbacks[0].thinkingFormat, "thinking-only");
+});
+
+test("OpenAIReasoningEffortFallbackIgnoresUnrelatedBadRequests", async () => {
+  let requests = 0;
+  const fallbacks: ParameterFallback[] = [];
+  const { provider: p } = createMockOpenAIProvider(
+    [model("deepseek-v4.1-flash", { reasoning: true })],
+    "data: [DONE]\n",
+  );
+  p.setParameterFallbackHandler((fb) => fallbacks.push(fb));
+  p.client = mockClient(() => {
+    requests++;
+    if (requests === 1) {
+      return new Response(JSON.stringify({ error: { message: "bad input" } }), {
+        status: 400,
+      });
+    }
+    return new Response("data: [DONE]\n", { status: 200 });
+  });
+  const events = await chatAndCollect(
+    p,
+    params({
+      modelId: "deepseek-v4.1-flash",
+      messages: [createUserMessage("hi")],
+      thinkingLevel: thinkingHigh,
+    }),
+  );
+  assertEquals(requests, 1);
+  assertEquals(fallbacks.length, 0);
+  assert(events.some((e) => e.type === streamError));
 });
 
 test("OpenAIThinkingFormatFromModelCompat", async () => {

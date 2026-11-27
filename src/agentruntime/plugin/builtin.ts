@@ -126,9 +126,10 @@ export function builtinPlugins(
       id: "builtin:skills",
       contributes: ["tools"],
       // The skill registry always exists: built-in skills ship in the bundle and
-      // the default registry installs the `skill_ref` tool beside them.
+      // a Core session's registry installs the `skill_ref` tool beside them.
       enabled: true,
-      reason: "always installed (built-in skill guides and skill_ref tool)",
+      reason:
+        "always installed (built-in skill guides; Core sessions also install skill_ref)",
     },
   ];
   return rows;
