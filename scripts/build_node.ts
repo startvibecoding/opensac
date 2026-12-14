@@ -33,6 +33,7 @@ export function scopedPackageName(name: string, scope?: string): string {
 
 /** npm packages kept external (installed by the consumer, not bundled). */
 const EXTERNAL = [
+  "@deepseek-ai/cordis",
   "ink",
   "react",
   "react-dom",
@@ -40,6 +41,7 @@ const EXTERNAL = [
   "@jsquash/webp",
   "ws",
   "undici",
+  "yaml",
 ];
 
 /** Runtime resources copied beside the bundle; paths are relative to `src/`. */
@@ -107,12 +109,14 @@ export function nodePackageJson(version: string, name = NODE_PACKAGE_NAME) {
       "./package.json": "./package.json",
     },
     dependencies: {
+      "@deepseek-ai/cordis": "^4.2.0",
       "@jsquash/webp": "^1",
       imagescript: "^1",
       ink: "^5",
       react: "^18",
       undici: "^6",
       ws: "^8",
+      yaml: "^2",
     },
   };
 }

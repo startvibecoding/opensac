@@ -36,6 +36,7 @@ import { CONTEXT_FILES_PLUGIN } from "../../contextfiles/plugin.ts";
 import { ARTIFACT_PLUGIN } from "../artifact_plugin.ts";
 import { IMAGE_GENERATION_PLUGIN } from "../../tools/image_generation.ts";
 import { PLAN_PLUGIN } from "../../tools/plan.ts";
+import { CORE_TOOLS_PLUGIN_ID } from "../../tools/core_tools_plugin.ts";
 import { SKILLS_PLUGIN } from "../../skills/plugin.ts";
 import { PLUGIN_API_VERSION } from "../../../sdk/plugin/types.ts";
 import { BUILTIN_PROVIDER_PLUGIN } from "../../provider/builtin_plugin.ts";
@@ -118,7 +119,7 @@ export function builtinPlugins(
       reason: CONTEXT_FILES_PLUGIN.reason,
     },
     {
-      id: "builtin:core-tools",
+      id: CORE_TOOLS_PLUGIN_ID,
       contributes: ["tools"],
       // The default registry (read/ls/grep/find/write/edit/insert/bash/jobs/
       // kill) is unconditional for every session this build starts.

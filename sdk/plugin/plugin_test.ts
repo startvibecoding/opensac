@@ -6,16 +6,23 @@
 import assert from "node:assert/strict";
 import { assertEquals } from "../../src/compat/assert.ts";
 import {
+  APPEARANCE_CONTRACT_MIN_VERSION,
+  APPEARANCE_CONTRACT_VERSION,
+  APPEARANCE_MAX_RESOURCE_BYTES,
+  APPEARANCE_TARGETS,
   CONTRIBUTED_RANK,
   Context,
   HOOK_CHAIN_AFTER_CALL,
   HOOK_CHAIN_BEFORE_CALL,
   HOOK_CHAIN_BEFORE_EXECUTE,
   KERNEL_RANK,
+  OPEN_SAC_APPEARANCE_SERVICE,
   OPEN_SAC_HOOKS_SERVICE,
   PLUGIN_API_MIN_VERSION,
   PLUGIN_API_VERSION,
+  type AppearanceContribution,
   type HookNode,
+  type OpenSacAppearanceService,
   type PluginContext,
   type PluginHookNode,
   type PluginManifest,
@@ -65,6 +72,56 @@ test("a plugin can provide and look up the namespaced hooks service", () => {
 test("plugin SDK exposes a narrow, versioned contract", () => {
   assertEquals(PLUGIN_API_VERSION, 1);
   assertEquals(PLUGIN_API_MIN_VERSION, 1);
+  assertEquals(APPEARANCE_CONTRACT_VERSION, 1);
+  assertEquals(APPEARANCE_CONTRACT_MIN_VERSION, 1);
+  assertEquals(OPEN_SAC_APPEARANCE_SERVICE, "opensacAppearance");
+  assertEquals([...APPEARANCE_TARGETS], ["webui"]);
+  assert(APPEARANCE_MAX_RESOURCE_BYTES > 0);
+});
+
+test("the appearance contract is serializable and declarative", () => {
+  const contribution: AppearanceContribution = {
+    contractVersion: APPEARANCE_CONTRACT_VERSION,
+    id: "acme.aurora",
+    name: "Aurora",
+    description: "Night sky",
+    version: "1.0.0",
+    targets: ["webui"],
+    themeType: "theme",
+    modes: ["light", "dark", "system"],
+    colors: {
+      light: { background: "#ffffff", accent: "#6d4bd1" },
+      dark: { background: "#0d0b1e", accent: "#9f7aea" },
+    },
+    wallpaper: {
+      path: "assets/wall.png",
+      mediaType: "image/png",
+      bytes: 123,
+      width: 48,
+      height: 32,
+    },
+    compatibility: {
+      format: "opensac-appearance",
+      formatVersion: "1",
+    },
+  };
+  const service: OpenSacAppearanceService = {
+    register: () => () => {},
+    list: () => [contribution],
+  };
+  assert.equal(JSON.parse(JSON.stringify(contribution)).id, "acme.aurora");
+  assert.deepEqual(service.list(), [contribution]);
+  const manifest: PluginManifest = {
+    id: "acme.aurora",
+    entry: "./dist/plugin.js",
+    apiVersion: PLUGIN_API_VERSION,
+    contributes: ["appearance"],
+  };
+  assert.deepEqual(manifest.contributes, ["appearance"]);
+  const context: Pick<PluginContext, "appearance"> = {
+    appearance: { contribute: () => {} },
+  };
+  context.appearance.contribute(contribution);
 });
 
 test("a plugin manifest and module type-check against the contract", () => {

@@ -8,7 +8,11 @@
 import { assertEquals, assert } from "../../src/compat/assert.ts";
 import { test } from "#testing";
 import { SettingsStore, type SettingsTransport } from "./settings-store.ts";
-import type { CorePluginEntry } from "./core-client.ts";
+import type {
+  CoreAppearanceResource,
+  CoreAppearanceSnapshot,
+  CorePluginEntry,
+} from "./core-client.ts";
 
 /** A transport that records the patches it was asked to apply. */
 class FakeSettingsTransport implements SettingsTransport {
@@ -20,6 +24,13 @@ class FakeSettingsTransport implements SettingsTransport {
     models: Array<{ id: string; name: string }>;
   }> = [];
   pluginEntries: CorePluginEntry[] = [];
+  appearanceSnapshot: CoreAppearanceSnapshot = {
+    available: true,
+    selectedId: "",
+    themes: [],
+    incompatible: [],
+  };
+  appearancePatches: Array<{ id: string | null; enabled?: boolean }> = [];
   patches: Array<Record<string, unknown>> = [];
   /** When set, every call is refused the way an authenticated Core refuses. */
   refuseWith = "";
@@ -54,6 +65,46 @@ class FakeSettingsTransport implements SettingsTransport {
   async plugins(): Promise<CorePluginEntry[]> {
     if (this.failPlugins) throw new Error("method not found");
     return this.pluginEntries;
+  }
+
+  async appearances(): Promise<CoreAppearanceSnapshot> {
+    if (this.refuseWith !== "") {
+      throw new Error(`core rpc failed: HTTP ${this.refuseWith}`);
+    }
+    return this.appearanceSnapshot;
+  }
+
+  async setAppearance(
+    id: string | null,
+    enabled = true,
+  ): Promise<CoreAppearanceSnapshot> {
+    if (this.refuseWith !== "") {
+      throw new Error(`core rpc failed: HTTP ${this.refuseWith}`);
+    }
+    this.appearancePatches.push({ id, enabled });
+    this.appearanceSnapshot = {
+      ...this.appearanceSnapshot,
+      selectedId: enabled ? (id ?? "") : "",
+      themes: this.appearanceSnapshot.themes.map((theme) => ({
+        ...theme,
+        selected: enabled && theme.id === id,
+      })),
+    };
+    return this.appearanceSnapshot;
+  }
+
+  async fetchAppearanceResource(
+    themeId: string,
+    resource = "wallpaper",
+  ): Promise<CoreAppearanceResource> {
+    return {
+      themeId,
+      resource,
+      mediaType: "image/png",
+      bytes: 1,
+      sha256: "a".repeat(64),
+      contentBase64: "AA==",
+    };
   }
 }
 
@@ -175,6 +226,21 @@ test("a failing catalog leaves the document readable", async () => {
         throw new Error("catalog unavailable");
       },
       plugins: async () => [],
+      appearances: async () => ({
+        available: false,
+        selectedId: "",
+        themes: [],
+        incompatible: [],
+      }),
+      setAppearance: async () => ({
+        available: false,
+        selectedId: "",
+        themes: [],
+        incompatible: [],
+      }),
+      fetchAppearanceResource: async () => {
+        throw new Error("appearance resource unavailable");
+      },
     },
     workDir: "/work",
   });
@@ -182,4 +248,71 @@ test("a failing catalog leaves the document readable", async () => {
   assertEquals(broken.getState().document.defaultProvider, "alpha");
   assertEquals(broken.getState().providers, []);
   assert(broken.getState().error === "");
+});
+
+test("the settings store projects and selects appearance themes", async () => {
+  const transport = new FakeSettingsTransport();
+  const theme = {
+    id: "acme.aurora",
+    name: "Aurora",
+    description: "Night sky",
+    version: "1.0.0",
+    pluginId: "acme.aurora",
+    source: "global",
+    targets: ["webui"],
+    themeType: "theme",
+    modes: ["light", "dark", "system"],
+    variables: {
+      light: { "--osaw-alias-bg-base": "#ffffff" },
+      dark: { "--osaw-alias-bg-base": "#0d0b1e" },
+    },
+    wallpaper: { mediaType: "image/png", bytes: 3 },
+    selected: false,
+  };
+  transport.appearanceSnapshot = {
+    available: true,
+    selectedId: "",
+    themes: [theme],
+    incompatible: [{ pluginId: "client-only", reason: "needs DSH client" }],
+  };
+  const store = new SettingsStore({ transport, workDir: "/work" });
+  await store.load();
+  assertEquals(store.getState().appearance.available, true);
+  assertEquals(store.getState().appearance.themes[0]?.id, "acme.aurora");
+  assertEquals(
+    store.getState().appearance.incompatible[0]?.pluginId,
+    "client-only",
+  );
+
+  await store.selectAppearance("acme.aurora");
+  assertEquals(transport.appearancePatches, [
+    { id: "acme.aurora", enabled: true },
+  ]);
+  assertEquals(store.getState().appearance.selectedId, "acme.aurora");
+  assertEquals(store.getState().appearance.themes[0]?.selected, true);
+
+  await store.selectAppearance(null);
+  assertEquals(transport.appearancePatches, [
+    { id: "acme.aurora", enabled: true },
+    { id: null, enabled: true },
+  ]);
+  assertEquals(store.getState().appearance.selectedId, "");
+
+  const wallpaper = await store.loadWallpaper("acme.aurora");
+  assertEquals(wallpaper.mediaType, "image/png");
+  assertEquals(wallpaper.contentBase64, "AA==");
+});
+
+test("an unavailable appearance projection leaves the document readable", async () => {
+  const transport = new FakeSettingsTransport();
+  transport.document = { defaultProvider: "alpha" };
+  transport.appearances = async () => {
+    throw new Error("method not found");
+  };
+  const store = new SettingsStore({ transport, workDir: "/work" });
+  await store.load();
+  assertEquals(store.getState().document.defaultProvider, "alpha");
+  assertEquals(store.getState().appearance.available, false);
+  assertEquals(store.getState().appearance.themes, []);
+  assertEquals(store.getState().error, "");
 });

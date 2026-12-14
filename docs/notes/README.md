@@ -45,3 +45,6 @@
 | `builtin-browser-cron-plugins.md` | builtin | browser/cron 独立 builtin 插件身份与同源投影 |
 | `builtin-runtime-capability-plugins.md` | builtin | plan/image-generation 命名贡献，artifact/skills Runtime 生命周期插件投影 |
 | `builtin-context-skills-contributions.md` | builtin | context-files 只读 context 贡献与 skill_ref 工具贡献门 |
+| `cordis-dsh-ecosystem.md` | Cordis 对齐 | 切换到 `@deepseek-ai/cordis@4.2`，支持 dsh 标准 Cordis 插件包（`dsh.bundle.patch`/`apply`/`inject`/`Config`），内置插件改为标准 Cordis 模块并挂到同一 PluginHost |
+| `cordis-appearance-plugins.md` | 外观插件 | WebUI 外观契约与 `opensacAppearance` Cordis 服务、Core `manage.appearance.*` 投影/资源、稀疏 `settings.json` 选择、dsh 声明式主题适配与 dshmarket 未完成边界 |
+| `dshmarket-catalog.md` | dshmarket | 只读目录发现层：`plugins.json` 解析/搜索/缓存、可选 URL/本地来源、Core `manage.dshmarket.*`、CLI `plugin search`，安装仍转发现有 `installPluginPackage` |

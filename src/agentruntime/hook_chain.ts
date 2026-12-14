@@ -17,7 +17,7 @@
 // tracks and disposes it. This module only keeps an ordered view of the nodes
 // and the disposable handles Cordis returns.
 
-import { Context, type Disposable } from "cordis";
+import { Context, type Disposable } from "@deepseek-ai/cordis";
 import {
   CONTRIBUTED_RANK,
   HOOK_CHAIN_AFTER_CALL as PUBLIC_AFTER_CALL,

@@ -12,6 +12,9 @@ external programs consume the published package.
 | `plugin-template/`    | The starting point for an out-of-repo plugin: manifest, public-contract seams, and a black-box CLI contract test. |
 | `plugins/agent-todo/` | Pilot plugin: a per-session task list tool (pure tool contributor).                                            |
 | `plugins/clock/`      | Pilot plugin: a clock tool with an injectable clock (pure tool contributor).                                   |
+| `plugins/appearance-aurora/` | Appearance plugin: a validated WebUI theme with structured colors and a package-relative wallpaper. |
+| `dsh-theme-fixture/`  | A declarative dsh-theme v1 package fixture adapted by OpenSAC's conservative dsh appearance adapter.            |
+| `dshmarket-catalog-fixture.json` | Small read-only dshmarket catalog sample for `opensac plugin search` / Core `manage.dshmarket.*` tests and docs. |
 
 Run:
 

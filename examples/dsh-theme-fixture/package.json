@@ -1,0 +1,23 @@
+{
+  "name": "@acme/dsh-theme-aurora-fixture",
+  "version": "1.0.0",
+  "description": "Declarative dsh-theme fixture with a palette and local wallpaper.",
+  "type": "module",
+  "exports": {
+    ".": "./index.mjs"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "appearance": "./theme.dsh-theme.json"
+  },
+  "keywords": [
+    "dsh-plugin",
+    "theme",
+    "wallpaper"
+  ],
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "^4.2.0"
+  }
+}

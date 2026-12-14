@@ -140,6 +140,61 @@ export interface CorePluginEntry {
   reason: string;
 }
 
+/** One registered appearance theme as `manage.appearance.list` projects it. */
+export interface CoreAppearanceTheme {
+  id: string;
+  name: string;
+  description: string;
+  version: string;
+  pluginId: string;
+  source: string;
+  targets: string[];
+  themeType: string;
+  modes: string[];
+  variables: {
+    light?: Record<string, string>;
+    dark?: Record<string, string>;
+  };
+  colors?: {
+    light?: Record<string, string>;
+    dark?: Record<string, string>;
+  };
+  wallpaper: {
+    mediaType: string;
+    bytes: number;
+    sha256?: string;
+    width?: number;
+    height?: number;
+    alt?: string;
+  } | null;
+  compatibility?: {
+    format?: string;
+    formatVersion?: string;
+    source?: string;
+    sourceVersion?: string;
+    unsupported?: string[];
+  };
+  selected: boolean;
+}
+
+/** The appearance list/selection projection. */
+export interface CoreAppearanceSnapshot {
+  available: boolean;
+  selectedId: string;
+  themes: CoreAppearanceTheme[];
+  incompatible: Array<{ pluginId: string; reason: string }>;
+}
+
+/** One declared appearance resource read back from the Core. */
+export interface CoreAppearanceResource {
+  themeId: string;
+  resource: string;
+  mediaType: string;
+  bytes: number;
+  sha256: string;
+  contentBase64: string;
+}
+
 /**
  * One decision request as it arrives over the event socket.
  *
@@ -380,6 +435,38 @@ export class CoreClient {
     }>("manage.plugins.list", {});
     if (result.available !== true) return [];
     return result.plugins ?? [];
+  }
+
+  /** Lists installed/trusted appearance themes and the current selection. */
+  async appearances(): Promise<CoreAppearanceSnapshot> {
+    const result = await this.call<CoreAppearanceSnapshot>(
+      "manage.appearance.list",
+      {},
+    );
+    return normalizeAppearanceSnapshot(result);
+  }
+
+  /** Selects one appearance theme, or clears it with `id: null`. */
+  async setAppearance(
+    id: string | null,
+    enabled = true,
+  ): Promise<CoreAppearanceSnapshot> {
+    const result = await this.call<CoreAppearanceSnapshot>(
+      "manage.appearance.set",
+      { id, enabled },
+    );
+    return normalizeAppearanceSnapshot(result);
+  }
+
+  /** Reads one declared appearance resource (the only allowed slot is wallpaper). */
+  async fetchAppearanceResource(
+    themeId: string,
+    resource = "wallpaper",
+  ): Promise<CoreAppearanceResource> {
+    return await this.call<CoreAppearanceResource>(
+      "manage.appearance.resource",
+      { themeId, resource },
+    );
   }
 
   /**
@@ -649,6 +736,18 @@ export class CoreClient {
         : { authorization: `Bearer ${this.#password}` }),
     };
   }
+}
+
+/** Normalizes the appearance snapshot shape from an older/partial Core. */
+export function normalizeAppearanceSnapshot(
+  value: Partial<CoreAppearanceSnapshot> | undefined,
+): CoreAppearanceSnapshot {
+  return {
+    available: value?.available === true,
+    selectedId: typeof value?.selectedId === "string" ? value.selectedId : "",
+    themes: Array.isArray(value?.themes) ? value.themes : [],
+    incompatible: Array.isArray(value?.incompatible) ? value.incompatible : [],
+  };
 }
 
 /** Parses one `run.event` notification, ignoring everything else. */

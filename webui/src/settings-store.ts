@@ -10,7 +10,11 @@
 // Writes are sparse patches, never whole documents: replacing the document from
 // a front end would drop every field the screen does not happen to render.
 
-import type { CorePluginEntry } from "./core-client.ts";
+import {
+  type CoreAppearanceResource,
+  type CoreAppearanceSnapshot,
+  type CorePluginEntry,
+} from "./core-client.ts";
 
 /** One provider entry of the catalog as the screen renders it. */
 export interface ProviderRow {
@@ -41,6 +45,8 @@ export interface SettingsState {
   providers: ProviderRow[];
   /** The plugin packages the Core projected; empty when it cannot. */
   plugins: PluginRow[];
+  /** Installed appearance themes and the selected id. */
+  appearance: CoreAppearanceSnapshot;
   /** True while a Core call is in flight. */
   loading: boolean;
   /** True while a settings patch is being applied. */
@@ -67,6 +73,15 @@ export interface SettingsTransport {
     }>
   >;
   plugins(): Promise<CorePluginEntry[]>;
+  appearances(): Promise<CoreAppearanceSnapshot>;
+  setAppearance(
+    id: string | null,
+    enabled?: boolean,
+  ): Promise<CoreAppearanceSnapshot>;
+  fetchAppearanceResource(
+    themeId: string,
+    resource?: string,
+  ): Promise<CoreAppearanceResource>;
 }
 
 /** Options for {@link SettingsStore}. */
@@ -94,6 +109,12 @@ export class SettingsStore {
       document: {},
       providers: [],
       plugins: [],
+      appearance: {
+        available: false,
+        selectedId: "",
+        themes: [],
+        incompatible: [],
+      },
       loading: false,
       saving: false,
       error: "",
@@ -153,6 +174,60 @@ export class SettingsStore {
       // no plugin panel; that is not an error the user must see.
       this.#commit({ plugins: [] });
     }
+    await this.#loadAppearance();
+  }
+
+  /** Refreshes only the appearance projection (used by the shell at boot). */
+  async loadAppearance(): Promise<void> {
+    await this.#loadAppearance();
+  }
+
+  async #loadAppearance(): Promise<void> {
+    try {
+      const appearance = await this.#transport.appearances();
+      this.#commit({ appearance });
+    } catch {
+      this.#commit({
+        appearance: {
+          available: false,
+          selectedId: "",
+          themes: [],
+          incompatible: [],
+        },
+      });
+    }
+  }
+
+  /** Enables one theme or clears the selection (`null`). */
+  async selectAppearance(id: string | null): Promise<void> {
+    this.#commit({ saving: true });
+    try {
+      const appearance = await this.#transport.setAppearance(id);
+      this.#commit({ appearance, saving: false, error: "" });
+    } catch (error) {
+      if (isAuthError(error)) {
+        this.#commit({ saving: false, needsPassword: true, error: "" });
+        return;
+      }
+      this.#commit({
+        saving: false,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  /** Loads one declared wallpaper resource for the selected theme. */
+  async loadWallpaper(
+    themeId: string,
+  ): Promise<{ mediaType: string; contentBase64: string }> {
+    const resource = await this.#transport.fetchAppearanceResource(
+      themeId,
+      "wallpaper",
+    );
+    return {
+      mediaType: resource.mediaType,
+      contentBase64: resource.contentBase64,
+    };
   }
 
   /**

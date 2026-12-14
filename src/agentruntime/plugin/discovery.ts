@@ -24,6 +24,10 @@ import type {
   PluginSource,
 } from "../../../sdk/plugin/types.ts";
 import { manifestFromPackageJson } from "./manifest.ts";
+import {
+  readCordisPackage,
+  type CordisPluginComponent,
+} from "./cordis_package.ts";
 
 /** One discovered plugin package, before trust and loading. */
 export interface DiscoveredPlugin {
@@ -32,6 +36,8 @@ export interface DiscoveredPlugin {
   entry: string;
   manifest: PluginManifest;
   source: PluginSource;
+  /** Standard Cordis package components; undefined for `opensac` packages. */
+  cordisComponents?: CordisPluginComponent[];
 }
 
 /** A discovery problem: the package was skipped, and why. */
@@ -160,13 +166,24 @@ export function readPackage(
     throw new Error(`plugin package ${dir}: package.json is not valid JSON`);
   }
   const manifest = manifestFromPackageJson(parsed);
-  if (manifest === undefined) return undefined;
+  if (manifest !== undefined) {
+    return {
+      id: manifest.id,
+      dir,
+      entry: join(dir, manifest.entry),
+      manifest,
+      source,
+    };
+  }
+  const cordis = readCordisPackage(dir, parsed);
+  if (cordis === undefined) return undefined;
   return {
-    id: manifest.id,
+    id: cordis.id,
     dir,
-    entry: join(dir, manifest.entry),
-    manifest,
+    entry: cordis.entry,
+    manifest: cordis.manifest,
     source,
+    cordisComponents: cordis.components,
   };
 }
 

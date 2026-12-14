@@ -237,8 +237,11 @@ import { registerDelegateSubAgentTool } from "../agent/subagent.ts";
 import { createAgentManager } from "../agentruntime/agent_manager.ts";
 import {
   loadPluginsForHost,
+  type PluginHostProvider,
   type PluginLoader,
 } from "../agentruntime/plugin/bootstrap.ts";
+import type { CoreAppearanceController } from "../agentruntime/plugin/appearance_controller.ts";
+import type { DshMarketController } from "../agentruntime/plugin/dsh_market.ts";
 import {
   builtinPlugins,
   BUILTIN_PLUGIN_API_VERSION,
@@ -440,6 +443,10 @@ export interface ProductionCoreExtensionOptions {
    * is unavailable rather than empty.
    */
   pluginProjection?: () => Promise<CorePluginView[]>;
+  /** Appearance projection/resource controller; absent means unavailable. */
+  appearanceController?: CoreAppearanceController;
+  /** Read-only dshmarket catalog controller; absent means unavailable. */
+  dshMarket?: DshMarketController;
 }
 
 export function createProductionCoreExtensionHandler(
@@ -508,6 +515,18 @@ export function createProductionCoreExtensionHandler(
           reason: view.reason,
         })),
     };
+  };
+  const appearanceListView = async (): Promise<unknown> => {
+    const controller = options.appearanceController;
+    if (controller === undefined) {
+      return {
+        available: false,
+        selectedId: "",
+        themes: [],
+        incompatible: [],
+      };
+    }
+    return await controller.list();
   };
   const refreshPluginSettings = (): void => {
     const fresh = loadSettingsFor(nodeRuntime.cwd());
@@ -924,6 +943,104 @@ export function createProductionCoreExtensionHandler(
         refreshPluginSettings();
         return result;
       }
+      case "manage.appearance.list":
+      case "manage.appearance.get":
+        return await appearanceListView();
+      case "manage.appearance.set": {
+        const controller = options.appearanceController;
+        if (controller === undefined) {
+          throw new Error(
+            "appearance management is not available in the Core Runtime",
+          );
+        }
+        const rawId = input.id;
+        let id: string | null | undefined;
+        if (rawId === undefined) id = undefined;
+        else if (rawId === null) id = null;
+        else if (typeof rawId === "string") id = rawId;
+        else throw new Error("appearance id must be a string or null");
+        const rawEnabled = input.enabled;
+        if (rawEnabled !== undefined && typeof rawEnabled !== "boolean") {
+          throw new Error("appearance enabled must be boolean");
+        }
+        return await controller.set({
+          ...(id === undefined ? {} : { id }),
+          ...(rawEnabled === undefined ? {} : { enabled: rawEnabled }),
+        });
+      }
+      case "manage.appearance.resource": {
+        const controller = options.appearanceController;
+        if (controller === undefined) {
+          throw new Error(
+            "appearance management is not available in the Core Runtime",
+          );
+        }
+        const themeId = requiredString(input, "themeId");
+        const rawResource = input.resource;
+        if (rawResource !== undefined && typeof rawResource !== "string") {
+          throw new Error("appearance resource must be a string");
+        }
+        return await controller.resource({
+          themeId,
+          ...(rawResource === undefined ? {} : { resource: rawResource }),
+        });
+      }
+      case "manage.dshmarket.search": {
+        const controller = options.dshMarket;
+        const query = optionalString(input, "query");
+        const category = optionalString(input, "category");
+        const limit = optionalNumber(input, "limit");
+        const offset = optionalNumber(input, "offset");
+        const rawRefresh = input.refresh;
+        if (rawRefresh !== undefined && typeof rawRefresh !== "boolean") {
+          throw new Error("dshmarket refresh must be boolean");
+        }
+        if (controller === undefined) {
+          return {
+            available: false,
+            source: null,
+            updated: "",
+            catalogCount: 0,
+            matched: 0,
+            offset: offset ?? 0,
+            limit: limit ?? 50,
+            categories: {},
+            entries: [],
+          };
+        }
+        return await controller.search({
+          ...(query === undefined ? {} : { query }),
+          ...(category === undefined ? {} : { category }),
+          ...(limit === undefined ? {} : { limit }),
+          ...(offset === undefined ? {} : { offset }),
+          refresh: rawRefresh === true,
+        });
+      }
+      case "manage.dshmarket.install": {
+        const controller = options.dshMarket;
+        if (controller === undefined) {
+          throw new Error("dshmarket is not available in the Core Runtime");
+        }
+        const rawName = input.name;
+        const rawNpm = input.npm;
+        if (rawName !== undefined && typeof rawName !== "string") {
+          throw new Error("dshmarket name must be a string");
+        }
+        if (rawNpm !== undefined && typeof rawNpm !== "string") {
+          throw new Error("dshmarket npm must be a string");
+        }
+        const name = typeof rawName === "string" ? rawName.trim() : "";
+        const npm = typeof rawNpm === "string" ? rawNpm.trim() : "";
+        if (name === "" && npm === "") {
+          throw new Error("dshmarket entry name or npm is required");
+        }
+        const result = await controller.install({
+          ...(name === "" ? {} : { name }),
+          ...(npm === "" ? {} : { npm }),
+        });
+        refreshPluginSettings();
+        return result;
+      }
       case "manage.settings.get":
         return settingsView(settings);
       case "manage.env.get":
@@ -1071,6 +1188,28 @@ function requiredString(params: Record<string, unknown>, key: string): string {
     throw new Error(`${key} is required`);
   }
   return value.trim();
+}
+
+function optionalString(
+  params: Record<string, unknown>,
+  key: string,
+): string | undefined {
+  const value = params[key];
+  if (value === undefined) return undefined;
+  if (typeof value !== "string") throw new Error(`${key} must be a string`);
+  return value.trim();
+}
+
+function optionalNumber(
+  params: Record<string, unknown>,
+  key: string,
+): number | undefined {
+  const value = params[key];
+  if (value === undefined) return undefined;
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    throw new Error(`${key} must be a number`);
+  }
+  return value;
 }
 
 function pluginEnabledUpdates(
@@ -3425,6 +3564,8 @@ class ProductionCoreSessionRuntime implements CoreSessionRuntime {
   readonly #thinkingLevel: string;
   readonly #providerFactory: typeof createProvider;
   #pluginHost?: PluginLoader;
+  readonly #pluginHostProvider: PluginHostProvider | undefined;
+  #ownsPluginHost = true;
   readonly #reverseRequest: CoreReverseRequest | undefined;
   readonly #openExisting: boolean;
   readonly #approvalPolicy: string;
@@ -3471,6 +3612,7 @@ class ProductionCoreSessionRuntime implements CoreSessionRuntime {
     providerFactory?: typeof createProvider;
     reverseRequest?: CoreReverseRequest;
     openExisting?: boolean;
+    pluginHostProvider?: PluginHostProvider;
   }) {
     this.sessionId = input.sessionId;
     this.#settings = input.settings;
@@ -3493,6 +3635,7 @@ class ProductionCoreSessionRuntime implements CoreSessionRuntime {
     this.#providerFactory = input.providerFactory ?? createProvider;
     this.#reverseRequest = input.reverseRequest;
     this.#openExisting = input.openExisting === true;
+    this.#pluginHostProvider = input.pluginHostProvider;
   }
 
   /** Opens (or creates) this session's persisted identity exactly once. */
@@ -3592,11 +3735,18 @@ class ProductionCoreSessionRuntime implements CoreSessionRuntime {
    */
   async #ensurePluginHost(): Promise<PluginLoader> {
     if (this.#pluginHost !== undefined) return this.#pluginHost;
+    if (this.#pluginHostProvider !== undefined) {
+      const host = await this.#pluginHostProvider.get();
+      this.#pluginHost = host;
+      this.#ownsPluginHost = false;
+      return host;
+    }
     const { host } = await loadPluginsForHost({
       workDir: this.#workDir,
       settings: this.#settings,
     });
     this.#pluginHost = host;
+    this.#ownsPluginHost = true;
     return host;
   }
 
@@ -3606,7 +3756,11 @@ class ProductionCoreSessionRuntime implements CoreSessionRuntime {
    * built reports nothing rather than importing packages for a projection.
    */
   async pluginSnapshot(): Promise<
-    Array<{ id: string; state: "active" | "rejected"; reason: string }>
+    Array<{
+      id: string;
+      state: "active" | "pending" | "rejected";
+      reason: string;
+    }>
   > {
     if (this.#pluginHost === undefined) return [];
     return this.#pluginHost.list().map((plugin) => ({
@@ -4853,7 +5007,7 @@ class ProductionCoreSessionRuntime implements CoreSessionRuntime {
     try {
       if (this.#runtime !== undefined) await this.#runtime.shutdown();
     } finally {
-      await this.#pluginHost?.shutdown();
+      if (this.#ownsPluginHost) await this.#pluginHost?.shutdown();
     }
   }
 }
@@ -4862,6 +5016,7 @@ class ProductionCoreSessionRuntime implements CoreSessionRuntime {
 export function createProductionCoreRuntimeDependencies(
   settings: Settings,
   providerFactory: typeof createProvider = createProvider,
+  pluginHostProvider?: PluginHostProvider,
 ): CoreRuntimeDependencies {
   return {
     createSessionRuntime: (input) =>
@@ -4871,6 +5026,7 @@ export function createProductionCoreRuntimeDependencies(
         // reaches every new session runtime; the closure is the fallback.
         settings: input.settings ?? settings,
         providerFactory,
+        ...(pluginHostProvider === undefined ? {} : { pluginHostProvider }),
       }),
     openSessionRuntime: (input) =>
       new ProductionCoreSessionRuntime({
@@ -4878,6 +5034,7 @@ export function createProductionCoreRuntimeDependencies(
         settings: input.settings ?? settings,
         providerFactory,
         openExisting: true,
+        ...(pluginHostProvider === undefined ? {} : { pluginHostProvider }),
       }),
   };
 }

@@ -6,11 +6,12 @@
 import { assertEquals, assert } from "../compat/assert.ts";
 import { join } from "../compat/path.ts";
 import { runtime as nodeRuntime } from "../platform/runtime.ts";
-import { executePluginCommand } from "./plugin.ts";
+import { executePluginCommand, executePluginSearchCommand } from "./plugin.ts";
 import { createRootCommand } from "./command.ts";
 import { globalPluginDir } from "../agentruntime/plugin/discovery.ts";
 import { isPluginTrusted } from "../agentruntime/plugin/trust.ts";
 import { npmSpecPackageName } from "../agentruntime/plugin/npm_source.ts";
+import { saveGlobalSettingsPatch } from "../config/settings.ts";
 import { testWithIsolatedConfig as test } from "../test_helpers.ts";
 
 const PLUGIN_ID = "acme.search";
@@ -204,7 +205,7 @@ test("remove refuses a path-like id and never deletes outside the install dir", 
   }
 });
 
-test("the root command tree exposes plugin install/list/remove", async () => {
+test("the root command tree exposes plugin install/list/remove/search", async () => {
   const root = createRootCommand("0.0.0-test");
   const help = await root.getHelp();
   assert(
@@ -220,8 +221,53 @@ test("the root command tree exposes plugin install/list/remove", async () => {
     .find((entry) => entry.getName() === "plugin");
   assert(plugin !== undefined, "the plugin command must be registered");
   const pluginHelp = await plugin!.getHelp();
-  for (const name of ["install", "list", "remove"]) {
+  for (const name of ["install", "list", "remove", "search"]) {
     assert(pluginHelp.includes(name), `plugin help must list ${name}`);
+  }
+});
+
+test("install accepts a standard dsh Cordis package", () => {
+  const source = nodeRuntime.makeTempDirSync({
+    prefix: "opensac-cli-cordis-src-",
+  });
+  try {
+    nodeRuntime.writeTextFileSync(
+      join(source, "package.json"),
+      `${JSON.stringify(
+        {
+          name: "@acme/dsh-demo",
+          version: "1.0.0",
+          type: "module",
+          exports: { ".": "./index.mjs" },
+          dsh: { bundle: { patch: "./cordis.patch.yml" } },
+          peerDependencies: { "@deepseek-ai/cordis": "^4.2.0" },
+        },
+        null,
+        2,
+      )}\n`,
+    );
+    nodeRuntime.writeTextFileSync(
+      join(source, "cordis.patch.yml"),
+      "- insert:\n    - id: demo\n      name: '@acme/dsh-demo'\n",
+    );
+    nodeRuntime.writeTextFileSync(
+      join(source, "index.mjs"),
+      "export const name = 'demo';\nexport function apply() {}\n",
+    );
+    const installed = run({ action: "install", argument: source });
+    assertEquals(installed.result.exitCode, 0, installed.text);
+    assertEquals(installed.result.payload["installed"], "demo");
+    assertEquals(installed.result.payload["contributes"], ["cordis"]);
+    assertEquals(isPluginTrusted("demo"), true);
+    const list = run({ action: "list", json: true });
+    const rows = list.result.payload["plugins"] as Array<
+      Record<string, unknown>
+    >;
+    const row = rows.find((entry) => entry["id"] === "demo");
+    assertEquals(row?.["source"], "global");
+    assertEquals(row?.["contributes"], ["cordis"]);
+  } finally {
+    nodeRuntime.removeSync(source, { recursive: true });
   }
 });
 
@@ -242,6 +288,11 @@ test("install accepts an npm spec and trusts the staged package", async () => {
           const from = join(source, entry.name);
           nodeRuntime.copyFileSync(from, join(dir, entry.name));
         }
+        // A runtime dependency installed beside the staged package must travel
+        // with it; otherwise a real plugin with dependencies cannot import.
+        const depDir = join(stageDir, "node_modules", "demo-dep");
+        nodeRuntime.mkdirSync(depDir, { recursive: true });
+        nodeRuntime.writeTextFileSync(join(depDir, "index.js"), "export {};\n");
         return { dir, packageName: npmSpecPackageName(spec) };
       },
     });
@@ -260,7 +311,87 @@ test("install accepts an npm spec and trusts the staged package", async () => {
     const row = rows.find((entry) => entry["id"] === PLUGIN_ID);
     assertEquals(row?.["source"], "global");
     assertEquals(row?.["trusted"], true);
+    assertEquals(
+      nodeRuntime.statSync(
+        join(
+          globalPluginDir(),
+          PLUGIN_ID,
+          "node_modules",
+          "demo-dep",
+          "index.js",
+        ),
+      ).isFile,
+      true,
+      "runtime dependencies must be copied beside the installed plugin",
+    );
   } finally {
     nodeRuntime.removeSync(source, { recursive: true });
+  }
+});
+
+test("plugin search reads a configured dshmarket catalog without installing", async () => {
+  const dir = nodeRuntime.makeTempDirSync({ prefix: "opensac-cli-market-" });
+  const catalogFile = join(dir, "plugins.json");
+  nodeRuntime.writeTextFileSync(
+    catalogFile,
+    `${JSON.stringify(
+      {
+        updated: "2026-12-15",
+        categories: { theme: { en: "Themes", zh: "主题" } },
+        plugins: [
+          {
+            name: "dsh-theme-holo",
+            owner: "1015677515",
+            category: "theme",
+            description: { en: "Holo theme" },
+            npm: "dsh-theme-holo",
+            stars: 26,
+          },
+          {
+            name: "dsh-neo-skin",
+            owner: "0nt-one",
+            category: "theme",
+            description: { en: "No npm package" },
+            npm: null,
+            stars: 20,
+          },
+        ],
+      },
+      null,
+      2,
+    )}\n`,
+  );
+  saveGlobalSettingsPatch({ dshMarket: { catalogFile } });
+  try {
+    const jsonLines: string[] = [];
+    const json = await executePluginSearchCommand({
+      argument: "holo",
+      json: true,
+      write: (line) => jsonLines.push(line),
+    });
+    assertEquals(json.exitCode, 0);
+    const parsed = JSON.parse(jsonLines.join("\n")) as {
+      available: boolean;
+      entries: Array<{ name: string; installable: boolean }>;
+    };
+    assertEquals(parsed.available, true);
+    assertEquals(
+      parsed.entries.map((entry) => entry.name),
+      ["dsh-theme-holo"],
+    );
+    assertEquals(parsed.entries[0]?.installable, true);
+
+    const textLines: string[] = [];
+    const text = await executePluginSearchCommand({
+      argument: "theme",
+      write: (line) => textLines.push(line),
+    });
+    assertEquals(text.exitCode, 0);
+    const rendered = textLines.join("\n");
+    assert(rendered.includes("dsh-theme-holo"));
+    assert(rendered.includes("opensac plugin install dsh-theme-holo"));
+    assert(rendered.includes("not installable"));
+  } finally {
+    nodeRuntime.removeSync(dir, { recursive: true });
   }
 });

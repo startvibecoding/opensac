@@ -39,7 +39,7 @@ function hookPlugin(id: string, text: string) {
   return {
     name: `test/${id}`,
     inject: ["opensacHooks"],
-    apply: (ctx: import("cordis").Context) => {
+    apply: (ctx: import("@deepseek-ai/cordis").Context) => {
       ctx.effect(() =>
         ctx.opensacHooks.contribute(HOOK_CHAIN_BEFORE_CALL, node),
       );

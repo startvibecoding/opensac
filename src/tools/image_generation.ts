@@ -20,6 +20,8 @@ import {
   type ToolResult,
 } from "./tool.ts";
 import type { RegistryContribution } from "./contribution.ts";
+import type { Context } from "@deepseek-ai/cordis";
+import { OPEN_SAC_CAPABILITIES_SERVICE } from "../plugin/services.ts";
 
 /** Stable id of the compiled-in image-generation plugin. */
 export const IMAGE_GENERATION_PLUGIN_ID = "builtin:image-generation";
@@ -44,6 +46,20 @@ export function createImageGenerationContribution(
       registry.remove("image_generation");
     },
   };
+}
+
+export const name = IMAGE_GENERATION_PLUGIN_ID;
+export const inject = [OPEN_SAC_CAPABILITIES_SERVICE];
+
+/** Registers the image-generation capability as a reversible Cordis effect. */
+export function apply(ctx: Context): void {
+  ctx.effect(() =>
+    ctx.opensacCapabilities.register({
+      id: IMAGE_GENERATION_PLUGIN_ID,
+      contributes: ["tools"],
+      reason: IMAGE_GENERATION_PLUGIN.reason,
+    }),
+  );
 }
 
 interface ImageGenerationResult {

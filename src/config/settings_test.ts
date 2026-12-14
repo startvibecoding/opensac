@@ -763,3 +763,72 @@ test("recordModelCompatFallback persists compat and keeps siblings sparse", () =
     assert(!("openai" in providers));
   });
 });
+
+test("appearance selection is a sparse settings.json scalar", () => {
+  withConfigDir(() => {
+    saveGlobalSettingsPatch({ theme: "dark", appearance: "acme.aurora" });
+    let raw = JSON.parse(
+      nodeRuntime.readTextFileSync(globalSettingsPath()),
+    ) as Record<string, unknown>;
+    assertEquals(raw["appearance"], "acme.aurora");
+    assertEquals(raw["theme"], "dark");
+    saveGlobalSettingsPatch({ appearance: null });
+    raw = JSON.parse(
+      nodeRuntime.readTextFileSync(globalSettingsPath()),
+    ) as Record<string, unknown>;
+    assert(!("appearance" in raw), "clearing removes the sparse key");
+    assertEquals(raw["theme"], "dark");
+
+    const parsed = parseSettings(
+      defaultSettings(),
+      JSON.stringify({ appearance: "acme.aurora" }),
+    );
+    assertEquals(parsed.appearance, "acme.aurora");
+    const serialized = JSON.parse(marshalSettings(parsed)) as Record<
+      string,
+      unknown
+    >;
+    assertEquals(serialized["appearance"], "acme.aurora");
+  });
+});
+
+test("dshMarket settings round-trip sparsely", () => {
+  withConfigDir(() => {
+    saveGlobalSettingsPatch({
+      dshMarket: {
+        enabled: true,
+        catalogUrl: "https://example.test/plugins.json",
+        catalogFile: "/tmp/plugins.json",
+      },
+    });
+    const raw = JSON.parse(
+      nodeRuntime.readTextFileSync(globalSettingsPath()),
+    ) as Record<string, unknown>;
+    assertEquals(raw["dshMarket"], {
+      enabled: true,
+      catalogUrl: "https://example.test/plugins.json",
+      catalogFile: "/tmp/plugins.json",
+    });
+    const parsed = parseSettings(
+      defaultSettings(),
+      JSON.stringify({
+        dshMarket: {
+          enabled: false,
+          catalogFile: "/tmp/local-plugins.json",
+        },
+      }),
+    );
+    assertEquals(parsed.dshMarket, {
+      enabled: false,
+      catalogFile: "/tmp/local-plugins.json",
+    });
+    const serialized = JSON.parse(marshalSettings(parsed)) as Record<
+      string,
+      unknown
+    >;
+    assertEquals(serialized["dshMarket"], {
+      enabled: false,
+      catalogFile: "/tmp/local-plugins.json",
+    });
+  });
+});

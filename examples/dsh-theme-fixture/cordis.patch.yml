@@ -1,0 +1,3 @@
+- insert:
+    - id: dsh-theme-fixture
+      name: "@acme/dsh-theme-aurora-fixture"

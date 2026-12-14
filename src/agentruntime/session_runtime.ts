@@ -47,6 +47,7 @@ import {
 } from "../config/settings.ts";
 import { loadRuleFile } from "../contextfiles/contextfiles.ts";
 import { buildContextContributions } from "../contextfiles/contribution.ts";
+import type { ContextContribution } from "../contextfiles/contribution.ts";
 import { CONTEXT_FILES_CONTRIBUTION } from "../contextfiles/plugin.ts";
 import { Center } from "../expert/center.ts";
 import { type Bundle, type Summary } from "../expert/expert.ts";
@@ -1087,6 +1088,7 @@ export class SessionRuntime {
       workflows,
       browserEnabled,
       bundle,
+      contextContributionsFrom(this.pluginHost),
     );
     prepared.skillsMgr = resources.skillsMgr;
     prepared.extraContext = resources.extraContext;
@@ -1151,6 +1153,7 @@ export class SessionRuntime {
       opts.workflows,
       opts.browser,
       expertBundle,
+      contextContributionsFrom(this.pluginHost),
     );
     const skillsMgr = resources.skillsMgr;
     const extraContext = resources.extraContext;
@@ -2160,6 +2163,7 @@ export class Builder {
       opts.workflows,
       opts.browser,
       expertBundle,
+      contextContributionsFrom(opts.pluginHost),
     );
     const skillsMgr = resources.skillsMgr;
     const sandboxMgr = createManager(
@@ -2263,6 +2267,9 @@ export async function loadContextResourcesWithExpert(
   workflows: boolean,
   browserEnabled: boolean,
   expertBundle: Bundle | null,
+  contextContributions: readonly ContextContribution[] = [
+    CONTEXT_FILES_CONTRIBUTION,
+  ],
 ): Promise<ContextResources> {
   if (workflows) {
     await ensureProjectSkill(workDir);
@@ -2287,9 +2294,11 @@ export async function loadContextResourcesWithExpert(
   ) {
     skillsMgr.loadFS(expertBundle.skillsFS, expertBundle.skillsDir, "expert");
   }
-  let extraContext = buildContextContributions(settings, workDir, [
-    CONTEXT_FILES_CONTRIBUTION,
-  ]);
+  let extraContext = buildContextContributions(
+    settings,
+    workDir,
+    contextContributions,
+  );
   extraContext += skillsMgr.buildAllSkillsContext();
   if (workflows) {
     extraContext += skillsMgr.buildSkillContext(WorkflowSkillName);
@@ -2302,6 +2311,16 @@ export async function loadContextResourcesWithExpert(
     extraContext,
     ruleContent: loadRuleFile(workDir),
   };
+}
+
+/** Resolves context contributions from the host's built-in Cordis plugins. */
+function contextContributionsFrom(
+  host: PluginLoader | null | undefined,
+): readonly ContextContribution[] {
+  const contributions = host?.builtinContextContributions() ?? [];
+  return contributions.length > 0
+    ? contributions
+    : [CONTEXT_FILES_CONTRIBUTION];
 }
 
 /** Builds the concatenated context string for the active skill set. */

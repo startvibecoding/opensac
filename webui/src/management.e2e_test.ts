@@ -17,6 +17,7 @@
 
 import { assertEquals, assert } from "../../src/compat/assert.ts";
 import { join } from "../../src/compat/path.ts";
+import { fromFileUrl } from "../../src/compat/path.ts";
 import { runtime as nodeRuntime } from "../../src/platform/runtime.ts";
 import { defaultSettings, type Settings } from "../../src/config/settings.ts";
 import { type Provider } from "../../src/provider/provider.ts";
@@ -42,6 +43,9 @@ import {
   withIsolatedConfig,
 } from "../../src/test_helpers.ts";
 import { CoreClient } from "./core-client.ts";
+import { createPluginHostProvider } from "../../src/agentruntime/plugin/bootstrap.ts";
+import { createAppearanceController } from "../../src/agentruntime/plugin/appearance_controller.ts";
+import { installPluginPackage } from "../../src/agentruntime/plugin/management.ts";
 import { SessionListStore } from "./session-store.ts";
 import { AttachmentStore } from "./attachment-store.ts";
 import { SettingsStore } from "./settings-store.ts";
@@ -149,16 +153,25 @@ async function startCore(workDir: string): Promise<StartedCore> {
   const settings = writeScriptedSettings(configDir, workDir);
   const provider = new ScriptedProvider();
   const events = new CoreEventStream();
+  const pluginHostProvider = createPluginHostProvider({ workDir, settings });
+  const appearanceController = createAppearanceController({
+    settings,
+    pluginHost: pluginHostProvider,
+  });
   const host = await createCoreRuntimeHost({
     source: SOURCE_ACP,
     workDir,
     settings,
     providerName: "scripted",
     modelID: scriptedModel().id,
-    dependencies: createProductionCoreRuntimeDependencies(settings, () => ({
-      provider,
-      model: provider.models()[0],
-    })),
+    dependencies: createProductionCoreRuntimeDependencies(
+      settings,
+      () => ({
+        provider,
+        model: provider.models()[0],
+      }),
+      pluginHostProvider,
+    ),
     // The host's own events must reach the Core's event stream, exactly like the
     // production `opensac core` wires it, or the browser's replay and live socket
     // would both be empty.
@@ -167,6 +180,7 @@ async function startCore(workDir: string): Promise<StartedCore> {
     // plugin projection under test is the one a real Core answers with.
     extension: createProductionCoreExtensionHandler(settings, {
       pluginProjection: async () => (await host.plugins?.()) ?? [],
+      appearanceController,
     }),
   });
   const handle: CoreServerHandle = await new CoreServer({
@@ -185,6 +199,7 @@ async function startCore(workDir: string): Promise<StartedCore> {
     stop: async () => {
       await handle.stop();
       await host.close();
+      await pluginHostProvider.close();
     },
   };
 }
@@ -525,3 +540,61 @@ async function assertRejects(
   }
   assertEquals(rejected, true, "the call must be rejected");
 }
+
+test("a browser lists, selects, and fetches an appearance theme resource", async () => {
+  await withIsolatedConfig(async () => {
+    const workDir = await nodeRuntime.makeTempDir({
+      prefix: "opensac-webui-appearance-",
+    });
+    const auroraSource = fromFileUrl(
+      new URL("../../examples/plugins/appearance-aurora/", import.meta.url),
+    );
+    installPluginPackage(auroraSource);
+    try {
+      const core = await startCore(workDir);
+      try {
+        const settings = new SettingsStore({
+          transport: core.client,
+          workDir,
+        });
+        await settings.load();
+        const appearance = settings.getState().appearance;
+        assertEquals(appearance.available, true);
+        assertEquals(
+          appearance.themes.map((theme) => theme.id),
+          ["acme.aurora"],
+        );
+        assertEquals(appearance.selectedId, "");
+        assertEquals(appearance.themes[0]?.wallpaper?.bytes, 4559);
+
+        await settings.selectAppearance("acme.aurora");
+        assertEquals(settings.getState().appearance.selectedId, "acme.aurora");
+        assertEquals(settings.getState().appearance.themes[0]?.selected, true);
+
+        const wallpaper = await settings.loadWallpaper("acme.aurora");
+        assertEquals(wallpaper.mediaType, "image/png");
+        assert(wallpaper.contentBase64.length > 100);
+
+        const raw = JSON.parse(
+          nodeRuntime.readTextFileSync(
+            join(nodeRuntime.env.get("OPENSAC_DIR") ?? "", "settings.json"),
+          ),
+        ) as Record<string, unknown>;
+        assertEquals(raw["appearance"], "acme.aurora");
+
+        await settings.selectAppearance(null);
+        assertEquals(settings.getState().appearance.selectedId, "");
+        const after = JSON.parse(
+          nodeRuntime.readTextFileSync(
+            join(nodeRuntime.env.get("OPENSAC_DIR") ?? "", "settings.json"),
+          ),
+        ) as Record<string, unknown>;
+        assertEquals("appearance" in after, false);
+      } finally {
+        await core.stop();
+      }
+    } finally {
+      await nodeRuntime.remove(workDir, { recursive: true });
+    }
+  });
+});

@@ -11,6 +11,8 @@
 
 import { defaultProviderConfigs } from "../config/provider_defaults.ts";
 import { PLUGIN_API_VERSION } from "../../sdk/plugin/types.ts";
+import type { Context } from "@deepseek-ai/cordis";
+import { OPEN_SAC_CAPABILITIES_SERVICE } from "../plugin/services.ts";
 
 /** Stable id of the compiled-in default provider capability. */
 export const BUILTIN_PROVIDER_PLUGIN_ID = "builtin:providers";
@@ -30,3 +32,17 @@ export const BUILTIN_PROVIDER_PLUGIN = {
   enabled: true,
   reason: `always installed (${builtinProviderIds().length} default provider presets)`,
 } as const;
+
+export const name = BUILTIN_PROVIDER_PLUGIN_ID;
+export const inject = [OPEN_SAC_CAPABILITIES_SERVICE];
+
+/** Registers the provider-preset capability as a reversible Cordis effect. */
+export function apply(ctx: Context): void {
+  ctx.effect(() =>
+    ctx.opensacCapabilities.register({
+      id: BUILTIN_PROVIDER_PLUGIN_ID,
+      contributes: ["providers"],
+      reason: BUILTIN_PROVIDER_PLUGIN.reason,
+    }),
+  );
+}

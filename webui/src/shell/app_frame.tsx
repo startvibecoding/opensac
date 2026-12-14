@@ -98,6 +98,7 @@ export function AppFrame({
     <div
       ref={frameRef}
       className={appCss.frame}
+      data-opensac-frame=""
       style={{
         gridTemplateColumns: `${sidebarWidth}px minmax(0, 1fr) minmax(0px, 0px)`,
       }}
@@ -106,8 +107,12 @@ export function AppFrame({
       data-animating={animating || undefined}
       onTransitionEnd={() => setAnimating(false)}
     >
-      <div className={appCss.sidebarCol}>{sidebarNode}</div>
-      <div className={appCss.centerCol}>{children}</div>
+      <div className={appCss.sidebarCol} data-opensac-sidebar="">
+        {sidebarNode}
+      </div>
+      <div className={appCss.centerCol} data-opensac-center="">
+        {children}
+      </div>
       <div className={appCss.rightbarCol} />
       <div className={appCss.bottomRow} data-shell-bottom />
       <div className={appCss.overlayLayer} data-shell-overlay>

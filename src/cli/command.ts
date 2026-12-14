@@ -37,7 +37,11 @@ import {
   stopCoreCommand,
 } from "./core.ts";
 import { executeKnowledgeMCPCommand } from "./knowledge_mcp.ts";
-import { executePluginCommand, type PluginAction } from "./plugin.ts";
+import {
+  executePluginCommand,
+  executePluginSearchCommand,
+  type PluginAction,
+} from "./plugin.ts";
 import { executeWebCommand } from "./web.ts";
 import {
   defaultStatsOptions,
@@ -735,7 +739,7 @@ function createStatsCommand(): any {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function createPluginCommand(): any {
   const plugin = (new Command() as any)
-    .description("Manage out-of-repo plugins (install, list, remove)")
+    .description("Manage out-of-repo plugins (install, search, list, remove)")
     .noExit();
   // The parser invokes an action with (flags, ...positionals), so each
   // subcommand declares one optional positional and reads it from the action
@@ -776,6 +780,37 @@ function createPluginCommand(): any {
     .command(
       "list",
       sub("list", "List discovered plugins and their trust state", false),
+    )
+    .command(
+      "search",
+      (() => {
+        const search = new Command()
+          .description("Search the read-only dshmarket catalog")
+          .noExit()
+          .arguments("[query...]")
+          .option("--category <id>", "Filter by dshmarket category id")
+          .option("--limit <n:integer>", "Maximum entries to print")
+          .option("--refresh", "Ignore the in-memory catalog cache")
+          .option("--json", "Print one machine-readable JSON document");
+        search.action(async (flags: ParsedFlags, ...positionals: unknown[]) => {
+          const query = positionals
+            .filter((value): value is string => typeof value === "string")
+            .join(" ");
+          const result = await executePluginSearchCommand({
+            argument: query,
+            ...(typeof flags["category"] === "string"
+              ? { category: flags["category"] }
+              : {}),
+            ...(typeof flags["limit"] === "number"
+              ? { limit: flags["limit"] }
+              : {}),
+            refresh: flags["refresh"] === true,
+            json: flags["json"] === true,
+          });
+          if (result.exitCode !== 0) nodeRuntime.exit(result.exitCode);
+        });
+        return search;
+      })(),
     )
     .command(
       "remove",

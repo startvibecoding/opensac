@@ -105,6 +105,7 @@ function installFromNpm(
     }
     const target = join(globalPluginDir(), discovered.id);
     copyDirectory(staged.dir, target);
+    copyStagedDependencies(stage, staged.packageName, target);
     trustPlugin(discovered.id, "global", spec);
     return {
       ...installResult(discovered, target, "npm", spec),
@@ -236,5 +237,61 @@ function copyDirectory(from: string, to: string): void {
       continue;
     }
     nodeRuntime.copyFileSync(source, target);
+  }
+}
+
+/**
+ * Copies the runtime dependency tree installed beside an npm-staged package
+ * into the plugin directory's own `node_modules`, so a real package with
+ * runtime dependencies can be imported after installation. The package itself
+ * is already copied as the plugin root.
+ */
+function copyStagedDependencies(
+  stageDir: string,
+  packageName: string,
+  target: string,
+): void {
+  const sourceRoot = join(stageDir, "node_modules");
+  const targetRoot = join(target, "node_modules");
+  let entries: ReturnType<typeof nodeRuntime.readDirSync>;
+  try {
+    entries = nodeRuntime.readDirSync(sourceRoot);
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    if (
+      entry.name === ".bin" ||
+      entry.name === ".package-lock.json" ||
+      entry.name === packageName
+    ) {
+      continue;
+    }
+    const source = join(sourceRoot, entry.name);
+    let isDirectory = false;
+    try {
+      isDirectory = nodeRuntime.statSync(source).isDirectory;
+    } catch {
+      continue;
+    }
+    if (!isDirectory) continue;
+    if (entry.name.startsWith("@")) {
+      const scopeSource = source;
+      const scopeTarget = join(targetRoot, entry.name);
+      for (const child of nodeRuntime.readDirSync(scopeSource)) {
+        if (`${entry.name}/${child.name}` === packageName) continue;
+        const childSource = join(scopeSource, child.name);
+        let childIsDirectory = false;
+        try {
+          childIsDirectory = nodeRuntime.statSync(childSource).isDirectory;
+        } catch {
+          continue;
+        }
+        if (!childIsDirectory) continue;
+        copyDirectory(childSource, join(scopeTarget, child.name));
+      }
+      continue;
+    }
+    copyDirectory(source, join(targetRoot, entry.name));
   }
 }

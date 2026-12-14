@@ -25,6 +25,7 @@ export const PLUGIN_PACKAGES: readonly string[] = [
   "examples/plugin-template",
   "examples/plugins/agent-todo",
   "examples/plugins/clock",
+  "examples/plugins/appearance-aurora",
 ];
 
 /** The bundled CLI those tests drive. */

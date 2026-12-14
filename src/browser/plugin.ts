@@ -4,9 +4,11 @@
 // identity and contribution door consumed by the Runtime and the management
 // projection. Importing metadata never opens a CDP connection.
 
+import type { Context } from "@deepseek-ai/cordis";
 import type { RegistryContribution } from "../tools/contribution.ts";
 import type { Registry } from "../tools/tool.ts";
 import { registerTool, removeTool } from "./tool.ts";
+import { OPEN_SAC_CAPABILITIES_SERVICE } from "../plugin/services.ts";
 
 /** Stable id shared by the browser tool contribution and the built-in row. */
 export const BROWSER_PLUGIN_ID = "builtin:browser";
@@ -32,3 +34,19 @@ export const BROWSER_TOOL_CONTRIBUTION: RegistryContribution = {
     removeTool(registry);
   },
 };
+
+// Standard dsh Cordis plugin module contract.
+export const name = BROWSER_PLUGIN_ID;
+export const inject = [OPEN_SAC_CAPABILITIES_SERVICE];
+
+/** Registers the browser capability as a reversible Cordis effect. */
+export function apply(ctx: Context): void {
+  ctx.effect(() =>
+    ctx.opensacCapabilities.register({
+      id: BROWSER_PLUGIN_ID,
+      contributes: ["tools"],
+      reason: BROWSER_PLUGIN.reason,
+      registryContributions: () => [BROWSER_TOOL_CONTRIBUTION],
+    }),
+  );
+}

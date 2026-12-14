@@ -68,7 +68,10 @@ export function Sidebar({
   );
 
   return (
-    <div className={`${sidebarCss.root} ${wide ? "" : sidebarCss.collapsed}`}>
+    <div
+      className={`${sidebarCss.root} ${wide ? "" : sidebarCss.collapsed}`}
+      data-opensac-sidebar-root=""
+    >
       <div className={sidebarCss.logoRow} data-window-drag>
         {wide && (
           <span className={sidebarCss.brand}>

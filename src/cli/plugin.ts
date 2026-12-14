@@ -22,6 +22,10 @@ import {
   removeInstalledPlugin,
 } from "../agentruntime/plugin/management.ts";
 import {
+  createDshMarketController,
+  type DshMarketSearchResult,
+} from "../agentruntime/plugin/dsh_market.ts";
+import {
   isPluginTrusted,
   pluginTrustPath,
 } from "../agentruntime/plugin/trust.ts";
@@ -53,6 +57,20 @@ export interface PluginCommandResult {
   payload: Record<string, unknown>;
 }
 
+/** Options for the read-only dshmarket search subcommand. */
+export interface PluginSearchOptions {
+  /** Optional search query (joined positional terms). */
+  argument?: string;
+  category?: string;
+  limit?: number;
+  refresh?: boolean;
+  json?: boolean;
+  write?: (line: string) => void;
+  workDir?: string;
+  /** Injectable controller for tests. */
+  controller?: ReturnType<typeof createDshMarketController>;
+}
+
 /** Runs one plugin management action and projects the chosen output format. */
 export function executePluginCommand(
   opts: PluginCommandOptions,
@@ -69,6 +87,67 @@ export function executePluginCommand(
       write(`  unknown plugin action: ${String(opts.action)}`);
       return { exitCode: 2, payload: { error: "unknown action" } };
   }
+}
+
+/** Searches the read-only dshmarket catalog and prints matching entries. */
+export async function executePluginSearchCommand(
+  opts: PluginSearchOptions,
+): Promise<PluginCommandResult> {
+  const write = opts.write ?? ((line: string) => console.log(line));
+  const workDir = (opts.workDir ?? nodeRuntime.cwd()).trim();
+  const settings = loadSettingsFor(workDir);
+  const controller = opts.controller ?? createDshMarketController({ settings });
+  let result: DshMarketSearchResult;
+  try {
+    result = await controller.search({
+      ...(opts.argument === undefined || opts.argument.trim() === ""
+        ? {}
+        : { query: opts.argument.trim() }),
+      ...(opts.category === undefined || opts.category.trim() === ""
+        ? {}
+        : { category: opts.category.trim() }),
+      ...(opts.limit === undefined ? {} : { limit: opts.limit }),
+      refresh: opts.refresh === true,
+    });
+  } catch (err) {
+    write(`  ${err instanceof Error ? err.message : String(err)}`);
+    return { exitCode: 1, payload: { error: "search failed" } };
+  }
+  if (opts.json === true) {
+    write(JSON.stringify(result));
+    return {
+      exitCode: 0,
+      payload: result as unknown as Record<string, unknown>,
+    };
+  }
+  if (!result.available) {
+    write("  dshmarket catalog is disabled or unavailable.");
+    return {
+      exitCode: 0,
+      payload: result as unknown as Record<string, unknown>,
+    };
+  }
+  write("");
+  write(
+    `  dshmarket catalog (${result.source?.label ?? "catalog"}) — ${result.matched} match(es) of ${result.catalogCount}`,
+  );
+  for (const entry of result.entries) {
+    const description =
+      entry.description["en"] ?? entry.description["zh"] ?? "";
+    write(
+      `    ${entry.name}  [${entry.categories.join(", ")}]  ${entry.npm === null ? "not installable" : `npm: ${entry.npm}`}`,
+    );
+    if (description !== "") write(`      ${description}`);
+    if (entry.url !== "") write(`      repo: ${entry.url}`);
+    if (entry.installable && entry.installSource !== null) {
+      write(`      install: opensac plugin install ${entry.installSource}`);
+    } else {
+      write(`      ${entry.installReason}`);
+    }
+  }
+  if (result.entries.length === 0) write("    (no matching entries)");
+  write("");
+  return { exitCode: 0, payload: result as unknown as Record<string, unknown> };
 }
 
 /** Installs one plugin package: a local directory or an npm spec. */

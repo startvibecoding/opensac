@@ -7,7 +7,7 @@
 // This module keeps only the projected contribution lists the Runtime reads; it
 // does not own a second lifecycle or teardown stack.
 
-import type { Context, Disposable } from "cordis";
+import type { Context, Disposable } from "@deepseek-ai/cordis";
 import { CONTRIBUTED_RANK, type HookNode } from "../hook_chain.ts";
 import type { ToolCallBlockResult } from "../../agent/mod.ts";
 import type { RuntimeEventHub } from "../event_hub.ts";
@@ -18,6 +18,7 @@ import type {
   PluginHookNode,
   PluginToolContribution,
 } from "../../../sdk/plugin/types.ts";
+import type { AppearanceContribution } from "../../../sdk/plugin/appearance.ts";
 import {
   namespacedContributionId,
   pluginToolContribution,
@@ -110,6 +111,16 @@ export class PluginScope {
         ids.delete(wrapped.id);
       };
     });
+  }
+
+  /**
+   * Registers one appearance theme through the host service. The service owns
+   * resource validation; this scope makes the registration an effect of the
+   * plugin fiber so unloading revokes the theme with its contributions.
+   */
+  contributeAppearance(contribution: AppearanceContribution): void {
+    this.#assertActive("appearance");
+    this.#ctx.effect(() => this.#ctx.opensacAppearance.register(contribution));
   }
 
   /**

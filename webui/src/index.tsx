@@ -27,7 +27,7 @@ import { Sidebar } from "./shell/sidebar.tsx";
 import { ConversationScreen } from "./shell/conversation.tsx";
 import { SettingsScreen } from "./shell/settings.tsx";
 import { AttachmentPanel } from "./attachment-panel.tsx";
-import { installTheme } from "./shell/theme.ts";
+import { installTheme, applyAppearance } from "./shell/theme.ts";
 import { Storyboard } from "../storyboard/index.tsx";
 
 /** The routes this shell serves. */
@@ -102,6 +102,27 @@ function App(): React.ReactNode {
   useEffect(() => installTheme(), []);
 
   const shell = useShell();
+  const [appearance, setAppearance] = useState(
+    () => shell.settings.getState().appearance,
+  );
+  useEffect(() => {
+    const unsubscribe = shell.settings.subscribe(() =>
+      setAppearance(shell.settings.getState().appearance),
+    );
+    void shell.settings.loadAppearance();
+    return () => {
+      unsubscribe();
+      void applyAppearance(null);
+    };
+  }, [shell]);
+  useEffect(() => {
+    const selected =
+      appearance.themes.find((theme) => theme.id === appearance.selectedId) ??
+      null;
+    void applyAppearance(selected, (themeId) =>
+      shell.settings.loadWallpaper(themeId),
+    );
+  }, [appearance, shell]);
   const [selected, setSelected] = useState("");
 
   useEffect(() => {

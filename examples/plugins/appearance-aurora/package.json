@@ -1,0 +1,24 @@
+{
+  "name": "@acme/opensac-plugin-appearance-aurora",
+  "version": "1.0.0",
+  "description": "OpenSAC example appearance plugin: an Aurora WebUI palette with a local wallpaper.",
+  "type": "module",
+  "main": "./src/plugin.ts",
+  "files": [
+    "src",
+    "assets",
+    "README.md"
+  ],
+  "opensac": {
+    "id": "acme.aurora",
+    "entry": "./src/plugin.ts",
+    "apiVersion": 1,
+    "contributes": [
+      "appearance"
+    ]
+  },
+  "scripts": {
+    "test": "node --test contract_test.ts",
+    "typecheck": "tsc -p tsconfig.json"
+  }
+}

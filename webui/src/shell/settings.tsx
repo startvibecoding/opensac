@@ -23,8 +23,10 @@ import appearanceCss from "../../vendored/screens/theme-client/AppearanceRow.mod
 import preferenceCss from "../../vendored/screens/chat/PreferenceRow.module.css";
 import sectionCss from "../../vendored/screens/settings/GeneralSection.module.css";
 import settingsCss from "../../vendored/screens/settings/SettingsRoot.module.css";
+import type { CoreAppearanceSnapshot } from "../core-client.ts";
 import { MODE_OPTIONS, type SettingsStore } from "../settings-store.ts";
 import { PluginsSection } from "./plugins_section.tsx";
+import { AppearanceThemes } from "./appearance_section.tsx";
 import { applyTheme, readTheme, type ThemePreference } from "./theme.ts";
 
 /** The settings sections the rail offers. */
@@ -154,6 +156,7 @@ interface SettingsView {
     enabled: boolean;
     reason: string;
   }>;
+  appearance: CoreAppearanceSnapshot;
   loading: boolean;
   saving: boolean;
   error: string;
@@ -215,6 +218,8 @@ function GeneralSection(props: {
           ))}
         </select>
       </div>
+
+      <AppearanceThemes store={props.store} state={props.state} />
     </div>
   );
 }

@@ -32,6 +32,8 @@ const CONTRIBUTION_KINDS: readonly PluginContributionKind[] = [
   "tools",
   "hooks",
   "events",
+  "cordis",
+  "appearance",
 ];
 
 const HOOK_POINTS: readonly PluginHookPoint[] = [

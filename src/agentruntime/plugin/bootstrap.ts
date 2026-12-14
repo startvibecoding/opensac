@@ -39,6 +39,54 @@ export interface PluginBootstrapResult {
 }
 
 /**
+ * One shared plugin host per Core host. Session runtimes and the Core
+ * appearance projection both read this same instance, so there is one plugin
+ * state and one lifecycle instead of a second host for management reads.
+ */
+export interface PluginHostProvider {
+  /** Resolves the shared host, loading it on first use. */
+  get(): Promise<PluginLoader>;
+  /** Shuts the shared host down; safe to call repeatedly. */
+  close(): Promise<void>;
+}
+
+/** Creates a lazy shared plugin-host provider over one bootstrap input. */
+export function createPluginHostProvider(
+  input: PluginBootstrapInput,
+): PluginHostProvider {
+  let pending: Promise<PluginLoader> | undefined;
+  let closed = false;
+  return {
+    get(): Promise<PluginLoader> {
+      if (closed) {
+        return Promise.reject(new Error("plugin host provider is closed"));
+      }
+      if (pending === undefined) {
+        const current = loadPluginsForHost(input).then((result) => result.host);
+        pending = current;
+        void current.catch(() => {
+          if (pending === current) pending = undefined;
+        });
+      }
+      return pending;
+    },
+    async close(): Promise<void> {
+      if (closed) return;
+      closed = true;
+      const current = pending;
+      pending = undefined;
+      if (current === undefined) return;
+      try {
+        const host = await current;
+        await host.shutdown();
+      } catch {
+        // A bootstrap failure has no host to shut down.
+      }
+    },
+  };
+}
+
+/**
  * Discovers, validates, and loads every trusted plugin package for one host
  * start. Never throws for a plugin problem: an unreadable package or a
  * rejected plugin is reported in `issues`.
@@ -47,6 +95,7 @@ export async function loadPluginsForHost(
   input: PluginBootstrapInput,
 ): Promise<PluginBootstrapResult> {
   const host = new PluginLoader({
+    builtins: true,
     ...(input.isTrusted === undefined ? {} : { isTrusted: input.isTrusted }),
     // The §6.5 guards are host policy resolved once from settings, so every
     // entry point enforces the same budget and the same size caps.
@@ -98,6 +147,9 @@ export async function loadPluginsForHost(
       entry: plugin.entry,
       manifest: plugin.manifest,
       source: plugin.source,
+      ...(plugin.cordisComponents === undefined
+        ? {}
+        : { cordisComponents: plugin.cordisComponents }),
     });
     if (result.state === "active") {
       loaded.push(result);

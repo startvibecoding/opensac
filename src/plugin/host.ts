@@ -15,7 +15,7 @@
 // The P2 package loader in `src/agentruntime/plugin/` mounts each accepted
 // package here, so package plugins and ordinary Cordis plugins share one root.
 
-import { Context, type Component, type Fiber } from "cordis";
+import { Context, type Fiber, type Plugin } from "@deepseek-ai/cordis";
 import {
   HOOK_CHAIN_AFTER_CALL,
   HOOK_CHAIN_BEFORE_CALL,
@@ -28,14 +28,20 @@ import {
   OPEN_SAC_HOOKS_SERVICE,
   type OpenSacHooksService,
 } from "../../sdk/plugin/mod.ts";
+import {
+  createOpenSacCapabilitiesService,
+  OPEN_SAC_CAPABILITIES_SERVICE,
+  type OpenSacCapabilitiesService,
+} from "./services.ts";
+import { AppearanceService } from "./appearance.ts";
 
 export type { HookChainView, HookNode };
 
 /** Default Cordis service name for OpenSAC hook-chain contributions. */
-export { OPEN_SAC_HOOKS_SERVICE };
+export { OPEN_SAC_HOOKS_SERVICE, OPEN_SAC_CAPABILITIES_SERVICE };
 
 /** Services every OpenSAC plugin may inject, re-exported from the public SDK. */
-export type { OpenSacHooksService };
+export type { OpenSacHooksService, OpenSacCapabilitiesService };
 
 /** All chains the host provisions by default. */
 export const DEFAULT_HOOK_CHAINS: readonly string[] = [
@@ -73,6 +79,8 @@ export interface PluginHostOptions {
 export class PluginHost {
   readonly ctx: Context;
   readonly hooks: HookScope;
+  readonly capabilities: OpenSacCapabilitiesService;
+  appearance!: AppearanceService;
   readonly #fiber: Fiber;
   #disposed = false;
 
@@ -85,10 +93,14 @@ export class PluginHost {
     const hooks = HookScope.create(chains, this.ctx);
     this.hooks = hooks;
     const service = createOpenSacHooksService(hooks);
-    this.#fiber = this.ctx.use({
+    const capabilities = createOpenSacCapabilitiesService();
+    this.capabilities = capabilities;
+    this.#fiber = this.ctx.plugin({
       name: options.name ?? "opensac/plugin-host",
       apply: (ctx: Context) => {
         ctx.provide(OPEN_SAC_HOOKS_SERVICE, service);
+        ctx.provide(OPEN_SAC_CAPABILITIES_SERVICE, capabilities);
+        this.appearance = new AppearanceService(ctx);
       },
     });
   }
@@ -99,11 +111,20 @@ export class PluginHost {
   }
 
   /** Mounts one Cordis plugin and returns its fiber. */
-  use<P extends Component>(
+  use<P extends Plugin>(component: P, config?: unknown): Fiber {
+    return this.ctx.plugin(component as never, config as never);
+  }
+
+  /**
+   * Mounts one plugin under a child context carrying host metadata (for
+   * example the contributing package directory used by appearance resources).
+   */
+  useWithMeta<P extends Plugin>(
+    meta: Record<PropertyKey, unknown>,
     component: P,
-    ...args: Component.Args<P>
-  ): Fiber<Component.Instance<P>> {
-    return this.ctx.use(component, ...args);
+    config?: unknown,
+  ): Fiber {
+    return this.ctx.extend(meta).plugin(component as never, config as never);
   }
 
   /** Look up a provided service by name (diagnostics and tests). */

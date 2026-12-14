@@ -10,6 +10,7 @@
 // import, throws while registering, or registers something the host rejects is
 // skipped and recorded, and the host keeps running.
 
+import type { Plugin } from "@deepseek-ai/cordis";
 import type { PluginModule } from "../../../sdk/plugin/types.ts";
 import { pathToFileURL } from "../../compat/path.ts";
 import { type PluginPackage } from "./manifest.ts";
@@ -44,6 +45,56 @@ export async function importPluginModule(
     throw new PluginModuleError(pkg.id, `import failed: ${errorText(err)}`);
   }
   return validatePluginModule(pkg.id, loaded);
+}
+
+/**
+ * Imports one standard Cordis plugin entry (function/class plugin or object
+ * plugin with `apply`). Module namespaces are supported directly, matching the
+ * dsh loader's `unwrapExports` behavior.
+ */
+export async function importCordisPluginModule(
+  pluginId: string,
+  entry: string,
+): Promise<Plugin> {
+  let loaded: unknown;
+  try {
+    loaded = await import(pluginEntryUrl(entry));
+  } catch (err) {
+    throw new PluginModuleError(pluginId, `import failed: ${errorText(err)}`);
+  }
+  return validateCordisPluginModule(pluginId, loaded);
+}
+
+/** Validates and unwraps a standard Cordis plugin module export. */
+export function validateCordisPluginModule(
+  pluginId: string,
+  loaded: unknown,
+): Plugin {
+  if (loaded === null || typeof loaded !== "object") {
+    throw new PluginModuleError(
+      pluginId,
+      "entry module does not export a Cordis plugin",
+    );
+  }
+  const record = loaded as Record<string, unknown>;
+  const candidates: unknown[] = [record["default"], record];
+  for (const candidate of candidates) {
+    if (candidate === undefined) continue;
+    if (isCordisPlugin(candidate)) return candidate as Plugin;
+  }
+  throw new PluginModuleError(
+    pluginId,
+    "entry module does not export a Cordis plugin (apply, function, or Service class)",
+  );
+}
+
+function isCordisPlugin(value: unknown): boolean {
+  if (typeof value === "function") return true;
+  return (
+    value !== null &&
+    typeof value === "object" &&
+    typeof (value as Record<string, unknown>)["apply"] === "function"
+  );
 }
 
 /** Accepts `register` as a named export or on the default export. */

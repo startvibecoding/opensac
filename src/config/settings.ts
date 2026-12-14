@@ -259,7 +259,20 @@ export interface DecisionSettings {
 }
 
 /**
- * Host-side guards for contributed plugin hooks (proposal §6.5). Every field is
+ * Optional read-only dshmarket catalog source. The catalog is fetched only
+ * when a user explicitly searches it; installing an entry still goes through
+ * the existing plugin installer and trust path.
+ */
+export interface DshMarketSettings {
+  /** Explicitly disable catalog search; absent/true means available on demand. */
+  enabled?: boolean;
+  /** Optional http(s) catalog URL; defaults to the public dshmarket catalog. */
+  catalogUrl?: string;
+  /** Optional local catalog JSON file or directory containing plugins.json. */
+  catalogFile?: string;
+}
+
+/** Host-side guards for contributed plugin hooks (proposal §6.5). Every field is
  * an invariant the host enforces instead of trusting plugin code to keep it.
  */
 export interface PluginPolicySettings {
@@ -304,10 +317,16 @@ export interface Settings {
   shellPath?: string;
   shellCommandPrefix?: string;
   theme?: string;
+  /**
+   * Selected appearance theme id contributed by an installed plugin.
+   * Absent/empty uses the built-in light/dark/system appearance.
+   */
+  appearance?: string;
   retry?: RetrySettings;
   approval?: ApprovalSettings;
   decision?: DecisionSettings;
   pluginPolicy?: PluginPolicySettings;
+  dshMarket?: DshMarketSettings;
   maintenance?: MaintenanceSettings;
   updateCheck?: boolean;
 }
@@ -819,6 +838,14 @@ function jsonMaintenance(m: MaintenanceSettings): Record<string, unknown> {
   return o;
 }
 
+function jsonDshMarket(d: DshMarketSettings): Record<string, unknown> {
+  const o: Record<string, unknown> = {};
+  put(o, "enabled", d.enabled);
+  putNonEmpty(o, "catalogUrl", d.catalogUrl);
+  putNonEmpty(o, "catalogFile", d.catalogFile);
+  return o;
+}
+
 function jsonSettings(s: Settings): Record<string, unknown> {
   const o: Record<string, unknown> = {};
   if (s.providers && Object.keys(s.providers).length > 0) {
@@ -881,6 +908,7 @@ function jsonSettings(s: Settings): Record<string, unknown> {
   putNonEmpty(o, "shellPath", s.shellPath);
   putNonEmpty(o, "shellCommandPrefix", s.shellCommandPrefix);
   putNonEmpty(o, "theme", s.theme);
+  putNonEmpty(o, "appearance", s.appearance);
   o.retry = jsonRetry(
     s.retry ?? { enabled: false, maxRetries: 0, baseDelayMs: 0 },
   );
@@ -892,6 +920,10 @@ function jsonSettings(s: Settings): Record<string, unknown> {
   if (s.pluginPolicy !== undefined) {
     const j = jsonPluginPolicy(s.pluginPolicy);
     if (!isEmptyValue(j)) o.pluginPolicy = j;
+  }
+  if (s.dshMarket !== undefined) {
+    const j = jsonDshMarket(s.dshMarket);
+    if (!isEmptyValue(j)) o.dshMarket = j;
   }
   if (s.maintenance !== undefined) {
     const j = jsonMaintenance(s.maintenance);
@@ -926,6 +958,7 @@ const SETTINGS_SCALAR_KEYS = new Set([
   "shellPath",
   "shellCommandPrefix",
   "theme",
+  "appearance",
   "updateCheck",
 ]);
 
@@ -990,6 +1023,7 @@ const SETTINGS_OBJECT_KEYS: Record<string, Set<string>> = {
     "hookResultMaxChars",
     "hookContextMaxChars",
   ]),
+  dshMarket: new Set(["enabled", "catalogUrl", "catalogFile"]),
   maintenance: new Set([
     "reclaimAttachmentStorage",
     "storageReconcileSchedule",

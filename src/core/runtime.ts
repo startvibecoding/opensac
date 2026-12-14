@@ -456,7 +456,11 @@ export interface CoreSessionRuntime {
    * (tests and lightweight views).
    */
   pluginSnapshot?(): Promise<
-    Array<{ id: string; state: "active" | "rejected"; reason: string }>
+    Array<{
+      id: string;
+      state: "active" | "pending" | "rejected";
+      reason: string;
+    }>
   >;
 }
 

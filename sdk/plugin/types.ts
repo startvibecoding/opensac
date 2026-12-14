@@ -16,6 +16,7 @@ import type {
   ExternalToolPromptInfo,
   ExternalToolResult,
 } from "../agent/external_tool.ts";
+import type { AppearanceContribution } from "./appearance.ts";
 
 export type { ExternalTool, ExternalToolPromptInfo, ExternalToolResult };
 
@@ -31,7 +32,8 @@ export const PLUGIN_API_VERSION = 1;
 export const PLUGIN_API_MIN_VERSION = 1;
 
 /** Contribution kinds a plugin manifest may declare. */
-export type PluginContributionKind = "tools" | "hooks" | "events";
+export type PluginContributionKind =
+  "tools" | "hooks" | "events" | "cordis" | "appearance";
 
 /** Interception points a plugin may contribute a hook node to. */
 export type PluginHookPoint = "beforeToolCall" | "beforeToolExecute";
@@ -118,6 +120,10 @@ export interface PluginContext {
   readonly events: {
     /** Subscribes a read-only observer; returns its unsubscribe handle. */
     subscribe(listener: PluginEventListener): () => void;
+  };
+  readonly appearance: {
+    /** Contributes one validated appearance theme to the host. */
+    contribute(contribution: AppearanceContribution): void;
   };
 }
 

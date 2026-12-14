@@ -1,0 +1,38 @@
+{
+  "name": "opensac-dshmarket-fixture",
+  "updated": "2026-12-15",
+  "categories": {
+    "theme": { "en": "Themes & Appearance", "zh": "主题与外观" },
+    "tools": { "en": "Tools & Capabilities", "zh": "工具与能力" }
+  },
+  "plugins": [
+    {
+      "name": "dsh-theme-holo",
+      "owner": "1015677515",
+      "url": "https://github.com/1015677515/dsh-theme-holo",
+      "category": "theme",
+      "description": {
+        "en": "Example catalog entry with an npm package.",
+        "zh": "带 npm 包的示例目录条目。"
+      },
+      "npm": "dsh-theme-holo",
+      "version": "1.0.11",
+      "stars": 26,
+      "downloads": 1200,
+      "install": "dsh plugin --profile web add dsh-theme-holo"
+    },
+    {
+      "name": "dsh-neo-skin",
+      "owner": "0nt-one",
+      "url": "https://github.com/0nt-one/dsh-neo-skin",
+      "category": "theme",
+      "description": {
+        "en": "Example GitHub-only entry that OpenSAC lists but cannot install yet.",
+        "zh": "仅 GitHub、OpenSAC 目前只展示不安装的示例条目。"
+      },
+      "npm": null,
+      "stars": 20,
+      "install": "dsh plugin --profile web add github:0nt-one/dsh-neo-skin"
+    }
+  ]
+}

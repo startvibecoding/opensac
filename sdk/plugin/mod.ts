@@ -15,10 +15,22 @@
 //     ctx.effect(() => ctx.opensacHooks.contribute("beforeToolCall", node));
 //   }
 
-export { Context, Service, defineComponent } from "cordis";
-export type { Component, Disposable, Fiber, Inject } from "cordis";
+import type { Plugin as CordisPlugin } from "@deepseek-ai/cordis";
+export { Context, Service } from "@deepseek-ai/cordis";
+export type { Disposable, Fiber, Inject, Plugin } from "@deepseek-ai/cordis";
+
+/** Compatibility alias for the pre-4.2 Cordis `Component` type. */
+export type Component<T = any> = CordisPlugin<T>;
+
+/** Define an object plugin without runtime transformation (Cordis 4.2 helper). */
+export function defineComponent<const P extends CordisPlugin.Object>(
+  component: P,
+): P {
+  return component;
+}
 
 export * from "./types.ts";
+export * from "./appearance.ts";
 
 /** Stable Cordis service name for OpenSAC hook-chain contributions. */
 export const OPEN_SAC_HOOKS_SERVICE = "opensacHooks";
@@ -65,7 +77,7 @@ export interface OpenSacHooksService {
   contribute<Ctx, Res>(name: string, node: HookNode<Ctx, Res>): () => void;
 }
 
-declare module "cordis" {
+declare module "@deepseek-ai/cordis" {
   interface Context {
     opensacHooks: OpenSacHooksService;
   }

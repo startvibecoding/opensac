@@ -59,6 +59,9 @@ import {
   isCoreServerStartFailure,
 } from "../core/server.ts";
 import { SOURCE_UNKNOWN } from "../agentruntime/source.ts";
+import { createPluginHostProvider } from "../agentruntime/plugin/bootstrap.ts";
+import { createAppearanceController } from "../agentruntime/plugin/appearance_controller.ts";
+import { createDshMarketController } from "../agentruntime/plugin/dsh_market.ts";
 import { current as currentVersion } from "../version/version.ts";
 import { type CoreRuntimeHost } from "../core/runtime.ts";
 
@@ -251,6 +254,15 @@ function createLazyProductionRuntimeHost(
   let runtimeHost: CoreRuntimeHost | undefined;
   let cronScheduler: Scheduler | undefined;
   let knowledgeService: KnowledgeBaseService | undefined;
+  const pluginHostProvider = createPluginHostProvider({
+    workDir: nodeRuntime.cwd(),
+    settings,
+  });
+  const appearanceController = createAppearanceController({
+    settings,
+    pluginHost: pluginHostProvider,
+  });
+  const dshMarket = createDshMarketController({ settings });
 
   const runCron = async (
     job: import("../cron/cron.ts").CronJob,
@@ -303,7 +315,11 @@ function createLazyProductionRuntimeHost(
         settings,
         providerName: settings.defaultProvider ?? "",
         modelID: settings.defaultModel ?? "",
-        dependencies: module.createProductionCoreRuntimeDependencies(settings),
+        dependencies: module.createProductionCoreRuntimeDependencies(
+          settings,
+          undefined,
+          pluginHostProvider,
+        ),
         extension: module.createProductionCoreExtensionHandler(settings, {
           runCronJob: runCron,
           triggerCronJob: triggerCron,
@@ -332,6 +348,8 @@ function createLazyProductionRuntimeHost(
             return await host.getSessionSkillState({ sessionId });
           },
           pluginProjection: async () => (await runtimeHost?.plugins?.()) ?? [],
+          appearanceController,
+          dshMarket,
         }),
         eventSink,
         reverseRequest,
@@ -491,6 +509,7 @@ function createLazyProductionRuntimeHost(
       cronScheduler = undefined;
       if (scheduler !== undefined) await scheduler.stop();
       if (hostPromise !== undefined) await (await hostPromise).close();
+      await pluginHostProvider.close();
     },
   };
   return facade;

@@ -1,0 +1,21 @@
+{
+  "format": "dsh-theme",
+  "version": 1,
+  "id": "aurora-dsh",
+  "name": "Aurora DSH",
+  "description": "A declarative dsh-theme palette adapted to OpenSAC WebUI tokens.",
+  "colorScheme": "dark",
+  "tokens": {
+    "--dsw-alias-bg-base": "#0d0b1e",
+    "--dsw-alias-bg-layer-1": "#121028",
+    "--dsw-alias-bg-layer-2": "#171434",
+    "--dsw-alias-label-primary": "#ece9fb",
+    "--dsw-alias-label-secondary": "#a9a3cf",
+    "--dsw-alias-label-tertiary": "#7b75a3",
+    "--dsw-alias-brand-primary": "#9f7aea",
+    "--dsw-alias-brand-text": "#9f7aea",
+    "--dsw-alias-border-l2": "rgba(196, 181, 253, 0.15)",
+    "--dsw-specific-sidebar-fill": "#0a0918"
+  },
+  "wallpaper": "assets/wallpaper.png"
+}

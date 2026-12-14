@@ -8,6 +8,8 @@ import {
   type ToolResult,
 } from "./tool.ts";
 import type { RegistryContribution } from "./contribution.ts";
+import type { Context } from "@deepseek-ai/cordis";
+import { OPEN_SAC_CAPABILITIES_SERVICE } from "../plugin/services.ts";
 
 /** Stable id of the compiled-in plan tool plugin. */
 export const PLAN_PLUGIN_ID = "builtin:plan-tool";
@@ -29,6 +31,21 @@ export const PLAN_TOOL_CONTRIBUTION: RegistryContribution = {
     registry.remove("plan");
   },
 };
+
+export const name = PLAN_PLUGIN_ID;
+export const inject = [OPEN_SAC_CAPABILITIES_SERVICE];
+
+/** Registers the plan capability as a reversible Cordis effect. */
+export function apply(ctx: Context): void {
+  ctx.effect(() =>
+    ctx.opensacCapabilities.register({
+      id: PLAN_PLUGIN_ID,
+      contributes: ["tools"],
+      reason: PLAN_PLUGIN.reason,
+      registryContributions: () => [PLAN_TOOL_CONTRIBUTION],
+    }),
+  );
+}
 
 /** Publishes a structured task plan for UI and audit surfaces. */
 export class PlanTool implements Tool {

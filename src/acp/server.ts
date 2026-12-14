@@ -1234,6 +1234,8 @@ export class AcpServer {
           "manageProviders",
           "manageProviderConfig",
           "managePlugins",
+          "manageAppearance",
+          "manageDshMarket",
           "manageSkills",
           "manageMcp",
           "manageCron",

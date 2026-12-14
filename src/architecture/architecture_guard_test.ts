@@ -276,7 +276,7 @@ const bypassCases: Case[] = [
   {
     name: "P2 loader creates a second Cordis Context",
     path: "src/agentruntime/plugin/another_scope.ts",
-    src: 'import { Context } from "cordis";\nexport const ctx = new Context();\n',
+    src: 'import { Context } from "@deepseek-ai/cordis";\nexport const ctx = new Context();\n',
     want: "do not create a second Cordis Context",
   },
   {

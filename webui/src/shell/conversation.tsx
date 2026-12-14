@@ -92,7 +92,11 @@ export function ConversationScreen({
   }, [state.transcript.rows]);
 
   return (
-    <main className={convCss.root} data-phase={hero ? "hero" : "active"}>
+    <main
+      className={convCss.root}
+      data-opensac-conversation-root=""
+      data-phase={hero ? "hero" : "active"}
+    >
       <header
         className={`${convCss.header} ${hero ? convCss.headerBlank : ""}`}
       >

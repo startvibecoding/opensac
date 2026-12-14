@@ -26,3 +26,179 @@
 .composer-input::placeholder {
   color: var(--osaw-alias-label-caption);
 }
+
+/* Plugin-contributed appearance: controlled wallpaper layer and readability
+ * mask. The app frame/columns are made transparent only while a theme with a
+ * wallpaper is active; the sidebar keeps a translucent fill so its content
+ * stays legible. */
+body[data-opensac-wallpaper-active],
+body[data-opensac-wallpaper-active] #root {
+  background: transparent;
+}
+
+body[data-opensac-wallpaper-active] #root {
+  position: relative;
+  z-index: 1;
+}
+
+body[data-opensac-wallpaper-active] [data-opensac-wallpaper-layer] {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background-position: center;
+  background-size: cover;
+  background-repeat: no-repeat;
+}
+
+[data-opensac-wallpaper-layer]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    180deg,
+    rgb(255 255 255 / 0.16),
+    rgb(255 255 255 / 0.26)
+  );
+}
+
+body[data-ds-dark-theme] [data-opensac-wallpaper-layer]::after {
+  background: linear-gradient(180deg, rgb(0 0 0 / 0.3), rgb(0 0 0 / 0.44));
+}
+
+body[data-opensac-wallpaper-active] [data-opensac-frame],
+body[data-opensac-wallpaper-active] [data-opensac-center],
+body[data-opensac-wallpaper-active] [data-opensac-conversation-root],
+body[data-opensac-wallpaper-active] [data-opensac-sidebar-root] {
+  background: transparent;
+}
+
+body[data-opensac-wallpaper-active] [data-opensac-sidebar] {
+  background: color-mix(
+    in srgb,
+    var(--osaw-specific-sidebar-fill) 82%,
+    transparent
+  );
+}
+
+/* Appearance theme list (OpenSAC-owned thin settings section; vendored sheets
+ * stay untouched). */
+.appearanceSection {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 0;
+  border-bottom: 0.5px solid var(--osaw-alias-border-l2);
+}
+
+.appearanceSectionHeader {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.appearanceSectionTitle {
+  font-size: 14px;
+  line-height: 22px;
+  color: var(--osaw-alias-label-primary);
+}
+
+.appearanceSectionDesc {
+  margin: 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--osaw-alias-label-tertiary);
+}
+
+.appearanceList {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.appearanceCard {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 0.5px solid var(--osaw-alias-border-l4);
+  border-radius: var(--osaw-radius-lg);
+  background: var(--osaw-alias-bg-module-platform);
+  color: var(--osaw-alias-label-primary);
+}
+
+.appearanceCard[data-selected="true"] {
+  border-color: var(--osaw-alias-brand-primary);
+  box-shadow: 0 0 0 1px var(--osaw-alias-brand-primary);
+}
+
+.appearanceSwatch {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border: 0.5px solid var(--osaw-alias-border-l2);
+  border-radius: var(--osaw-radius-md);
+  background-size: cover;
+  background-position: center;
+}
+
+.appearanceCardText {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.appearanceCardName {
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 20px;
+}
+
+.appearanceCardMeta {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--osaw-alias-label-tertiary);
+}
+
+.appearanceButton {
+  flex: none;
+  min-height: 30px;
+  padding: 0 12px;
+  border: 0.5px solid var(--osaw-alias-border-l2);
+  border-radius: var(--osaw-radius-sm);
+  background: transparent;
+  color: var(--osaw-alias-label-primary);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.appearanceButton:hover:not(:disabled) {
+  background: var(--osaw-alias-interactive-bg-hover);
+}
+
+.appearanceButton:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.appearanceButton[data-active="true"] {
+  border-color: var(--osaw-alias-brand-primary);
+  color: var(--osaw-alias-brand-text);
+}
+
+.appearanceIncompatible {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.appearanceIncompatibleItem {
+  margin: 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--osaw-alias-state-warn-primary);
+}

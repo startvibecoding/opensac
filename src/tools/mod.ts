@@ -7,6 +7,10 @@ export {
   defaultFileLockManager,
   FileLockManager,
 } from "./file_lock.ts";
+export {
+  CORE_TOOLS_PLUGIN,
+  CORE_TOOLS_PLUGIN_ID,
+} from "./core_tools_plugin.ts";
 export { FindTool } from "./find.ts";
 export {
   createGlob,
