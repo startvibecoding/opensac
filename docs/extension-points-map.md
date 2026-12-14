@@ -25,7 +25,7 @@
 | 15 | 添加持久化记录/表 | migration 追加进 `src/session/migrations.ts`，SQL/行映射在 `src/dao/`，连接/事务归 `src/db` | `src/db/`→`src/dao/`→业务 | DAO-only：业务代码不得 import SQLite driver、不得拼 SQL；禁止新增 `CREATE TABLE IF NOT EXISTS` 直建 |
 | 16 | 添加设置字段 | `src/config/settings.ts` schema + 默认值；稀疏全局写入用 `config.SaveGlobalSettingsPatch()` | `src/config/` | 既有字段语义是兼容面，不得静默改义 |
 | 17 | 修改入口形态/执行策略 | `RuntimeSource`/`ExecutionPolicy`，经 `ResolveSource`/`ResolvePolicy` 一次解析（`src/agentruntime/source.ts` 等） | `src/agentruntime/` | 差异表达为 policy/capability/hook，禁止 fork；空 mode fallback 一律 `yolo`，禁止 adapter-local 默认 |
-| 18 | 新增仓外能力（第三方插件） | P2 起：`sdk/plugin` 公开面 + `src/agentruntime/plugin/` PluginHost（见提案 §6）；当前仓外扩展仅有 MCP 与 skills 两条通道 | `sdk/`、`src/agentruntime/` | 判据：语言无关的纯工具服务 → MCP；需要进程内钩子/生命周期/信任上下文 → 插件；禁止同一功能两实现 |
+| 18 | 新增仓外能力（第三方插件） | **Cordis**：`src/plugin/PluginHost` 装配根 `Context`，插件用 `ctx.use`/`inject`/`ctx.effect`；公开面在 `sdk/plugin`（见提案 §6）；当前仓外扩展仍有 MCP 与 skills 两条通道 | `src/plugin/`、`sdk/plugin/` | 判据：语言无关的纯工具服务 → MCP；需要进程内钩子/生命周期/信任上下文 → Cordis 插件；禁止自研第二套插件生命周期，禁止同一功能两实现 |
 | 19 | 新增前端投影（WebUI 等） | 只连 `opensac core`（JSON-RPC/HTTP，`src/core/runtime_protocol.ts`）或作为 ACP 客户端；见 `opensac-core-runtime-design.md` §7.3 与插件提案 §12 | `src/core/` | 不碰 `sessions.db`/MCP/凭据；浏览器状态只存连接/显示/草稿；事实全部来自 Core |
 | 20 | 移动/新增生产构造调用点 | 同步更新 `src/architecture` 守卫与跨入口契约测试，跑 `npm run test:architecture` | `src/architecture/` | allowlist 最小化且逐条注明理由；Core allowlist 不是 Agent/runtime 豁免 |
 

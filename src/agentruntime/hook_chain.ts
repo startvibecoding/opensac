@@ -11,6 +11,18 @@
 // in reverse order, which is the reversibility half of the plugin contract
 // (§6.3 of docs/proposal/everything-is-a-plugin-proposal.md). Nothing here
 // imports the Agent: the chain is generic over the hook context/result types.
+//
+// Reversibility is owned by Cordis: every contributed node is registered as a
+// `ctx.effect()` on the scope's owning context, so the framework's effect stack
+// tracks and disposes it. This module only keeps an ordered view of the nodes
+// and the disposable handles Cordis returns.
+
+import { Context, type Disposable } from "cordis";
+import {
+  HOOK_CHAIN_AFTER_CALL as PUBLIC_AFTER_CALL,
+  HOOK_CHAIN_BEFORE_CALL as PUBLIC_BEFORE_CALL,
+  HOOK_CHAIN_BEFORE_EXECUTE as PUBLIC_BEFORE_EXECUTE,
+} from "../../sdk/plugin/mod.ts";
 
 /** One hook node: a named transform from context to an optional block. */
 export interface HookNode<Ctx, Res> {
@@ -165,20 +177,22 @@ interface ChainSlot {
  */
 export class HookScope {
   readonly #slots: Map<string, ChainSlot>;
-  readonly #added: Array<{ name: string; id: string }> = [];
+  readonly #ctx: Context;
+  readonly #disposers: Array<Disposable<unknown>> = [];
   #released = false;
 
-  constructor(slots: Map<string, ChainSlot>) {
+  constructor(slots: Map<string, ChainSlot>, ctx: Context) {
     this.#slots = slots;
+    this.#ctx = ctx;
   }
 
   /** Builds a scope over an initial set of named empty chains. */
-  static create(names: Iterable<string>): HookScope {
+  static create(names: Iterable<string>, ctx?: Context): HookScope {
     const slots = new Map<string, ChainSlot>();
     for (const name of names) {
       slots.set(name, { chain: HookChain.empty<never, unknown>() });
     }
-    return new HookScope(slots);
+    return new HookScope(slots, ctx ?? new Context());
   }
 
   /**
@@ -200,26 +214,38 @@ export class HookScope {
     return new HookChainView<Ctx, Res>(name, slot, this);
   }
 
-  /** Registers one node into a chain slot; called through {@link chain}. */
-  contribute<Ctx, Res>(name: string, node: HookNode<Ctx, Res>): void {
+  /**
+   * Registers one node into a chain slot through a Cordis effect and returns
+   * the effect's disposable handle. The caller can wrap it in its own
+   * `ctx.effect(() => ...)` so the node is removed when that owning plugin
+   * unloads; {@link release} remains the scope-wide teardown.
+   */
+  contribute<Ctx, Res>(
+    name: string,
+    node: HookNode<Ctx, Res>,
+  ): Disposable<unknown> {
     if (this.#released) {
       throw new Error(`hook scope already released (chain ${name})`);
     }
     const slot = this.#slots.get(name);
     if (slot === undefined) throw new Error(`unknown hook chain: ${name}`);
-    slot.chain = slot.chain.with(node as unknown as HookNode<never, unknown>);
-    this.#added.push({ name, id: node.id });
+    const dispose = this.#ctx.effect(() => {
+      slot.chain = slot.chain.with(node as unknown as HookNode<never, unknown>);
+      return () => {
+        slot.chain = slot.chain.without(node.id);
+      };
+    }, `hook:${name}:${node.id}`);
+    this.#disposers.push(dispose);
+    return dispose;
   }
 
   /** Removes this scope's contributions in reverse order; idempotent. */
   release(): void {
     if (this.#released) return;
-    for (let i = this.#added.length - 1; i >= 0; i--) {
-      const { name, id } = this.#added[i];
-      const slot = this.#slots.get(name);
-      if (slot !== undefined) slot.chain = slot.chain.without(id);
+    for (let i = this.#disposers.length - 1; i >= 0; i--) {
+      this.#disposers[i]();
     }
-    this.#added.length = 0;
+    this.#disposers.length = 0;
     this.#released = true;
   }
 
@@ -242,8 +268,8 @@ export class HookChainView<Ctx, Res> {
   }
 
   /** Contributes one node through the owning scope (tracked, reversible). */
-  contribute(node: HookNode<Ctx, Res>): void {
-    this.scope.contribute(this.name, node);
+  contribute(node: HookNode<Ctx, Res>): Disposable<unknown> {
+    return this.scope.contribute(this.name, node);
   }
 
   /** The current registered ids in execution order. */
@@ -259,7 +285,7 @@ export class HookChainView<Ctx, Res> {
   }
 }
 
-/** Names of the two built-in tool hook chains. */
-export const HOOK_CHAIN_BEFORE_CALL = "beforeToolCall";
-export const HOOK_CHAIN_BEFORE_EXECUTE = "beforeToolExecute";
-export const HOOK_CHAIN_AFTER_CALL = "afterToolCall";
+/** Names of the built-in tool hook chains, re-exported from the public SDK. */
+export const HOOK_CHAIN_BEFORE_CALL = PUBLIC_BEFORE_CALL;
+export const HOOK_CHAIN_BEFORE_EXECUTE = PUBLIC_BEFORE_EXECUTE;
+export const HOOK_CHAIN_AFTER_CALL = PUBLIC_AFTER_CALL;

@@ -5,6 +5,7 @@
 - 参考：deepseek-harness「一切皆插件」架构（`docs/architecture.zh.md`、`docs/capability-seams.zh.md`、Cordis 微内核讨论）
 - 适用范围：`src/agentruntime`、`sdk/`、`src/bootstrap`、`src/config`、`src/architecture`、CLI/TUI/ACP 入口、`docs/`
 - 关联提案：`docs/proposal/opensac-core-runtime-design.md`（单一 Core 进程）、`docs/proposal/opensac-core-acp-bridge-design.md`
+- 修订（2026-12-14）：**插件系统不再自研，直接采用 Cordis**。`src/plugin/PluginHost` 持有根 `Context`，插件通过 `ctx.use()` 挂载、用 `inject` 声明依赖、用 `ctx.effect()`/`ctx.on()` 注册可逆副作用；OpenSAC 只提供扩展点服务（当前为 `opensacHooks`），不实现第二套注册/生命周期/依赖图。
 
 ## 1. 背景与立场
 
@@ -12,15 +13,16 @@ deepseek-harness 的「一切皆插件」由五条纪律支撑：事件即扩展
 
 本方案的立场一句话：
 
-> **现有组件保留为 monorepo 内的"内置插件"，新的可选能力以多仓"第三方插件"形式发布；不引入 Cordis，而是用 Cordis 的哲学（seam、可逆注册、声明式叠加）在现有 `src/agentruntime` 单一路径上落地。**
+> **现有组件保留为 monorepo 内的"内置插件"，新的可选能力以多仓"第三方插件"形式发布；插件系统直接使用 Cordis，由 `src/plugin/PluginHost` 装配根 `Context`，OpenSAC 只定义扩展点服务与内核边界。**
 
-不引入 Cordis 的理由：
+采用 Cordis 的理由：
 
-1. OpenSAC 发行形态是单 esbuild bundle + 单一 Node 进程（`opensac core`），DI 容器与 monkey-patch 叠加层带来的间接性、调试与启动成本没有对应收益；
-2. 现有架构守卫（`src/architecture`）已经用静态扫描实现了 Cordis 想靠"挂载拓扑"实现的同一目标——边界强制；
-3. loop 本身作为插件替换（dsh 的极端形态）与「one construction path / one execution path」直接冲突，v1 明确不开这个口子（见 §9 非目标）。
+1. 可逆副作用、依赖驱动的加载/卸载、热重载已经由框架在结构上保证，自研 `PluginScope` 只会重复实现且更容易漏清理；
+2. Cordis 的 `inject` 声明把"插件何时可用"变成运行时契约，不需要入口自己编排加载顺序；
+3. 现有架构守卫（`src/architecture`）继续负责 OpenSAC 的内核边界（Agent loop、执行/持久化、DAO 方向），Cordis 只负责组合与生命周期，两者职责不重叠；
+4. 第三方插件可以直接使用标准 Cordis 插件形态（函数/对象/Service），无需学习 OpenSAC 私有插件 API。
 
-要学的是**纪律**：每个新功能都必须走唯一文档化的扩展点；入口/场景差异是声明式叠加；注册必须可撤销；模型可见即已记录。
+内核边界不变：Agent loop、`ExecutionRuntime`、source/policy 解析与持久化仍是 OpenSAC kernel，不可由插件替换；插件只能通过文档化的扩展点服务贡献行为（见 §9）。
 
 ## 2. 目标
 
@@ -111,13 +113,15 @@ host 侧实现放 `src/agentruntime/plugin/`：`plugin_host.ts`、`plugin_scope.
    - `compaction/request`（可选：插件贡献提示片段或裁剪策略，P2 再开）；
 3. **持久事实**：插件若要向模型注入可见内容，**唯一通道**是走 Runtime 输入契约（`src/agentruntime/input.ts`）产生带来源标记的输入，经 `ExecutionRuntime` 落 canonical Run——即"模型可见即已记录"。钩子返回值设大小/超时上限，超限视为 no-op 并记录。
 
-### 6.3 注册是可逆副作用：PluginScope
+### 6.3 注册是可逆副作用：Cordis effect
 
-每个激活插件持有一个 `PluginScope`，记录其全部贡献（工具、命令、钩子、临时目录）。撤销语义：
+每个激活插件运行在自己的 Cordis Fiber 中。所有贡献都通过框架登记：
 
-- 卸载顺序 = 注册顺序的逆序；
-- `SessionRuntime.Shutdown` 时 PluginHost 在 MCP clients 释放之后、lease 释放之前统一 teardown，保持现有幂等 shutdown 契约；
-- scope 撤销后旧引用失效（工具查找返回明确"plugin not loaded"错误，而非 undefined 行为）。
+- `ctx.on(...)` 事件监听、`ctx.use(...)` 子插件在 Fiber 卸载时自动移除；
+- 自定义资源（定时器、连接、钩子节点）放进 `ctx.effect()`：setup 返回 disposer，卸载时逆序调用；
+- OpenSAC 扩展点服务（如 `ctx.opensacHooks`）返回 disposer；插件把它作为 `ctx.effect()` 的返回值提交，即可由 Cordis 托管；
+- `SessionRuntime.Shutdown` 在 MCP clients 释放之后、lease 释放之前关闭 PluginHost，保持幂等 shutdown 契约；
+- Fiber 卸载后旧服务/工具引用失效，查找返回明确的 "plugin not loaded" 语义，而不是静默 undefined。
 
 配置热重载（settings 中禁用/启用插件）只允许在 **idle session** 上生效（对齐 expert 绑定"仅 idle 可切换"规则）；运行中 Run 固定使用启动时的插件快照，并把该快照记入 Run 记录（可复现）。
 
@@ -188,10 +192,10 @@ dogfood 判定标准：内置功能的接入代码与第三方插件接入代码
 - **仓库纪律**：插件仓不受本仓 AGENTS.md 约束，但违反 host 不变式（超时、绕过）的行为由 host 兜底拒绝；官方对插件的兼容承诺只到 `apiVersion`；
 - **试点**（P2 之后择一验证多仓链路）：搜索类工具（`web_search` 提供方）、图像生成/发布 artifact resolver、以及 `speedtest` 这类独立能力——优先挑**不需要碰 loop 与持久化**的纯工具贡献者。
 
-## 9. 非目标（明确不学 Cordis/dsh 的部分）
+## 9. 非目标（Cordis 负责组合，不负责替换内核）
 
 1. **loop 可替换**：Agent loop 与 `ExecutionRuntime` 是内核，不对任何插件开放替换或改写；dsh 的"agent-loop 也是插件"服务于多产品形态实验，OpenSAC 的对应需求由 ResolvePolicy 满足；
-2. **DI 容器 / patch YAML 叠加**：不引入 Cordis 式依赖注入与任意条目 patch；叠加只发生在 `plugins` 启用层（§6.4），可 dump（`opensac plugin list --json`）即可审计；
+2. **不用 Cordis 替代 OpenSAC 内核边界**：Cordis 负责插件组合、依赖与生命周期；Agent 构造/执行、DAO/SQL、canonical 事件与 Run 持久化仍由 `src/architecture` 守卫。插件启用层来自 `plugins` 配置（§6.4），可 dump（`opensac plugin list --json`）即可审计；
 3. **替换持久化/事件词汇**：`sessions.db`、RunStore、canonical 事件语义唯一，插件只能贡献输入与观察输出；
 4. **provider 适配器插件化**：供应商行为收敛在 `src/provider/vendor_*.ts` 的现有纪律内，暂不开放（防止凭据处理与错误分类被旁路）；
 5. **不可信沙箱执行**：v1 插件是进程内受信代码，不提供"运行任意用户代码"的安全承诺（远期见 §10）。
@@ -201,8 +205,8 @@ dogfood 判定标准：内置功能的接入代码与第三方插件接入代码
 | 阶段 | 内容 | 验收 |
 |---|---|---|
 | **P0 文档化归属** | `docs/` 增加「新行为归属位置」映射表（目标→机制，仿 dsh）；AGENTS.md 引用之 | 表覆盖 loop 全部固定扩展位；评审通过 |
-| **P1 内核 seam 正规化** | EventHub 多播改造（三钩子 + 观察事件）；`PluginScope` 可逆注册；`src/browser`、mutators 使用点接入；架构守卫新规则落地 | 跨入口契约测试 + 卸载逆序撤销测试 + fence 不可绕测试 |
-| **P2 仓外装载** | `sdk/plugin/` 公开面与 apiVersion；loader + manifest 解析；`settings.json` `plugins` 段；`opensac plugin install/list/remove`；信任确认 | 本地 fixture 插件（仓外路径 import）经 TUI/CLI/ACP 三入口行为一致 |
+| **P1 内核 seam 正规化** | `PluginHost` 在根 Cordis `Context` 上装配扩展点服务；hook 贡献改为 `ctx.effect`；`src/browser`、mutators 使用点接入；架构守卫新规则落地 | 跨入口契约测试 + Cordis 卸载撤销测试 + fence 不可绕测试 |
+| **P2 仓外装载** | `sdk/plugin/` 公开面与 apiVersion；Cordis 插件模块动态 import；`settings.json` `plugins` 段；`opensac plugin install/list/remove`；信任确认 | 本地 fixture 插件（仓外路径 import）经 TUI/CLI/ACP 三入口行为一致 |
 | **P3 多仓生态** | 模板仓 + npm 发布；1–2 个真实试点插件迁出本仓；插件契约测试进 CI（用发布版） | 试点插件不修改本仓代码即可独立发版 |
 | **P4 收敛（可选/远期）** | 非核心仓内能力（如 `stats` dashboard 资产、knowledge 索引引擎的后端替换 seam）评估是否转为内置插件形态；不可信代码的 worker/subprocess 隔离方案单开提案 | — |
 
@@ -214,7 +218,8 @@ dogfood 判定标准：内置功能的接入代码与第三方插件接入代码
 |---|---|---|
 | P0 归属映射表 | ✅ 完成 | `docs/extension-points-map.md`（20 行目标→机制→owner→硬约束 + 判据速查）；`AGENTS.md` Important directories 引用条目 |
 | W0 剥壳 spike | ✅ PASS | 仓外 `/tmp/osac-w0-spike`：17 文件前缀改名 vendoring 脚本（字节级断言）、浏览器端 Core client、live=replay 实测；四项发现已回填 §12.3 |
-| P1a hook chain 地基 | ✅ 完成 | `src/agentruntime/hook_chain.ts`（HookChain/HookScope/HookChainView，KERNEL_RANK 钉死内核节点）+ `hook_chain_test.ts` 9 例（含与两个旧 compose 的四形态 parity）；`session_runtime.ts` buildAgent 装配点迁移，行为零变化 |
+| P1a hook chain 地基 | ✅ 完成 | `src/agentruntime/hook_chain.ts`（HookChain/HookScope/HookChainView，KERNEL_RANK 钉死内核节点，贡献由 Cordis effect 托管）+ `hook_chain_test.ts`；`session_runtime.ts` buildAgent 装配点迁移，行为零变化 |
+| P1a-2 Cordis PluginHost | ✅ 完成（2026-12-14） | `src/plugin/`（PluginHost + `opensacHooks` 服务 + `ctx.use`/`ctx.effect` 集成）+ `host_test.ts`：插件卸载撤销贡献、kernel 节点存活、host 卸载级联、缺依赖 PENDING |
 | P1b agent_manager 装配点迁移 | ⏳ 待做 | `agent_manager.ts:153/170/185` 的同形 compose 迁入同一 chain，两个构造入口共用一条门 |
 | P1c EventHub 观察事件多播 | ⏳ 待做 | canonical `CoreRuntimeEvent` 只读订阅面；fence/policy 保持链首不可绕 |
 | P1d 内置 dogfood + 守卫新规则 | ⏳ 待做 | `src/browser`、mutators 使用点接入 PluginHost；`src/architecture` 增插件边界规则 |
@@ -225,7 +230,7 @@ dogfood 判定标准：内置功能的接入代码与第三方插件接入代码
 
 进度细节（含代码级取舍、踩坑与等价性证明手法）记于 `docs/notes/`：`p1-hook-chain.md`、`w0-webui-vendor-spike.md`。
 
-哲学已同步进 `AGENTS.md`（2026-10-14），供所有协作者对齐：Core philosophy 新增 "Everything is a plugin (discipline, not implementation)" 条目；Architecture notes 新增 hook chain 内核秩/可逆注册条目（含 P1b 迁移状态）；Agents must not 新增四条禁令（不绕过内核秩、不引入 DI/patch 树/可替换 loop、不手抄事件号、vendoring 不追上游）；Important directories 补 `docs/notes/` 条目，Scope note 同步目录清单。
+哲学已同步进 `AGENTS.md`：2026-10-14 新增 "Everything is a plugin (discipline, not implementation)" 与 hook chain 条目；2026-12-14 改为 "Everything is a plugin, on Cordis"，`src/plugin/PluginHost` 成为唯一插件生命周期，禁令改为「不自研插件注册/生命周期、不让 loop 可替换、不绕过内核秩、不手抄事件号、vendoring 不追上游」。
 
 ## 11. 风险与开放问题
 
@@ -300,4 +305,4 @@ opensac 尚无 WebUI（AGENTS.md 标注 planned-not-present），desktop 既定�
 
 ## 13. 一句话总纲
 
-内置组件原地成为第一批"走同一扇门"的插件，新能力默认写成仓外插件走 `sdk/plugin` 公开面；WebUI 按 §12 移植 dsh 的设计 token 与展示结构、接口全部重新对接 opensac Core 协议。学 Cordis 的**纪律**（事件即扩展点、注册即可逆、差异即叠加、可见即可录），不学它的**实现**（DI 容器、patch 树、可替换 loop）；搬它的**皮**（token/primitives/屏幕结构），不换它的**骨**（传输与装配归 opensac 自己）。
+内置组件原地成为第一批"走同一扇门"的插件，新能力默认写成仓外 Cordis 插件走 `sdk/plugin` 公开面；WebUI 按 §12 移植 dsh 的设计 token 与展示结构、接口全部重新对接 opensac Core 协议。插件**生命周期直接用 Cordis**（Fiber、`inject`、`ctx.effect`、热重载）；OpenSAC 只维护扩展点服务与内核边界，不换它的**骨**（Agent loop、执行/持久化、传输与装配仍归 opensac）。

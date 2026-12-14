@@ -15,4 +15,5 @@
 | 文件 | 切片 | 主题 |
 |---|---|---|
 | `p1-hook-chain.md` | P1a | 工具钩子链与可逆注册的设计与等价性证明 |
+| `p1-plugin-host-cordis.md` | P1a-2 | Cordis PluginHost、公开插件 SDK 与 effect 生命周期 |
 | `w0-webui-vendor-spike.md` | W0 | dsh UI 剥壳 spike 与 Core 线契约实测发现 |
