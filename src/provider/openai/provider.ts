@@ -332,7 +332,7 @@ export class Provider extends BaseProvider implements ProviderInterface {
     const model = this.getModel(modelID);
     const messages = this.convertMessages(
       params,
-      this.requiresReasoningContentOnAssistant(model),
+      this.requiresReasoningContentOnAssistant(model, modelID),
     );
     const tools = this.convertTools(params.tools ?? []);
 
@@ -358,54 +358,94 @@ export class Provider extends BaseProvider implements ProviderInterface {
       }
     }
 
-    if (
-      !this.disableReasoning &&
-      params.thinkingLevel !== thinkingOff &&
-      model !== undefined &&
-      model.reasoning
-    ) {
+    if (!this.disableReasoning && model !== undefined && model.reasoning) {
       const format = this.thinkingFormatForModel(model);
-      switch (format) {
-        case "deepseek":
-          reqBody.thinking = { type: "enabled" };
-          if (supportsReasoningEffort(model)) {
-            reqBody.reasoning_effort = deepseekReasoningEffort(
-              params.thinkingLevel,
-            );
-          }
-          break;
-        case "kimi":
-          if (supportsReasoningEffort(model)) {
-            reqBody.reasoning_effort = kimiReasoningEffort(
-              params.thinkingLevel,
-            );
-          }
-          break;
-        case "doubao-seed":
-          if (supportsReasoningEffort(model)) {
-            reqBody.reasoning_effort = doubaoSeedReasoningEffort(
-              params.thinkingLevel,
-            );
-          }
-          break;
-        case "xiaomi":
-          reqBody.thinking = { type: "enabled" };
-          break;
-        case "qwen": {
-          reqBody.enable_thinking = true;
-          const budget = qwenThinkingBudget(params.thinkingLevel);
-          if (budget > 0) reqBody.thinking_budget = budget;
-          break;
+      const effortAllowed = supportsReasoningEffort(model);
+      if (params.thinkingLevel === thinkingOff) {
+        switch (format) {
+          case "deepseek-v4.1":
+            // DeepSeek documents reasoning_effort="none" as the off switch; a
+            // gateway that rejects it falls back to the thinking switch.
+            if (effortAllowed) {
+              reqBody.reasoning_effort =
+                deepSeekV41ReasoningEffort(thinkingOff);
+            } else {
+              reqBody.thinking = { type: "disabled" };
+            }
+            break;
+          case "deepseek":
+          case "thinking-only":
+            // DeepSeek thinks by default, so omitting the switch keeps thinking
+            // on; type=disabled is the documented off switch.
+            reqBody.thinking = { type: "disabled" };
+            break;
+          case "qwen":
+            // Qwen hybrid models default to thinking on.
+            reqBody.enable_thinking = false;
+            break;
+          case "zai":
+            // GLM always reasons and rejects thinking.type=disabled, so an
+            // explicit off leaves the default enabled mode.
+            break;
         }
-        default:
-          if (supportsReasoningEffort(model)) {
-            reqBody.reasoning_effort = openAIReasoningEffort(
-              params.thinkingLevel,
-            );
-            // OpenAI reasoning models reject temperature/top_p.
-            reqBody.temperature = undefined;
-            reqBody.top_p = undefined;
+      } else {
+        switch (format) {
+          case "deepseek":
+            reqBody.thinking = { type: "enabled" };
+            if (effortAllowed) {
+              reqBody.reasoning_effort = deepseekReasoningEffort(
+                params.thinkingLevel,
+              );
+            }
+            break;
+          case "kimi":
+            if (effortAllowed) {
+              reqBody.reasoning_effort = kimiReasoningEffort(
+                params.thinkingLevel,
+              );
+            }
+            break;
+          case "deepseek-v4.1":
+            if (effortAllowed) {
+              reqBody.reasoning_effort = deepSeekV41ReasoningEffort(
+                params.thinkingLevel,
+              );
+            }
+            break;
+          case "doubao-seed":
+            if (effortAllowed) {
+              reqBody.reasoning_effort = doubaoSeedReasoningEffort(
+                params.thinkingLevel,
+              );
+            }
+            break;
+          case "xiaomi":
+            reqBody.thinking = { type: "enabled" };
+            break;
+          case "qwen": {
+            reqBody.enable_thinking = true;
+            const budget = qwenThinkingBudget(params.thinkingLevel);
+            if (budget > 0) reqBody.thinking_budget = budget;
+            break;
           }
+          case "zai":
+            reqBody.thinking = { type: "enabled" };
+            if (effortAllowed) {
+              reqBody.reasoning_effort = glmReasoningEffort(
+                params.thinkingLevel,
+              );
+            }
+            break;
+          default:
+            if (effortAllowed) {
+              reqBody.reasoning_effort = openAIReasoningEffort(
+                params.thinkingLevel,
+              );
+              // OpenAI reasoning models reject temperature/top_p.
+              reqBody.temperature = undefined;
+              reqBody.top_p = undefined;
+            }
+        }
       }
     }
 
@@ -579,6 +619,19 @@ export class Provider extends BaseProvider implements ProviderInterface {
       }
       for (const choice of chunk.choices ?? []) {
         const delta = choice.delta ?? {};
+        if (
+          delta.refusal !== undefined &&
+          delta.refusal !== null &&
+          delta.refusal !== ""
+        ) {
+          state.visibleOutput = true;
+          textContent += delta.refusal;
+          events.push({
+            type: streamTextDelta,
+            textDelta: delta.refusal,
+            metadata: { refusal: true },
+          });
+        }
         if ((delta.content ?? "") !== "") {
           if (splitter !== undefined) {
             const { text, think } = splitter.push(delta.content as string);
@@ -685,13 +738,21 @@ export class Provider extends BaseProvider implements ProviderInterface {
       }
       if (!sawDone && buffer.length > 0 && buffer.startsWith("data: ")) {
         const data = buffer.slice("data: ".length);
-        if (data !== "[DONE]") {
+        if (data === "[DONE]") {
+          sawDone = true;
+        } else {
           const chunk = decodeOpenAIStreamChunk(data);
           if (chunk !== undefined) {
             for (const event of handleChunk(chunk)) yield event;
           }
         }
       }
+    }
+
+    if (!sawDone && stopReason === "") {
+      // A chat-completions stream that ends without [DONE] or a finish reason is
+      // truncated; classify it instead of reporting a clean completion.
+      throw new Error("unexpected EOF: stream ended without a terminal marker");
     }
 
     if (splitter !== undefined) {
@@ -907,7 +968,11 @@ export class Provider extends BaseProvider implements ProviderInterface {
     ) {
       return model.compat.thinkingFormat;
     }
+    if (model !== undefined && isDeepSeekV41Model(model.id)) {
+      return "deepseek-v4.1";
+    }
     if (model !== undefined && isQwenModel(model.id)) return "qwen";
+    if (model !== undefined && isGLMModel(model.id)) return "zai";
     if (model !== undefined && isDoubaoSeedModel(model.id)) {
       return "doubao-seed";
     }
@@ -917,20 +982,20 @@ export class Provider extends BaseProvider implements ProviderInterface {
     return "";
   }
 
-  requiresReasoningContentOnAssistant(model: Model | undefined): boolean {
+  requiresReasoningContentOnAssistant(
+    model: Model | undefined,
+    requestedModelID = "",
+  ): boolean {
     if (model?.compat?.requiresReasoningContentOnAssistant === true) {
       return true;
     }
-    if (model !== undefined) {
-      const modelID = model.id.toLowerCase();
-      if (
-        modelID.includes("kimi") ||
-        modelID === "k3" ||
-        modelID.startsWith("k3-")
-      ) {
-        return true;
-      }
+    // The requested ID is authoritative: aggregator gateways can serve a model
+    // the provider never registered, so getModel returns undefined.
+    let modelID = normalizeModelID(requestedModelID);
+    if (modelID === "" && model !== undefined) {
+      modelID = normalizeModelID(model.id);
     }
+    if (isKimiModel(modelID) || isMiMoModel(modelID)) return true;
     const lowerBaseURL = this.baseURL.toLowerCase();
     return (
       lowerBaseURL.includes("deepseek") ||
@@ -1012,6 +1077,7 @@ export interface OpenAIChoice {
 }
 
 export interface OpenAIDelta {
+  refusal?: string;
   role?: string;
   content?: string;
   reasoning_content?: string | null;
@@ -1179,7 +1245,9 @@ export function toWireChatRequest(
     out["reasoning_effort"] = req.reasoning_effort;
   }
   if (req.thinking !== undefined) out["thinking"] = req.thinking;
-  if (req.enable_thinking === true) out["enable_thinking"] = true;
+  if (req.enable_thinking !== undefined) {
+    out["enable_thinking"] = req.enable_thinking;
+  }
   if (req.thinking_budget !== undefined && req.thinking_budget > 0) {
     out["thinking_budget"] = req.thinking_budget;
   }
@@ -1303,12 +1371,64 @@ export function kimiReasoningEffort(level: ThinkingLevel): string {
 
 export function deepseekReasoningEffort(level: ThinkingLevel): string {
   switch (level) {
+    case thinkingMinimal:
+    case thinkingLow:
+      return "low";
+    case thinkingMedium:
+    case thinkingHigh:
     case thinkingXHigh:
+      return "high";
     case thinkingMax:
       return "max";
     default:
       return "high";
   }
+}
+
+export function deepSeekV41ReasoningEffort(level: ThinkingLevel): string {
+  switch (level) {
+    case thinkingOff:
+      return "none";
+    case thinkingMinimal:
+      return "minimal";
+    case thinkingLow:
+      return "low";
+    case thinkingMedium:
+      return "medium";
+    case thinkingHigh:
+      return "high";
+    case thinkingXHigh:
+      return "xhigh";
+    case thinkingMax:
+      return "max";
+    default:
+      return "medium";
+  }
+}
+
+export function glmReasoningEffort(level: ThinkingLevel): string {
+  switch (level) {
+    case thinkingMinimal:
+    case thinkingLow:
+      return "low";
+    case thinkingMedium:
+    case thinkingHigh:
+    case thinkingXHigh:
+      return "high";
+    case thinkingMax:
+      return "max";
+    default:
+      return "high";
+  }
+}
+
+export function isDeepSeekV41Model(modelID: string): boolean {
+  const lower = modelID.toLowerCase();
+  return lower.includes("deepseek-v4.1") || lower.includes("deepseek-v4-1");
+}
+
+export function isGLMModel(modelID: string): boolean {
+  return modelID.toLowerCase().includes("glm");
 }
 
 export function doubaoSeedReasoningEffort(level: ThinkingLevel): string {
@@ -1348,6 +1468,7 @@ export function qwenThinkingBudget(level: ThinkingLevel): number {
 export function isQwenModel(modelID: string): boolean {
   const lower = modelID.toLowerCase();
   return (
+    lower.includes("qwen3.5") ||
     lower.includes("qwen3.6") ||
     lower.includes("qwen3.7") ||
     lower.includes("qwen3.8")
@@ -1368,6 +1489,35 @@ export function supportsReasoningEffort(model: Model | undefined): boolean {
     return model.compat.supportsReasoningEffort;
   }
   return true;
+}
+
+/** Lowercases and trims a model ID for family heuristics. */
+export function normalizeModelID(modelID: string): string {
+  return modelID.toLowerCase().trim();
+}
+
+/** Matches Kimi/Moonshot IDs, including aggregator namespaces. */
+export function isKimiModel(modelID: string): boolean {
+  const lower = normalizeModelID(modelID);
+  return lower.includes("kimi") || lower === "k3" || lower.startsWith("k3-");
+}
+
+/** Matches Xiaomi MiMo IDs, including aggregator namespaces. */
+export function isMiMoModel(modelID: string): boolean {
+  const lower = normalizeModelID(modelID);
+  if (lower === "") return false;
+  if (
+    lower === "mimo" ||
+    lower.startsWith("mimo-") ||
+    lower.startsWith("mimo/") ||
+    lower.startsWith("mimo:")
+  ) {
+    return true;
+  }
+  for (const prefix of ["/mimo-", "/mimo/", ":mimo-"]) {
+    if (lower.includes(prefix)) return true;
+  }
+  return false;
 }
 
 export function isMaxTokensUnsupportedResponse(body: string): boolean {

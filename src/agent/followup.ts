@@ -39,7 +39,7 @@ export function composeFollowUps(
     if (messages.length > 0) return messages;
     messages = mailbox.drainSteering() ?? [];
     if (messages.length > 0) return messages;
-    if (!mailbox.runningChildrenRunning()) return null;
+    if (!mailbox.runningChildrenRunning()) return mailbox.drainSteering();
 
     const deadline = Date.now() + MEMBER_FOLLOW_UP_WAIT_MAX;
     while (Date.now() < deadline) {
@@ -53,7 +53,7 @@ export function composeFollowUps(
       if (messages.length > 0) return messages;
       messages = mailbox.drainSteering() ?? [];
       if (messages.length > 0) return messages;
-      if (!mailbox.runningChildrenRunning()) return null;
+      if (!mailbox.runningChildrenRunning()) return mailbox.drainSteering();
     }
     return null;
   };

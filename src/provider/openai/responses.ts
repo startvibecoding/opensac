@@ -395,6 +395,8 @@ function decodeResponsesError(value: unknown): ResponsesError | undefined {
 export interface ResponsesProviderHost extends ResponsesConfigHost {
   apiKey: string;
   baseURL: string;
+  /** configured thinking format (set on the Provider instance) */
+  thinkingFormat?: string;
   client: { fetch(input: string | URL, init?: RequestInit): Promise<Response> };
   headers?: Record<string, string>;
   disableReasoning: boolean;
@@ -751,16 +753,21 @@ export function buildResponsesRequest(
     }
   }
 
-  if (
-    !p.disableReasoning &&
-    params.thinkingLevel !== thinkingOff &&
-    model !== undefined &&
-    model.reasoning
-  ) {
-    reqBody.reasoning = {
-      effort: responsesReasoningEffort(params.thinkingLevel),
-      summary: responsesReasoningSummary(p, model),
-    };
+  if (!p.disableReasoning && model !== undefined && model.reasoning) {
+    if (params.thinkingLevel === thinkingOff) {
+      // DeepSeek Responses API defaults to thinking on; explicit "none" is the
+      // documented off switch. Without it an explicit off would silently keep
+      // thinking enabled.
+      const format = responsesThinkingFormat(p, model);
+      if (format === "deepseek" || format === "deepseek-v4.1") {
+        reqBody.reasoning = { effort: "none" };
+      }
+    } else {
+      reqBody.reasoning = {
+        effort: responsesReasoningEffort(params.thinkingLevel),
+        summary: responsesReasoningSummary(p, model),
+      };
+    }
   }
   if (
     p.responsesConfig !== undefined &&
@@ -773,8 +780,12 @@ export function buildResponsesRequest(
   }
 
   // Responses-API reasoning models reject temperature/top_p, and some models
-  // reject sampling parameters entirely (compat flag).
-  if (reqBody.reasoning !== undefined || samplingParamsDisabled(model)) {
+  // reject sampling parameters entirely (compat flag). An explicit "none"
+  // effort means thinking is off, so sampling remains valid.
+  const reasoningActive =
+    reqBody.reasoning !== undefined &&
+    (reqBody.reasoning.effort ?? "") !== "none";
+  if (reasoningActive || samplingParamsDisabled(model)) {
     reqBody.temperature = undefined;
     reqBody.top_p = undefined;
   }
@@ -1283,6 +1294,7 @@ export async function* parseResponsesSSE(
         event.item != null &&
         isHostedResponsesItemType(event.item.type ?? "")
       ) {
+        state.visibleOutput = true;
         yield {
           type: streamHostedItem,
           providerEventType: event.type,
@@ -1421,12 +1433,13 @@ export async function* parseResponsesSSE(
           break;
         case "response.incomplete":
           completed = true;
+          stopReason = "incomplete";
           if (event.response != null) {
             usage = convertResponsesUsage(event.response.usage);
-            stopReason = responseStopReason(event.response.status ?? "");
-            if (stopReason === "") stopReason = "incomplete";
-          } else {
-            stopReason = "incomplete";
+            const reason = event.response.incomplete_details?.reason ?? "";
+            if (reason !== "") {
+              stopReason = reason === "max_output_tokens" ? "length" : reason;
+            }
           }
           break;
         case "response.failed":
@@ -1456,6 +1469,14 @@ export async function* parseResponsesSSE(
   if (decodeErr !== undefined && !isTerminalResponsesEventError(decodeErr)) {
     archiveResponsesTurn(p, params, normalizer);
     throw decodeErr;
+  }
+  if (decodeErr === undefined && !completed) {
+    archiveResponsesTurn(p, params, normalizer);
+    // The Responses stream has its own terminal event; ending without one (or
+    // with a non-terminal error) must be reported as a truncated turn.
+    throw new Error(
+      "unexpected EOF: responses stream ended without a terminal event",
+    );
   }
 
   const toolCalls = normalizer.toolCalls();
@@ -1646,6 +1667,22 @@ export function responsesPromptCacheKey(
   if (modelID === "") return "";
   const base = p.baseURL.replace(/^https:\/\//, "").replace(/^http:\/\//, "");
   return `vibecoding:${base}:${modelID}`;
+}
+
+export function responsesThinkingFormat(
+  p: ResponsesProviderHost,
+  model: Model,
+): string {
+  const configured = (p.thinkingFormat ?? "").trim();
+  if (configured !== "") return configured;
+  const compat = (model.compat?.thinkingFormat ?? "").trim();
+  if (compat !== "") return compat;
+  const lower = model.id.toLowerCase();
+  if (lower.includes("deepseek-v4.1") || lower.includes("deepseek-v4-1")) {
+    return "deepseek-v4.1";
+  }
+  if (p.baseURL.toLowerCase().includes("deepseek")) return "deepseek";
+  return "";
 }
 
 export function responseStopReason(status: string): string {

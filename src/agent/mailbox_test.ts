@@ -172,6 +172,25 @@ test("member mailbox drain clears activity signal", async () => {
   assert(timedOut);
 });
 
+test("member completion carries stop reason and resume hint", () => {
+  const m = createMemberMailbox();
+  m.enqueue(
+    completion({
+      memberId: "child-7",
+      status: "incomplete",
+      stopReason: "max_iterations",
+      payload: "Reviewed parser.",
+    }),
+  );
+  const messages = m.drainSteering();
+  assert(messages !== null);
+  const text = messages[0].content ?? "";
+  assert(text.includes("status: incomplete"));
+  assert(text.includes("stop_reason: max_iterations"));
+  assert(text.includes('subagent_send(handle:"child-7"'));
+  assert(text.includes("Reviewed parser."));
+});
+
 test("member mailbox running predicate", () => {
   const m = createMemberMailbox();
   assert(!m.runningChildrenRunning());

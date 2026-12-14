@@ -589,6 +589,11 @@ export class ResponsesNormalizer {
 
   unsupportedError(): Error | undefined {
     if (this.response.unsupportedItemTypes.length === 0) return undefined;
+    if (this.response.unsupportedItemTypes[0] === "mcp_approval_request") {
+      return new Error(
+        "remote MCP requires approval; approval continuation is unavailable",
+      );
+    }
     return new Error(
       `${errResponsesComputerUseUnsupported.message}: item type ${JSON.stringify(
         this.response.unsupportedItemTypes[0],
@@ -1010,6 +1015,7 @@ export function isUnsupportedResponsesItemType(itemType: string): boolean {
   switch (itemType) {
     case "computer_call":
     case "computer_call_output":
+    case "mcp_approval_request":
       return true;
     default:
       return false;

@@ -263,6 +263,7 @@ test("moark/gitee model maxTokens table", () => {
     "qwen3.7-plus": 65536,
     "minimax-m2.7": 131072,
     "minimax-m3": 128000,
+    "MiniMax-M4": 262144,
     "mimo-v2.5-pro": 131072,
     "gemma-4-26b-a4b-it": 32768,
     "deepseek-v4-flash": 384000,

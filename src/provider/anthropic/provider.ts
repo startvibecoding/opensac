@@ -48,6 +48,7 @@ import {
   streamDone,
   streamError,
   type StreamEvent,
+  streamReplayBlock,
   streamRetry,
   streamStart,
   streamTextDelta,
@@ -115,7 +116,10 @@ interface AnthropicCacheControl {
 interface AnthropicContentBlock {
   type: string;
   text?: string;
+  /** Pointer semantics in Go: an empty thinking block must still be emitted. */
   thinking?: string;
+  /** opaque payload for redacted_thinking blocks */
+  data?: string;
   signature?: string;
   source?: AnthropicImage;
   id?: string;
@@ -243,6 +247,8 @@ function decodeAnthropicContentBlock(
   if (id !== undefined) block.id = id;
   const name = optString(rec, "name");
   if (name !== undefined) block.name = name;
+  const data = optString(rec, "data");
+  if (data !== undefined) block.data = data;
   const input = asJsonRecord(rec["input"]);
   if (input !== undefined) block.input = input;
   return block;
@@ -449,11 +455,35 @@ export class Provider extends BaseProvider implements ProviderInterface {
               effort: anthropicAdaptiveEffort(params.thinkingLevel),
             };
           } else {
+            if (maxTokens <= 1024) {
+              yield {
+                type: streamError,
+                error: new Error(
+                  `manual thinking requires max_tokens above 1024 (got ${maxTokens})`,
+                ),
+              };
+              return;
+            }
             reqBody.thinking = {
               type: "enabled",
-              budget_tokens: thinkingBudget(params.thinkingLevel),
+              budget_tokens: Math.min(
+                thinkingBudget(params.thinkingLevel),
+                maxTokens - 1,
+              ),
             };
           }
+      }
+    } else if (
+      params.thinkingLevel === thinkingOff &&
+      model !== undefined &&
+      model.reasoning
+    ) {
+      // Adaptive third-party models (MiniMax) and DeepSeek-compatible endpoints
+      // think by default when the field is omitted, so honor an explicit off
+      // with the documented disabled switch.
+      const format = this.thinkingFormatForModel(model);
+      if (format === "deepseek" || format === "adaptive") {
+        reqBody.thinking = { type: "disabled" };
       }
     }
 
@@ -638,6 +668,8 @@ export class Provider extends BaseProvider implements ProviderInterface {
     let textContent = "";
     let reasonContent = "";
     let thinkSignature = "";
+    let blockThinking = "";
+    let messageStopped = false;
     const toolCalls: ToolCallBlock[] = [];
     const toolCallBuffers = new Map<number, string>();
     const toolCallInitial = new Map<number, string>();
@@ -659,6 +691,9 @@ export class Provider extends BaseProvider implements ProviderInterface {
       if (event === undefined) return true;
 
       switch (event.type) {
+        case "message_stop":
+          messageStopped = true;
+          break;
         case "message_start":
           if (event.message?.usage !== undefined) {
             const u = event.message.usage;
@@ -681,6 +716,16 @@ export class Provider extends BaseProvider implements ProviderInterface {
         case "content_block_start":
           if (event.content_block !== undefined) {
             currentBlockType = event.content_block.type;
+            if (currentBlockType === "redacted_thinking") {
+              state.visibleOutput = true;
+              pending.push({
+                type: streamReplayBlock,
+                replayBlock: {
+                  type: currentBlockType,
+                  data: event.content_block.data ?? "",
+                },
+              });
+            }
             if (event.content_block.type === "tool_use") {
               state.visibleOutput = true;
               toolCallIndex = toolCalls.length;
@@ -710,6 +755,7 @@ export class Provider extends BaseProvider implements ProviderInterface {
               state.visibleOutput = true;
               const delta = event.delta.thinking ?? "";
               reasonContent += delta;
+              blockThinking += delta;
               pending.push({ type: streamThinkDelta, thinkDelta: delta });
               break;
             }
@@ -736,6 +782,17 @@ export class Provider extends BaseProvider implements ProviderInterface {
               type: streamThinkSignature,
               thinkSignature,
             });
+            // Preserve the signed thinking block exactly as streamed so a
+            // continuation can replay it; reconstructing it from the accumulated
+            // deltas loses provider-specific block boundaries.
+            pending.push({
+              type: streamReplayBlock,
+              replayBlock: {
+                type: "thinking",
+                thinking: blockThinking,
+                signature: thinkSignature,
+              },
+            });
             thinkSignature = "";
           }
           if (
@@ -757,6 +814,7 @@ export class Provider extends BaseProvider implements ProviderInterface {
             pending.push({ type: streamToolCall, toolCall: call });
           }
           toolCallIndex = -1;
+          blockThinking = "";
           break;
         case "message_delta":
           if (
@@ -787,7 +845,9 @@ export class Provider extends BaseProvider implements ProviderInterface {
             // message_start. Only update values if they haven't been set yet (to
             // avoid overwriting with partial values).
             const u = event.usage;
-            if ((u.output_tokens ?? 0) > 0 && acc.usage.output === 0) {
+            // Some proxies replace the initial usage in message_delta with the
+            // authoritative output count; refresh it whenever it is present.
+            if ((u.output_tokens ?? 0) > 0) {
               acc.usage.output = u.output_tokens ?? 0;
             }
             if ((u.input_tokens ?? 0) > 0 && acc.usage.input === 0) {
@@ -882,6 +942,12 @@ export class Provider extends BaseProvider implements ProviderInterface {
         state.visibleOutput = true;
         yield { type: streamUsage, usage: finalUsage };
       }
+      if (!messageStopped) {
+        // A stream that ends without its terminal marker is a truncated turn; a
+        // clean end must not be reported as a normal completion so the agent can
+        // classify and retry it.
+        throw new Error("unexpected EOF: stream ended without message_stop");
+      }
       yield { type: streamDone, stopReason };
     } finally {
       debugCompleteResponse({
@@ -936,6 +1002,9 @@ export class Provider extends BaseProvider implements ProviderInterface {
                 thinking: c.thinking ?? "",
                 signature: c.signature ?? "",
               };
+              break;
+            case "redacted_thinking":
+              block = { type: c.type, data: c.data ?? "" };
               break;
             case "toolCall":
               if (c.toolCall !== undefined) {
@@ -1062,7 +1131,7 @@ export class Provider extends BaseProvider implements ProviderInterface {
       if (t.kind === "hosted") {
         const toolType = hostedToolType(t.providerType ?? "", t.name);
         if (toolType === "") continue;
-        result.push({ type: toolType });
+        result.push({ type: toolType, name: t.name });
         continue;
       }
       const tool: AnthropicTool = {
@@ -1206,7 +1275,14 @@ export function anthropicToolChoiceFor(
 
 function deepseekReasoningEffort(level: ThinkingLevel): string {
   switch (level) {
+    case thinkingMinimal:
+    case thinkingLow:
+      return "low";
+    case thinkingMedium:
+    case thinkingHigh:
     case thinkingXHigh:
+      return "high";
+    case thinkingMax:
       return "max";
     default:
       return "high";

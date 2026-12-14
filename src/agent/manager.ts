@@ -42,6 +42,8 @@ export interface ManagedAgentStatus {
   memberEmoji: string;
   memberRole: string;
   state: string;
+  /** terminal stop reason reported by the run, when any */
+  stopReason: string;
   result: string;
   error: string;
   startedAt?: Date;
@@ -202,6 +204,7 @@ export class AgentManager {
       memberEmoji: "",
       memberRole: "",
       state: "ready",
+      stopReason: "",
       result: "",
       error: "",
       startedAt: now,
@@ -280,6 +283,7 @@ export class AgentManager {
       memberEmoji: opts.memberEmoji ?? "",
       memberRole: opts.memberRole ?? "",
       state: "ready",
+      stopReason: "",
       result: "",
       error: "",
       startedAt: now,
@@ -430,6 +434,7 @@ export class AgentManager {
       memberEmoji: "",
       memberRole: "",
       state: "",
+      stopReason: "",
       result: "",
       error: "",
     };
@@ -465,26 +470,26 @@ export class AgentManager {
   }
 
   /** Records successful completion and the last reported result. */
-  markDone(id: AgentID, result: string): void {
-    this.updateStatus(id, "done", result, "");
+  markDone(id: AgentID, result: string, stopReason = ""): void {
+    this.updateStatus(id, "done", result, "", stopReason);
   }
 
   /** Records that an agent stopped before completing its objective. */
-  markIncomplete(id: AgentID, err: Error | undefined): void {
-    this.updateStatus(id, "incomplete", "", err?.message ?? "");
+  markIncomplete(id: AgentID, err: Error | undefined, stopReason = ""): void {
+    this.updateStatus(id, "incomplete", "", err?.message ?? "", stopReason);
   }
 
   /** Records an agent failure. */
-  markError(id: AgentID, err: Error | undefined): void {
-    this.updateStatus(id, "error", "", err?.message ?? "");
+  markError(id: AgentID, err: Error | undefined, stopReason = ""): void {
+    this.updateStatus(id, "error", "", err?.message ?? "", stopReason);
   }
 
   /**
    * Records that an agent's run was canceled (user abort, timeout, or context
    * cancellation). Canceled is a terminal state distinct from error.
    */
-  markCanceled(id: AgentID, err: Error | undefined): void {
-    this.updateStatus(id, "canceled", "", err?.message ?? "");
+  markCanceled(id: AgentID, err: Error | undefined, stopReason = ""): void {
+    this.updateStatus(id, "canceled", "", err?.message ?? "", stopReason);
   }
 
   private updateStatus(
@@ -492,6 +497,7 @@ export class AgentManager {
     state: string,
     result: string,
     errMsg: string,
+    stopReason = "",
   ): void {
     const st: ManagedAgentStatus = this.statuses.get(id) ?? {
       id,
@@ -502,6 +508,7 @@ export class AgentManager {
       memberEmoji: "",
       memberRole: "",
       state: "",
+      stopReason: "",
       result: "",
       error: "",
     };
@@ -517,6 +524,9 @@ export class AgentManager {
       return;
     }
     st.state = state;
+    // A new run resets the previous turn's stop reason.
+    if (state === "running") st.stopReason = "";
+    if (stopReason !== "") st.stopReason = stopReason;
     if (result !== "") st.result = result;
     if (errMsg !== "") st.error = errMsg;
     st.updatedAt = new Date();

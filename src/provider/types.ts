@@ -17,10 +17,12 @@ export interface CacheControl {
 
 /** ContentBlock represents a block of content in a message. */
 export interface ContentBlock {
-  /** "text", "image", "file", "thinking", "toolCall" */
+  /** "text", "image", "file", "thinking", "toolCall", "redacted_thinking" */
   type: string;
   text?: string;
   thinking?: string;
+  /** opaque payload for provider-specific blocks such as redacted_thinking */
+  data?: string;
   /** required for thinking block replay */
   signature?: string;
   image?: ImageContent;
@@ -529,6 +531,7 @@ export const streamDone: StreamEventType = 6; // Stream completed
 export const streamError: StreamEventType = 7; // Error occurred
 export const streamHostedItem: StreamEventType = 8; // Hosted Responses item lifecycle
 export const streamRetry: StreamEventType = 9; // Retry attempt in progress
+export const streamReplayBlock: StreamEventType = 10; // Provider block to replay
 
 /** StreamEvent represents a single event from a streaming response. */
 export interface StreamEvent {
@@ -539,6 +542,8 @@ export interface StreamEvent {
   thinkDelta?: string;
   /** for StreamThinkSignature */
   thinkSignature?: string;
+  /** for StreamReplayBlock: a provider block preserved for turn replay */
+  replayBlock?: ContentBlock;
   /** for STREAM_TOOL_CALL */
   toolCall?: ToolCallBlock;
   /** for StreamHostedItem */

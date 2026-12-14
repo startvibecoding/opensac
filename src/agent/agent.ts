@@ -121,6 +121,7 @@ import {
   streamDone,
   streamError,
   streamHostedItem,
+  streamReplayBlock,
   streamRetry,
   streamTextDelta,
   streamThinkDelta,
@@ -223,6 +224,7 @@ import {
   maxContentRejectionStages,
   streamRecoveryRetryDelay,
   stripImagesFromMessage,
+  stripUnsupportedMedia,
   waitForStreamRecoveryRetry,
 } from "./agent_context.ts";
 import {
@@ -982,7 +984,8 @@ export class Agent {
   /** Builds the provider request messages including the session context. */
   buildRequestMessages(sessionContextMsg: Message): Message[] {
     const allMessages: Message[] = [sessionContextMsg, ...this.#messages];
-    return repairDanglingToolCalls(allMessages);
+    const repaired = repairDanglingToolCalls(allMessages);
+    return stripUnsupportedMedia(repaired, this.config.model);
   }
 
   /**
@@ -2156,10 +2159,24 @@ export class Agent {
         },
       );
       removeListeners();
-      const firstKeptEntryId =
-        result.firstKeptIndex >= 0 && result.firstKeptIndex < msgIds.length
-          ? msgIds[result.firstKeptIndex]
-          : "";
+      if (controller.signal.aborted) {
+        const canceled = abortErrorFrom(controller.signal);
+        this.sendEvent(ch, {
+          type: EVENT_COMPACTION_END,
+          statusMessage: "Context compaction canceled",
+          stopReason: "canceled",
+        });
+        return canceled;
+      }
+      let firstKeptEntryId = "";
+      if (result.firstKeptIndex >= 0) {
+        for (const id of msgIds.slice(result.firstKeptIndex)) {
+          if (id !== "") {
+            firstKeptEntryId = id;
+            break;
+          }
+        }
+      }
       const summaryMsg = createSystemInjectedUserMessage(result.summary);
       const keptMessages = cloneMessagesWithoutUsage(
         msgs.slice(result.firstKeptIndex),
@@ -2236,11 +2253,19 @@ export class Agent {
     });
     const err = await this.compact(ctx, ch, true);
     if (err !== undefined) {
+      if (ctx.signal?.aborted === true || this.aborted()) {
+        // Cancellation is not a context problem: keep the live history intact.
+        return true;
+      }
+      if (!isContextOverflowError(err)) {
+        // An unrelated compaction failure must not silently discard history.
+        return false;
+      }
       this.sendEvent(ch, {
         type: EVENT_STATUS,
-        statusMessage: `Context compaction failed (${err.message}); dropping oldest messages to fit the context window...`,
+        statusMessage: `Summary request exceeded the context window (${err.message}); reducing history while preserving the current user request...`,
       });
-      this.truncateHistoryForOverflow(ch);
+      return this.truncateHistoryForOverflow(ch);
     }
     return true;
   }
@@ -2381,6 +2406,7 @@ export class Agent {
     textContent: string,
     thinkContent: string,
     thinkSignature: string,
+    replayBlocks: ContentBlock[],
     toolCalls: ToolCallBlock[],
     cause: Error | undefined,
   ): Promise<boolean> {
@@ -2401,8 +2427,12 @@ export class Agent {
     if (!streamTimeout && !isRetryable(cause, 0)) return false;
     state.streamFailureRetries += 1;
 
-    const partialContents: ContentBlock[] = [];
-    if (thinkContent !== "" && thinkSignature !== "") {
+    const partialContents: ContentBlock[] = [...replayBlocks];
+    if (
+      replayBlocks.length === 0 &&
+      thinkContent !== "" &&
+      thinkSignature !== ""
+    ) {
       partialContents.push({
         type: "thinking",
         thinking: thinkContent,
@@ -2455,10 +2485,10 @@ export class Agent {
    * Drops the oldest messages, cutting only at user/assistant turn boundaries,
    * until the estimated request fits a safe share of the context budget.
    */
-  truncateHistoryForOverflow(ch: EventSink): void {
+  truncateHistoryForOverflow(ch: EventSink): boolean {
     const msgs = [...this.#messages];
     const msgIds = [...this.#messageIds];
-    if (msgs.length === 0) return;
+    if (msgs.length === 0) return false;
     const estimator = resolveTokenEstimator(
       this.config.compactionSettings ?? emptyCompactionSettings,
       this.config.model ?? null,
@@ -2469,9 +2499,9 @@ export class Agent {
       this.#frozenToolDefs,
       estimator,
     );
-    let target = 0;
-    const [budget, , , ok] = this.requestTokenBudget();
-    if (ok) target = Math.trunc(budget * 0.6);
+    const [budget, reserve, contextWindow, hasBudget] =
+      this.requestTokenBudget();
+    const target = Math.trunc(budget * 0.6);
     const fits = (candidate: Message[]): boolean =>
       target > 0 &&
       estimateChatRequestTokens(
@@ -2480,8 +2510,13 @@ export class Agent {
         this.#frozenToolDefs,
         estimator,
       ) <= target;
+
+    // Candidate cuts start at user/assistant messages only (never at a tool
+    // result). When a session is attached, the first kept message must have an
+    // entry ID so the cut can be persisted and replayed consistently.
     let cut = -1;
-    for (let i = 1; i < msgs.length; i++) {
+    const lastUser = lastUserTurnIndex(msgs);
+    for (let i = 1; i <= lastUser; i++) {
       if (msgs[i].role !== "user" && msgs[i].role !== "assistant") continue;
       if (
         this.config.session !== undefined &&
@@ -2489,25 +2524,29 @@ export class Agent {
       ) {
         continue;
       }
-      if (fits(msgs.slice(i))) {
-        cut = i;
-        break;
-      }
+      cut = i;
+      if (fits(msgs.slice(i))) break;
     }
     if (cut < 0) {
-      for (let i = msgs.length - 1; i >= 1; i--) {
-        if (msgs[i].role !== "user" && msgs[i].role !== "assistant") continue;
-        if (
-          this.config.session !== undefined &&
-          (i >= msgIds.length || msgIds[i] === "")
-        ) {
-          continue;
-        }
-        cut = i;
-        break;
+      if (!hasBudget) return false;
+      // The current user request and its tool exchange must survive; reduce an
+      // oversized tool result instead of dropping the newest turn.
+      const toolName = this.replaceLargestToolResultForContext(
+        tokensBefore,
+        budget,
+        contextWindow,
+        reserve,
+      );
+      if (toolName === undefined) return false;
+      if (toolName !== "") {
+        this.sendEvent(ch, {
+          type: EVENT_STATUS,
+          statusMessage: `Context recovery: replaced the largest ${toolName} result after provider context overflow`,
+        });
       }
+      return true;
     }
-    if (cut < 0) return;
+
     const kept = cloneMessagesWithoutUsage(msgs.slice(cut));
     const note = `[Context recovery] The provider rejected the request for exceeding the context window and automatic summarization failed, so ${cut} older messages were dropped without a summary to recover. Earlier context is no longer available.`;
     const newMessages = [createSystemInjectedUserMessage(note), ...kept];
@@ -2537,6 +2576,7 @@ export class Agent {
       type: EVENT_STATUS,
       statusMessage: `Context recovery: dropped ${cut} oldest messages after provider context overflow`,
     });
+    return true;
   }
 
   // --- Responses remote state ---------------------------------------------
@@ -3491,6 +3531,8 @@ export class Agent {
       let warningIssued = false;
       let contextPressureFired = false;
       let budgetPressureFired = false;
+      const partialHandoff = "[PARTIAL_HANDOFF]";
+      let handoffRequested = false;
       let escalated = false;
       let recoveryAttempts = 0;
       const maxStreamTimeoutRetries = 0;
@@ -3555,6 +3597,19 @@ export class Agent {
           return;
         }
 
+        if (
+          this.#parentId !== "" &&
+          limit > 0 &&
+          i === limit - 1 &&
+          !handoffRequested
+        ) {
+          handoffRequested = true;
+          this.injectTransientMessage(
+            createSystemInjectedUserMessage(
+              `This is the final iteration of your delegated run. Report confirmed results, evidence, and any remaining work to your parent. If work remains, start your response with ${partialHandoff} and describe the remaining work.`,
+            ),
+          );
+        }
         this.sendEvent(ch, { type: EVENT_TURN_START });
         let truncated = false;
 
@@ -3584,6 +3639,9 @@ export class Agent {
           const err =
             thrown instanceof Error ? thrown : new Error(String(thrown));
           if (await this.tryRecoverContextOverflow(runCtx, ch, state, err)) {
+            // Recovering the context must not consume the logical iteration: the
+            // retry resumes the same turn with the reduced request.
+            i--;
             continue;
           }
           this.#emitRunFinished(
@@ -3681,6 +3739,9 @@ export class Agent {
         let textContent = "";
         let thinkContent = "";
         let thinkSignature = "";
+        const replayBlocks: ContentBlock[] = [];
+        let hostedCallID = "";
+        let hostedCallSeen = false;
         const toolCalls: ToolCallBlock[] = [];
         const toolCallIds = new Set<string>();
         let usage: Usage | undefined;
@@ -3710,8 +3771,15 @@ export class Agent {
               case streamThinkSignature:
                 thinkSignature = event.thinkSignature ?? "";
                 break;
+              case streamReplayBlock:
+                if (event.replayBlock !== undefined) {
+                  replayBlocks.push(cloneContentBlock(event.replayBlock));
+                }
+                break;
               case streamHostedItem:
                 if (event.hostedItem !== undefined) {
+                  hostedCallSeen = true;
+                  hostedCallID = event.hostedItem.id ?? "";
                   this.sendEvent(ch, {
                     type: EVENT_HOSTED_ITEM,
                     hostedItem: event.hostedItem,
@@ -3835,6 +3903,31 @@ export class Agent {
               streamErr,
             );
           }
+          if (hostedCallSeen) {
+            // A hosted tool item may already have executed remotely; replaying or
+            // blindly retrying could duplicate a side effect.
+            const uncertain = new Error(
+              `provider stream failed after hosted tool item ${JSON.stringify(
+                hostedCallID,
+              )}; execution outcome uncertain: ${streamErr.message}`,
+            );
+            this.#emitRunFinished(
+              ch,
+              TASK_FAILED,
+              "error",
+              uncertain,
+              usage,
+              undefined,
+            );
+            ch({
+              type: EVENT_ERROR,
+              error: uncertain,
+              stopReason: "error",
+              responseStateFailureClass: failureClass,
+            });
+            ch(this.agentEndEvent());
+            return;
+          }
           if (!responsesReplayFallback && responseState.remoteStateActive) {
             const fallbackProvider = responseStateFallbackOf(provider);
             if (
@@ -3899,6 +3992,7 @@ export class Agent {
               textContent,
               thinkContent,
               thinkSignature,
+              replayBlocks,
               toolCalls,
               streamErr,
             ))
@@ -3962,17 +4056,26 @@ export class Agent {
             recoveryAttempts < maxOutputRecoveryAttempts
           ) {
             recoveryAttempts++;
-            if (textContent !== "" || thinkContent !== "") {
-              const partialContents: ContentBlock[] = [];
-              if (thinkContent !== "") {
-                partialContents.push({
-                  type: "thinking",
-                  thinking: thinkContent,
-                  signature: thinkSignature,
-                });
+            if (
+              textContent !== "" ||
+              thinkContent !== "" ||
+              replayBlocks.length > 0
+            ) {
+              let partialContents: ContentBlock[] = replayBlocks;
+              if (replayBlocks.length === 0 && thinkContent !== "") {
+                partialContents = [
+                  {
+                    type: "thinking",
+                    thinking: thinkContent,
+                    signature: thinkSignature,
+                  },
+                ];
               }
               if (textContent !== "") {
-                partialContents.push({ type: "text", text: textContent });
+                partialContents = [
+                  ...partialContents,
+                  { type: "text", text: textContent },
+                ];
               }
               const partial = createAssistantMessage(partialContents);
               this.#messages = [...this.#messages, partial];
@@ -4049,8 +4152,8 @@ export class Agent {
         }
         emptyResponseRetries = 0;
 
-        const contents: ContentBlock[] = [];
-        if (thinkContent !== "") {
+        const contents: ContentBlock[] = [...replayBlocks];
+        if (replayBlocks.length === 0 && thinkContent !== "") {
           contents.push({
             type: "thinking",
             thinking: thinkContent,
@@ -4159,7 +4262,9 @@ export class Agent {
           }
         }
 
-        if (textContent !== "") {
+        // Either user-facing text or reasoning output is progress; only silent
+        // tool-only turns count toward the loop guard.
+        if (textContent.trim() !== "" || thinkContent.trim() !== "") {
           consecutiveNoText = 0;
           warningIssued = false;
         }
@@ -4208,6 +4313,15 @@ export class Agent {
             });
             ch(this.agentEndEvent());
             return;
+          }
+          if (
+            handoffRequested &&
+            textContent.trim().startsWith(partialHandoff)
+          ) {
+            // The delegated agent signalled remaining work on its final
+            // iteration: end the run as incomplete/max_iterations so the lead can
+            // resume the same handle instead of reporting success.
+            break;
           }
           this.#emitRunFinished(
             ch,
@@ -4304,7 +4418,7 @@ export class Agent {
           state.toolArgumentNotices = [];
         }
 
-        if (textContent === "") {
+        if (textContent.trim() === "" && thinkContent.trim() === "") {
           consecutiveNoText++;
           let threshold =
             consecutiveNoText >= maxConsecutiveNoText && !warningIssued
@@ -4314,7 +4428,7 @@ export class Agent {
           if (consecutiveNoText >= threshold) {
             if (!warningIssued) {
               const warningMsg = createUserMessage(
-                `[System] You have been making tool calls for ${consecutiveNoText} consecutive turns without any text response. Please explain what you are doing and whether you are stuck. If you are making progress, briefly describe your current task and continue. If you are truly stuck, please stop and explain the issue.`,
+                `[System] You have been making tool calls for ${consecutiveNoText} consecutive turns without any text or reasoning output. Please explain what you are doing and whether you are stuck. If you are making progress, briefly describe your current task and continue. If you are truly stuck, please stop and explain the issue.`,
               );
               this.sendEvent(ch, {
                 type: EVENT_MESSAGE_START,
@@ -4358,7 +4472,7 @@ export class Agent {
               consecutiveNoText = 0;
             } else {
               const err = new Error(
-                `agent appears stuck: ${consecutiveNoText} consecutive turns without text output after warning`,
+                `agent appears stuck: ${consecutiveNoText} consecutive turns without text or reasoning output after warning`,
               );
               this.#emitRunFinished(
                 ch,

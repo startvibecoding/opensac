@@ -26,6 +26,8 @@ export interface MemberCompletion {
   memberId: string;
   displayName: string;
   status: string; // "done" | "error" | "canceled" | "incomplete" | "question"
+  /** terminal stop reason reported by the child run, when any */
+  stopReason: string;
   payload: string;
   questionId: string;
   options: string[];
@@ -38,6 +40,7 @@ export function createMemberCompletion(): MemberCompletion {
     memberId: "",
     displayName: "",
     status: "",
+    stopReason: "",
     payload: "",
     questionId: "",
     options: [],
@@ -190,6 +193,18 @@ function formatMemberCompletion(c: MemberCompletion): string {
     b += `member: ${c.memberId}\n`;
   }
   b += `status: ${c.status}\n`;
+  if (c.stopReason !== "") {
+    b += `stop_reason: ${c.stopReason}\n`;
+  }
+  if (
+    c.status === MEMBER_STATUS_INCOMPLETE &&
+    c.stopReason === "max_iterations" &&
+    c.memberId !== ""
+  ) {
+    b += `如需继续，使用 subagent_send(handle:${JSON.stringify(
+      c.memberId,
+    )}, message:\u2026) 指定剩余工作。\n`;
+  }
   b += "payload:\n";
   if (c.status === MEMBER_STATUS_ERROR) {
     b += truncateMemberPayload(c.payload, memberErrorPayloadRunes);

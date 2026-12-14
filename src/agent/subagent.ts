@@ -392,7 +392,7 @@ export class SubAgentSpawnTool implements Tool {
           type: "string",
           enum: ["plan", "agent", "yolo", "os"],
           description:
-            "Sub-agent execution mode. Defaults to the parent agent's mode; if unavailable, falls back to 'yolo'.",
+            "Sub-agent execution mode. Defaults to the parent mode (fallback: yolo). An agent request under yolo inherits yolo, subject to member capability limits.",
         },
         work_dir: {
           type: "string",
@@ -440,7 +440,12 @@ export class SubAgentSpawnTool implements Tool {
     }
 
     const parentMode = parentModeFromToolContext(ctx);
-    const requestedMode = stringParam(params, "mode");
+    let requestedMode = stringParam(params, "mode");
+    // An explicit agent-mode request under a yolo parent inherits yolo; member
+    // capability limits still apply once the member is resolved.
+    if (parentMode === "yolo" && requestedMode === "agent") {
+      requestedMode = "";
+    }
     let mode = requestedMode;
     if (memberDef !== undefined) {
       mode = resolveMemberMode(parentMode ?? "", requestedMode, memberDef);
@@ -559,17 +564,19 @@ export class SubAgentSpawnTool implements Tool {
           switch (e.type) {
             case eventRunFinished: {
               const runErr = terminalRunError(a, run, e.status);
-              this.applyTerminal(a, e.status, runErr);
+              const stopReason = e.stopReason ?? "";
+              this.applyTerminal(a, e.status, runErr, stopReason);
               notifier.notify(
                 terminalMemberStatus(e.status),
                 memberTerminalPayload(runErr, a),
+                stopReason,
               );
               break;
             }
             case eventDone: {
               const response = lastAssistantResponse(a);
-              this.manager.markDone(a.id(), response);
-              notifier.notify(MEMBER_STATUS_DONE, response);
+              this.manager.markDone(a.id(), response, e.stopReason ?? "");
+              notifier.notify(MEMBER_STATUS_DONE, response, e.stopReason ?? "");
               break;
             }
             case eventError: {
@@ -579,10 +586,11 @@ export class SubAgentSpawnTool implements Tool {
                 run.canceled(),
                 e.error ?? new Error("sub-agent run failed"),
               );
-              this.manager.markError(a.id(), runErr);
+              this.manager.markError(a.id(), runErr, e.stopReason ?? "");
               notifier.notify(
                 MEMBER_STATUS_ERROR,
                 memberTerminalPayload(runErr, a),
+                e.stopReason ?? "",
               );
               break;
             }
@@ -623,19 +631,20 @@ export class SubAgentSpawnTool implements Tool {
     a: AgentAdapter,
     status: TaskStatus | undefined,
     runErr: Error | undefined,
+    stopReason = "",
   ): void {
     switch (status) {
       case taskFailed:
-        this.manager.markError(a.id(), runErr);
+        this.manager.markError(a.id(), runErr, stopReason);
         break;
       case taskIncomplete:
-        this.manager.markIncomplete(a.id(), runErr);
+        this.manager.markIncomplete(a.id(), runErr, stopReason);
         break;
       case taskCanceled:
-        this.manager.markCanceled(a.id(), runErr);
+        this.manager.markCanceled(a.id(), runErr, stopReason);
         break;
       default:
-        this.manager.markDone(a.id(), lastAssistantResponse(a));
+        this.manager.markDone(a.id(), lastAssistantResponse(a), stopReason);
     }
   }
 }
@@ -733,7 +742,7 @@ export class DelegateSubAgentTool implements Tool {
           type: "string",
           enum: ["plan", "agent", "yolo", "os"],
           description:
-            "Sub-agent execution mode. Defaults to the parent agent's mode; if unavailable, falls back to 'yolo'.",
+            "Sub-agent execution mode. Defaults to the parent mode (fallback: yolo). An agent request under yolo inherits yolo, subject to member capability limits.",
         },
         work_dir: {
           type: "string",
@@ -981,6 +990,9 @@ export class SubAgentStatusTool implements Tool {
       message_count: messageCount,
     };
     if (lastResponse !== "") result["last_response"] = lastResponse;
+    if (st !== undefined && st.stopReason !== "") {
+      result["stop_reason"] = st.stopReason;
+    }
     if (st !== undefined && st.error !== "") result["error"] = st.error;
     if (st?.updatedAt !== undefined) {
       result["updated_at"] = st.updatedAt.toISOString();
@@ -1060,32 +1072,45 @@ export class SubAgentSendTool implements Tool {
             forwardMemberQuestion(this.manager, sink, a.id(), e, undefined);
           }
           switch (e.type) {
-            case eventRunFinished:
+            case eventRunFinished: {
+              const stopReason = e.stopReason ?? "";
               switch (e.status) {
                 case taskFailed:
                   this.manager.markError(
                     a.id(),
                     terminalRunError(a, run, e.status),
+                    stopReason,
                   );
                   break;
                 case taskIncomplete:
                   this.manager.markIncomplete(
                     a.id(),
                     terminalRunError(a, run, e.status),
+                    stopReason,
                   );
                   break;
                 case taskCanceled:
                   this.manager.markCanceled(
                     a.id(),
                     terminalRunError(a, run, e.status),
+                    stopReason,
                   );
                   break;
                 default:
-                  this.manager.markDone(a.id(), lastAssistantResponse(a));
+                  this.manager.markDone(
+                    a.id(),
+                    lastAssistantResponse(a),
+                    stopReason,
+                  );
               }
               break;
+            }
             case eventDone:
-              this.manager.markDone(a.id(), lastAssistantResponse(a));
+              this.manager.markDone(
+                a.id(),
+                lastAssistantResponse(a),
+                e.stopReason ?? "",
+              );
               break;
             case eventError:
               this.manager.markError(
@@ -1096,6 +1121,7 @@ export class SubAgentSendTool implements Tool {
                   run.canceled(),
                   e.error ?? new Error("sub-agent run failed"),
                 ),
+                e.stopReason ?? "",
               );
               break;
           }
@@ -1273,13 +1299,14 @@ export class memberNotifier {
     this.displayName = displayName;
   }
 
-  notify(status: string, payload: string): void {
+  notify(status: string, payload: string, stopReason = ""): void {
     if (this.mailbox === undefined || this.notified) return;
     this.notified = true;
     const completion: MemberCompletion = createMemberCompletion();
     completion.memberId = this.memberID;
     completion.displayName = this.displayName;
     completion.status = status;
+    completion.stopReason = stopReason;
     completion.payload = payload;
     this.mailbox.enqueue(completion);
   }

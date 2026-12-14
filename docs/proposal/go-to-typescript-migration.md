@@ -4828,3 +4828,59 @@ deno task test     # deno test -A
 ```
 
 Each ported package ships its Go tests translated to `Deno.test`.
+
+### Ledger entry — 2026-12-14 upstream fix sync (`/home/free/src/mothx`)
+
+Reviewed the Go tree against the 2026-10-14 port snapshot and synced the
+highest-risk correctness fixes that have a TypeScript counterpart in this
+repository:
+
+- **`7e2de83d` provider stream terminal handling + replay blocks.** Anthropic
+  now requires `message_stop`, OpenAI chat requires `[DONE]` or a finish reason,
+  and the Responses stream requires a terminal event; a stream that ends early
+  is reported as `unexpected EOF` instead of a clean completion. Signed and
+  redacted thinking blocks are preserved as `streamReplayBlock` and replayed
+  into tool continuations. Also ported: manual thinking-budget clamping
+  (`max_tokens` must exceed 1024), authoritative `message_delta` output usage,
+  refusal deltas, hosted web-search option replacement, MCP-approval rejection,
+  and hosted-item uncertainty terminalization in the Agent loop.
+- **`0c3087aa` context-overflow and media-input hardening.** Overflow recovery
+  now retries the same logical iteration, only falls back to truncation when the
+  summary request itself overflows, keeps the active user request and its tool
+  exchange, and replaces an oversized tool result rather than dropping the
+  newest turn. Media blocks the selected model cannot accept are rewritten
+  request-locally into explicit placeholders; refused images are explained in
+  rich content without duplicating a plain-text value.
+- **`e3cfed45`, `de1da9a9`, `90c5a23b`, `3c9d9868` thinking-format parity.**
+  Added explicit thinking-off switches for DeepSeek / DeepSeek V4.1 / Qwen /
+  GLM, corrected DeepSeek and GLM effort folding, added the
+  `deepseek-v4.1` format and `zai` detection, Qwen3.5 detection, and MiMo/Kimi
+  model-ID detection (including aggregator namespacing).
+- **`3e963a11` subagent iteration handoff.** A delegated agent's final
+  iteration asks for a `[PARTIAL_HANDOFF]` summary; such runs finish as
+  `incomplete` / `max_iterations`, and the stop reason reaches managed status,
+  `subagent_status`, and the completion notice with a `subagent_send` resume
+  hint. Follow-up composition drains queued steering when children finish.
+- **`09564695` (subagent part).** An explicit `agent` mode request under a
+  `yolo` parent inherits `yolo`; member capability limits still apply.
+- **`44c91ba2` stuck detection.** Reasoning output counts as progress, so a
+  reasoning model making tool-only turns is no longer warned/stopped as stuck;
+  the terminal reason still reports `stuck`.
+- **`fd417f96`, `a10295e2` model presets.** Added MiniMax-M4 to the `moark`,
+  official `minimax`, `volcengine`, `volcengine-agentplan`, and
+  `volcengine-codingplan` presets with the upstream context/output/modality
+  values.
+
+Language/runtime-specific upstream changes intentionally not ported: the
+`node:sqlite` driver switches (`497e55c4`; no modernc SQLite surface), the
+Bubble Tea split-paste/print-wrap mechanics (`933f72e3`; opensac uses Ink and
+has no unmanaged print path), MCP hot-reload ownership (`e312c0db`/`02060044`;
+opensac has no reload path today), and all Native/WebUI/desktop/release work.
+
+Remaining core backlog: ESM revision fencing (`3ed5ca31`), the session
+file-effect ledger (`1b534f57`), split content-store reconciliation
+(`01071179`/`3b1d8265`), MCP reload/ownership, session-title generation
+(`2dfce5e5`), and regenerating `docs/provider-model-list.md`.
+
+Validation: `npm run check` clean; full suite 2509 passed / 0 failed;
+architecture 29/29; lint 0 errors; `fmt:check` clean.

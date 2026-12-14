@@ -29,6 +29,7 @@ function completion(partial: Partial<MemberCompletion>): MemberCompletion {
     memberId: "",
     displayName: "",
     status: "",
+    stopReason: "",
     payload: "",
     questionId: "",
     options: [],

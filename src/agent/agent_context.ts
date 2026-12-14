@@ -15,6 +15,7 @@ import {
   createToolResultMessage,
   type ImageContent,
   type Message,
+  type Model,
   type ToolDefinition,
   type Usage,
 } from "../provider/types.ts";
@@ -36,6 +37,72 @@ export const contextTokenSafetyMargin = 512;
 
 export const unsupportedImageToolResultMessage =
   "tool result contains image content, but the selected model does not support image input; select a vision-capable model to continue";
+
+/**
+ * mediaBlockKind returns the input modality of a media content block and an
+ * empty string for every other block type.
+ */
+export function mediaBlockKind(block: ContentBlock): string {
+  if (block.type === "image" || block.image !== undefined) return "image";
+  if (block.type === "audio") return "audio";
+  if (block.type === "video") return "video";
+  return "";
+}
+
+const unsupportedMediaTemplate =
+  "[%s unavailable: the selected model does not support %s input; the original file remains available in the project workspace]";
+
+/**
+ * stripUnsupportedMedia rewrites media content blocks the selected model cannot
+ * accept into explicit placeholder text before the request crosses the provider
+ * boundary, for example after a mid-session model switch. The rewrite is
+ * request-local: persisted history keeps the original blocks so a capable model
+ * restores them. Nothing is silently dropped - the placeholder names the
+ * modality and the reason.
+ */
+export function stripUnsupportedMedia(
+  messages: Message[],
+  model: Model | null | undefined,
+): Message[] {
+  const supportsInput = (kind: string): boolean =>
+    model != null && model.input.includes(kind);
+  let rewritten = false;
+  const out: Message[] = new Array(messages.length);
+  for (let i = 0; i < messages.length; i++) {
+    const msg = messages[i];
+    out[i] = msg;
+    if (msg.contents === undefined || msg.contents.length === 0) continue;
+    const blocks: ContentBlock[] = [];
+    let changed = false;
+    for (const block of msg.contents) {
+      const kind = mediaBlockKind(block);
+      if (kind === "" || supportsInput(kind)) {
+        blocks.push(block);
+        continue;
+      }
+      let text = unsupportedMediaTemplate
+        .replace("%s", kind)
+        .replace("%s", kind);
+      if (kind === "image") {
+        text =
+          "[image unavailable: the selected model does not support image input]";
+      }
+      blocks.push({ type: "text", text });
+      if (msg.role === "toolResult" && (msg.content ?? "") !== "") {
+        out[i] = {
+          ...out[i],
+          content: `${out[i].content ?? ""}\n${text}`,
+        };
+      }
+      changed = true;
+    }
+    if (changed) {
+      out[i] = { ...out[i], contents: blocks };
+      rewritten = true;
+    }
+  }
+  return rewritten ? out : messages;
+}
 
 /**
  * maxContentRejectionStages bounds the content-rejection recovery. Stage 1
@@ -558,8 +625,13 @@ export function stripImagesFromMessage(
     msg.contents = kept;
   }
   const placeholder = contentRejectionPlaceholder(removed, detail);
+  if (msg.contents !== undefined && msg.contents.length > 0) {
+    msg.contents = [...msg.contents, { type: "text", text: placeholder }];
+  }
   if ((msg.content ?? "").trim() === "") {
-    msg.content = placeholder;
+    if (msg.contents === undefined || msg.contents.length === 0) {
+      msg.content = placeholder;
+    }
   } else {
     msg.content = msg.content + "\n\n" + placeholder;
   }

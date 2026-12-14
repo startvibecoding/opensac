@@ -18,6 +18,7 @@ import {
   streamError,
   type StreamEvent,
   streamRetry,
+  streamReplayBlock,
   streamTextDelta,
   streamToolCall,
   streamUsage,
@@ -580,7 +581,7 @@ test("ChatRequestHostedWebSearchTool", async () => {
   const tools = req.tools as Array<Record<string, unknown>>;
   assertEquals(tools.length, 1);
   assertEquals(tools[0].type, "web_search_20250305");
-  assertEquals(tools[0].name, undefined);
+  assertEquals(tools[0].name, "web_search");
 });
 
 test("ConvertMessagesAnthropicToolResultEmptyContentFallback", () => {
@@ -663,7 +664,7 @@ test("AnthropicThinkingFormatDeepSeek", async () => {
   const thinking = req.thinking as Record<string, unknown>;
   assertEquals(thinking.type, "enabled");
   assertEquals(thinking.budget_tokens, undefined);
-  assertEquals((req.output_config as Record<string, unknown>).effort, "max");
+  assertEquals((req.output_config as Record<string, unknown>).effort, "high");
 });
 
 test("AnthropicThinkingFormatDeepSeekHigh", async () => {
@@ -892,6 +893,61 @@ test("AnthropicSamplingParamsPassThrough", async () => {
 });
 
 // ─── register ────────────────────────────────────────────────────────────────
+
+test("AnthropicReportsUnexpectedEOFWithoutMessageStop", async () => {
+  const p = createMockAnthropicProvider(
+    [m("claude-test")],
+    'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"partial"}}\n',
+  );
+  const events = await chatAndCollect(p, {
+    ...abortParams(),
+    modelId: "claude-test",
+    messages: [createUserMessage("hi")],
+  });
+  const err = events.find((e) => e.type === streamError);
+  assert(err !== undefined);
+  assert(
+    (err.error?.message ?? "").includes("unexpected EOF"),
+    `unexpected error ${err.error?.message}`,
+  );
+});
+
+test("AnthropicEmitsSignedThinkingReplayBlock", async () => {
+  const sse =
+    'data: {"type":"content_block_start","content_block":{"type":"thinking"}}\n' +
+    'data: {"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"plan"}}\n' +
+    'data: {"type":"content_block_delta","delta":{"type":"signature_delta","signature":"sig"}}\n' +
+    'data: {"type":"content_block_stop"}\n' +
+    'data: {"type":"message_stop"}\n';
+  const p = createMockAnthropicProvider([m("claude-test")], sse);
+  const events = await chatAndCollect(p, {
+    ...abortParams(),
+    modelId: "claude-test",
+    messages: [createUserMessage("hi")],
+  });
+  const replay = events.find((e) => e.type === streamReplayBlock);
+  assert(replay?.replayBlock !== undefined);
+  assertEquals(replay.replayBlock.type, "thinking");
+  assertEquals(replay.replayBlock.thinking, "plan");
+  assertEquals(replay.replayBlock.signature, "sig");
+});
+
+test("AnthropicEmitsRedactedThinkingReplayBlock", async () => {
+  const sse =
+    'data: {"type":"content_block_start","content_block":{"type":"redacted_thinking","data":"opaque"}}\n' +
+    'data: {"type":"content_block_stop"}\n' +
+    'data: {"type":"message_stop"}\n';
+  const p = createMockAnthropicProvider([m("claude-test")], sse);
+  const events = await chatAndCollect(p, {
+    ...abortParams(),
+    modelId: "claude-test",
+    messages: [createUserMessage("hi")],
+  });
+  const replay = events.find((e) => e.type === streamReplayBlock);
+  assert(replay?.replayBlock !== undefined);
+  assertEquals(replay.replayBlock.type, "redacted_thinking");
+  assertEquals(replay.replayBlock.data, "opaque");
+});
 
 test("ResolveAnthropicModelsDefaults", () => {
   const models = resolveAnthropicModels(null);

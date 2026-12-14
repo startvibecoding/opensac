@@ -19,6 +19,7 @@ import {
   thinkingHigh,
   type ThinkingLevel,
   thinkingLow,
+  thinkingMax,
   thinkingMedium,
   thinkingMinimal,
   thinkingOff,
@@ -584,11 +585,12 @@ test("OpenAIKimiThinkingEffort", () => {
 });
 
 test("DeepSeekReasoningEffort", () => {
-  assertEquals(deepseekReasoningEffort(thinkingMinimal), "high");
-  assertEquals(deepseekReasoningEffort(thinkingLow), "high");
+  assertEquals(deepseekReasoningEffort(thinkingMinimal), "low");
+  assertEquals(deepseekReasoningEffort(thinkingLow), "low");
   assertEquals(deepseekReasoningEffort(thinkingMedium), "high");
   assertEquals(deepseekReasoningEffort(thinkingHigh), "high");
-  assertEquals(deepseekReasoningEffort(thinkingXHigh), "max");
+  assertEquals(deepseekReasoningEffort(thinkingXHigh), "high");
+  assertEquals(deepseekReasoningEffort(thinkingMax), "max");
 });
 
 test("DoubaoSeedReasoningEffort", () => {
@@ -660,7 +662,7 @@ test("OpenAIThinkingFormatDeepSeekAutoDetect", async () => {
   );
   const req = JSON.parse(body) as OpenAIChatRequest;
   assertEquals(req.thinking?.type, "enabled");
-  assertEquals(req.reasoning_effort, "max");
+  assertEquals(req.reasoning_effort, "high");
 });
 
 test("OpenAIThinkingFormatDeepSeekHighEffort", async () => {
@@ -1099,6 +1101,43 @@ test("OpenAIToolCall_MissingIDGetsFallback", async () => {
   assert(got!.id.startsWith("openai_toolcall_"));
   assertEquals(got!.name, "bash");
   assertEquals(JSON.stringify(got!.arguments), '{"command":"echo hi"}');
+});
+
+test("OpenAIReportsUnexpectedEOFWithoutTerminalMarker", async () => {
+  const sse = 'data: {"choices":[{"delta":{"content":"partial"}}]}\n';
+  const { provider: p } = createMockOpenAIProvider([model("mock")], sse);
+  const events = await chatAndCollect(
+    p,
+    params({ modelId: "mock", messages: [createUserMessage("hi")] }),
+  );
+  const err = events.find((e) => e.type === streamError);
+  assert(err !== undefined);
+  assert(
+    (err.error?.message ?? "").includes("unexpected EOF"),
+    `unexpected error ${err.error?.message}`,
+  );
+});
+
+test("ResponsesIncompleteReasonMapsToStopReason", async () => {
+  const p = createOpenAIProvider("test-key", "https://api.test/v1", [
+    model("mock"),
+  ]);
+  p.setUseResponsesAPI(true);
+  const sse =
+    'data: {"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"usage":{"input_tokens":1,"output_tokens":2,"total_tokens":3}}}\n';
+  p.client = mockClient(() => {
+    return new Response(sse, {
+      status: 200,
+      headers: { "Content-Type": "text/event-stream" },
+    });
+  });
+  const events = await chatAndCollect(
+    p,
+    params({ modelId: "mock", messages: [createUserMessage("hi")] }),
+  );
+  const done = events.find((e) => e.type === streamDone);
+  assert(done !== undefined);
+  assertEquals(done.stopReason, "length");
 });
 
 test("OpenAIToolCall_AcceptsObjectArguments", async () => {

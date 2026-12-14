@@ -1139,12 +1139,19 @@ export function mergeResponsesTools(
   const hosted = p.responsesConfig?.hostedTools;
   if (hosted === undefined || hosted.length === 0) return explicit;
   const result = [...explicit];
-  const seen = new Set<string>();
-  for (const tool of result) seen.add(tool.type);
   for (const tool of hosted) {
-    if (seen.has(tool.type)) continue;
+    // Hosted web search options must replace an explicit request of the same
+    // kind so configured options win; other hosted types are additive.
+    if (tool.type === "web_search" || tool.type === "web_search_preview") {
+      const index = result.findIndex((existing) => existing.type === tool.type);
+      if (index >= 0) {
+        result[index] = tool;
+        continue;
+      }
+    } else if (result.some((existing) => existing.type === tool.type)) {
+      continue;
+    }
     result.push(tool);
-    seen.add(tool.type);
   }
   return result;
 }

@@ -461,7 +461,8 @@ test("stripImagesFromMessage removes images and appends placeholder", () => {
   };
   const [stripped, count] = stripImagesFromMessage(msg, "blocked");
   assertEquals(count, 1);
-  assertEquals(stripped.contents?.length, 1);
+  assertEquals(stripped.contents?.length, 2);
+  assertEquals(stripped.contents?.[1].type, "text");
   assertEquals(stripped.content?.includes("image unavailable"), true);
 
   const onlyImage: Message = {

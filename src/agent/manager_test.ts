@@ -287,6 +287,7 @@ test("ManagerCreatedLeadReceivesTeamToolsAndMailboxSteering", () => {
     memberId: "engineer",
     displayName: "",
     status: "done",
+    stopReason: "",
     payload: "completed work",
     questionId: "",
     options: [],

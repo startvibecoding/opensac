@@ -109,7 +109,7 @@ test("shouldCompact is false over threshold with no compactable messages", () =>
   assertEquals(a.shouldCompact(), false);
 });
 
-test("buildRequestMessages retains images for unsupported models", () => {
+test("buildRequestMessages rewrites unsupported media for the request", () => {
   const a = createAgent({ model: model(["text"]), mode: "agent" }, undefined);
   a.loadHistoryMessages([
     {
@@ -123,7 +123,11 @@ test("buildRequestMessages retains images for unsupported models", () => {
   );
   assertEquals(messages.length, 2);
   assertEquals(messages[1].contents!.length, 1);
-  assertEquals(messages[1].contents![0].type, "image");
+  assertEquals(messages[1].contents![0].type, "text");
+  assertEquals(
+    messages[1].contents![0].text?.includes("image unavailable"),
+    true,
+  );
 });
 
 test("buildSessionContextMessage carries date, model, cwd and mode", () => {
@@ -208,4 +212,48 @@ test("previousCompactionSummary falls back to the Goal message", () => {
   const summary = a.previousCompactionSummary([goal]);
   assertEquals(summary, "## Goal\nShip it");
   assertEquals(a.previousCompactionSummary([]), "");
+});
+
+test("overflow truncation keeps the current user request", () => {
+  const a = createAgent(
+    { model: model(["text"], 2000, 100), mode: "agent" },
+    undefined,
+  );
+  a.loadHistoryMessages([
+    createUserMessage("old request"),
+    createAssistantMessage([{ type: "text", text: "x".repeat(4000) }]),
+    createUserMessage("current request"),
+  ]);
+  const replaced = a.truncateHistoryForOverflow(() => true);
+  assertEquals(replaced, true);
+  const messages = a.getMessages();
+  assert(
+    messages.some((m) => m.role === "user" && m.content === "current request"),
+    "current user request must survive overflow recovery",
+  );
+  assert(!messages.some((m) => m.content === "old request"));
+});
+
+test("overflow truncation replaces a tool result instead of dropping the newest turn", () => {
+  const a = createAgent(
+    { model: model(["text"], 2000, 100), mode: "agent" },
+    undefined,
+  );
+  a.loadHistoryMessages([
+    createUserMessage("current request"),
+    createAssistantMessage([
+      {
+        type: "toolCall",
+        toolCall: { id: "c1", name: "big_tool", arguments: {} },
+      },
+    ]),
+    createToolResultMessage("c1", "big_tool", "y".repeat(4000), false),
+  ]);
+  const replaced = a.truncateHistoryForOverflow(() => true);
+  assertEquals(replaced, true);
+  const messages = a.getMessages();
+  assert(messages.some((m) => m.content === "current request"));
+  const guarded = messages.filter((m: Message) => isContextGuardToolResult(m));
+  assertEquals(guarded.length, 1);
+  assertEquals(guarded[0].toolName, "big_tool");
 });

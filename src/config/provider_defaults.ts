@@ -1162,6 +1162,14 @@ export const defaultProviderConfigs: Record<string, ProviderConfig> = {
         input: ["text"],
       },
       {
+        id: "minimax-m4",
+        name: "MiniMax M4",
+        reasoning: true,
+        contextWindow: 1048576,
+        maxTokens: 100000,
+        input: ["text", "image"],
+      },
+      {
         id: "kimi-k2.6",
         name: "Kimi K2.6",
         reasoning: true,
@@ -1279,6 +1287,14 @@ export const defaultProviderConfigs: Record<string, ProviderConfig> = {
         maxTokens: 100000,
         input: ["text", "image"],
       },
+      {
+        id: "minimax-m4",
+        name: "MiniMax M4",
+        reasoning: true,
+        contextWindow: 1048576,
+        maxTokens: 100000,
+        input: ["text", "image"],
+      },
     ],
   },
   volcengine: {
@@ -1325,6 +1341,14 @@ export const defaultProviderConfigs: Record<string, ProviderConfig> = {
       {
         id: "deepseek-v4.1-flash",
         name: "DeepSeek V4.1 Flash",
+        reasoning: true,
+        contextWindow: 1048576,
+        maxTokens: 262144,
+        input: ["text", "image"],
+      },
+      {
+        id: "minimax-m4",
+        name: "MiniMax M4",
         reasoning: true,
         contextWindow: 1048576,
         maxTokens: 262144,
@@ -1614,6 +1638,15 @@ export const defaultProviderConfigs: Record<string, ProviderConfig> = {
     apiKey: "${MINIMAX_API_KEY}",
     api: "anthropic-messages",
     models: [
+      {
+        id: "MiniMax-M4",
+        name: "MiniMax-M4",
+        reasoning: true,
+        contextWindow: 1048576,
+        maxTokens: 262144,
+        input: ["text", "image", "video"],
+        compat: { thinkingFormat: "adaptive" },
+      },
       {
         id: "MiniMax-M3",
         name: "MiniMax-M3",
@@ -3017,6 +3050,15 @@ export const defaultProviderConfigs: Record<string, ProviderConfig> = {
         contextWindow: 1048576,
         maxTokens: 128000,
         input: ["text", "image"],
+      },
+      {
+        id: "MiniMax-M4",
+        name: "MiniMax-M4",
+        reasoning: true,
+        contextWindow: 1048576,
+        maxTokens: 262144,
+        input: ["text", "image", "video"],
+        compat: { thinkingFormat: "stepfun" },
       },
       {
         id: "mimo-v2.5-pro",

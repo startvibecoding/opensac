@@ -206,3 +206,31 @@ test("run cancelled during member wait terminalizes as canceled", async () => {
   assertEquals(status, TASK_CANCELED);
   assertEquals(reason, "aborted");
 });
+
+test("delegated final iteration handoff reports incomplete/max_iterations", async () => {
+  const provider = new ScriptedProvider([
+    [
+      { type: streamStart },
+      {
+        type: streamTextDelta,
+        textDelta: "[PARTIAL_HANDOFF] Reviewed parser. Lexer still pending.",
+      },
+      { type: streamDone, stopReason: "stop" },
+    ],
+  ]);
+  const agent = createAgentWithLoopConfig(
+    {
+      id: "child",
+      parentId: "lead",
+      provider,
+      model: provider.models()[0],
+      mode: "yolo",
+      maxIterations: 1,
+      maxTokensUserSet: true,
+    },
+    createRegistry(runtime.makeTempDirSync(), undefined),
+  );
+  const { status, reason } = await collectTerminal(agent.run("review"));
+  assertEquals(status, TASK_INCOMPLETE);
+  assertEquals(reason, "max_iterations");
+});
