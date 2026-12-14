@@ -6,7 +6,6 @@
 // and daemon mode (`Client.connect`).
 
 export {
-  BROWSER_TOOL_CONTRIBUTION,
   BrowserTool,
   clientOptions,
   cookieFromParams,
@@ -18,6 +17,11 @@ export {
   SKILL_NAME,
   TOOL_NAME,
 } from "./tool.ts";
+export {
+  BROWSER_PLUGIN,
+  BROWSER_PLUGIN_ID,
+  BROWSER_TOOL_CONTRIBUTION,
+} from "./plugin.ts";
 export { Client, type Options } from "./client.ts";
 export { Browser } from "./ops.ts";
 export {

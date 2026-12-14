@@ -39,10 +39,10 @@ import { createJobManager, type JobManager } from "./jobmanager.ts";
 import { JobsTool } from "./jobstool.ts";
 import { KillTool } from "./killtool.ts";
 import { LsTool } from "./ls.ts";
-import { PlanTool } from "./plan.ts";
+import { PLAN_TOOL_CONTRIBUTION, PlanTool } from "./plan.ts";
 import { type QuestionAsker } from "./question.ts";
 import { ReadTool } from "./read.ts";
-import { SkillRefTool } from "./skill_ref.ts";
+import { createSkillRefContribution, SkillRefTool } from "./skill_ref.ts";
 import { WriteTool } from "./write.ts";
 
 /** Runtime context threaded through a tool invocation. */
@@ -426,7 +426,7 @@ export class Registry {
     this.register(new GrepTool(this));
     this.register(new FindTool(this));
     if (enablePlanTool) {
-      this.register(new PlanTool(this));
+      PLAN_TOOL_CONTRIBUTION.register(this);
     }
     this.register(new WriteTool(this));
     this.register(new EditTool(this));
@@ -436,7 +436,7 @@ export class Registry {
     this.register(new JobsTool(this, bashTool));
     this.register(new KillTool(this, bashTool));
     if (this.#skillsMgr !== undefined) {
-      this.register(new SkillRefTool(this.#skillsMgr));
+      createSkillRefContribution(this.#skillsMgr).register(this);
     }
   }
 

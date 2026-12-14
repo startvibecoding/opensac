@@ -18,7 +18,7 @@ import {
   type RegistryContribution,
 } from "../tools/contribution.ts";
 import { createRegistry, type Registry } from "../tools/tool.ts";
-import { SkillRefTool } from "../tools/skill_ref.ts";
+import { createSkillRefContribution } from "../tools/skill_ref.ts";
 
 // The contribution door is re-exported here so `agentruntime` stays the single
 // Runtime surface adapters and the PluginLoader import from.
@@ -65,7 +65,7 @@ export function buildRegistry(
     }
   }
   if (policy.skillsMgr !== null && policy.skillsMgr !== undefined) {
-    registry.register(new SkillRefTool(policy.skillsMgr));
+    createSkillRefContribution(policy.skillsMgr).register(registry);
   }
   // The browser tool is a built-in contribution, not a hardcoded branch: it
   // goes through the same named door as every adapter and (later) plugin

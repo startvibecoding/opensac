@@ -287,6 +287,28 @@ test("a browser drives the Core's session and settings planes", async () => {
           projected.some((plugin) => plugin.id === "builtin:core-tools"),
           "the always-installed core tool set is a built-in",
         );
+        const providers = projected.find(
+          (plugin) => plugin.id === "builtin:providers",
+        );
+        assert(
+          providers !== undefined,
+          "default providers must be one built-in",
+        );
+        assertEquals(providers.enabled, true);
+        assertEquals(providers.contributes, ["providers"]);
+        const cron = projected.find((plugin) => plugin.id === "builtin:cron");
+        assert(cron !== undefined, "cron must be one built-in plugin");
+        assertEquals(cron.enabled, true);
+        assertEquals(cron.contributes, ["cron"]);
+        const context = projected.find(
+          (plugin) => plugin.id === "builtin:context-files",
+        );
+        assert(
+          context !== undefined,
+          "context files must be one built-in plugin",
+        );
+        assertEquals(context.enabled, true);
+        assertEquals(context.contributes, ["context"]);
 
         // Deleting the session is the Core's lifecycle, and the list follows.
         await sessions.remove(sessionId);

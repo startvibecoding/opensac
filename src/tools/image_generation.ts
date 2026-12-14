@@ -14,10 +14,37 @@ import {
 import { type ContentBlock } from "../provider/types.ts";
 import {
   operationIDFromContext,
+  type Registry,
   type Tool,
   type ToolContext,
   type ToolResult,
 } from "./tool.ts";
+import type { RegistryContribution } from "./contribution.ts";
+
+/** Stable id of the compiled-in image-generation plugin. */
+export const IMAGE_GENERATION_PLUGIN_ID = "builtin:image-generation";
+
+/** Management projection of the compiled-in image-generation capability. */
+export const IMAGE_GENERATION_PLUGIN = {
+  id: IMAGE_GENERATION_PLUGIN_ID,
+  contributes: ["tools"] as const,
+  reason: "settings.json imageGeneration.enabled",
+} as const;
+
+/** Creates the named contribution for one host's resolved settings. */
+export function createImageGenerationContribution(
+  settings: Settings,
+): RegistryContribution {
+  return {
+    id: IMAGE_GENERATION_PLUGIN_ID,
+    register(registry: Registry): void {
+      registry.register(new ImageGenerationTool(settings));
+    },
+    release(registry: Registry): void {
+      registry.remove("image_generation");
+    },
+  };
+}
 
 interface ImageGenerationResult {
   b64JSON: string;

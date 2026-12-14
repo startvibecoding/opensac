@@ -3331,6 +3331,30 @@ test("Core plugin projection reports discovery, trust, and loaded state", async 
           builtins.some((view) => view.id === "builtin:core-tools"),
           "the always-installed core tool set must be projected",
         );
+        const providers = builtins.find(
+          (view) => view.id === "builtin:providers",
+        );
+        assert(
+          providers !== undefined,
+          "default providers must be one built-in",
+        );
+        assertEquals(providers.enabled, true);
+        assertEquals(providers.loaded, true);
+        assertEquals(providers.contributes, ["providers"]);
+        const cron = builtins.find((view) => view.id === "builtin:cron");
+        assert(cron !== undefined, "cron must be one built-in plugin");
+        assertEquals(cron.enabled, true);
+        assertEquals(cron.loaded, true);
+        assertEquals(cron.contributes, ["cron"]);
+        const context = builtins.find(
+          (view) => view.id === "builtin:context-files",
+        );
+        assert(
+          context !== undefined,
+          "context files must be one built-in plugin",
+        );
+        assertEquals(context.enabled, true);
+        assertEquals(context.contributes, ["context"]);
         assert(
           builtins.every((view) => view.trusted),
           "a compiled-in capability is trusted by construction",

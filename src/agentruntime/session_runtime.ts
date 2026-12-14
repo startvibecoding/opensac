@@ -38,7 +38,6 @@ import {
 } from "../browser/mod.ts";
 import { type AllowConfig } from "../config/allow.ts";
 import {
-  configDir,
   getGlobalSkillsDir,
   isImageGenerationEnabled,
   isPlanToolEnabled,
@@ -46,11 +45,9 @@ import {
   toolExecutionEffectiveMaxConcurrency,
   toolExecutionEffectiveMode,
 } from "../config/settings.ts";
-import {
-  buildContextString,
-  loadContextFiles,
-  loadRuleFile,
-} from "../contextfiles/contextfiles.ts";
+import { loadRuleFile } from "../contextfiles/contextfiles.ts";
+import { buildContextContributions } from "../contextfiles/contribution.ts";
+import { CONTEXT_FILES_CONTRIBUTION } from "../contextfiles/plugin.ts";
 import { Center } from "../expert/center.ts";
 import { type Bundle, type Summary } from "../expert/expert.ts";
 import { type Client, closeClients, connectServers } from "../mcp/mcp.ts";
@@ -92,8 +89,8 @@ import {
   type Manager as SkillsManager,
   projectSkillDirs,
 } from "../skills/mod.ts";
-import { ImageGenerationTool } from "../tools/image_generation.ts";
-import { SkillRefTool } from "../tools/skill_ref.ts";
+import { createImageGenerationContribution } from "../tools/image_generation.ts";
+import { createSkillRefContribution } from "../tools/skill_ref.ts";
 import { createRegistry, type Registry } from "../tools/tool.ts";
 import {
   ensureProjectSkill,
@@ -1092,7 +1089,7 @@ export class SessionRuntime {
     this.expert = prepared.binding;
     if (prepared.hasResources) {
       if (this.registry !== null) {
-        this.registry.register(new SkillRefTool(prepared.skillsMgr!));
+        createSkillRefContribution(prepared.skillsMgr!).register(this.registry);
       }
       this.synchronizeCoreToolsLocked(this.resourceBrowser);
       this.skillsMgr = prepared.skillsMgr ?? undefined;
@@ -1150,7 +1147,7 @@ export class SessionRuntime {
       );
     }
     if (this.registry !== null) {
-      this.registry.register(new SkillRefTool(skillsMgr));
+      createSkillRefContribution(skillsMgr).register(this.registry);
     }
     this.synchronizeCoreToolsLocked(opts.browser);
     this.expert = binding;
@@ -1981,10 +1978,12 @@ export class Builder {
     const registry = createRegistry(opts.workDir, sandboxMgr.getActive());
     registry.registerDefaultsWithPlanTool(isPlanToolEnabled(settings));
     if (isImageGenerationEnabled(settings)) {
-      registry.register(new ImageGenerationTool(settings));
+      installRegistryContributions(registry, [
+        createImageGenerationContribution(settings),
+      ]);
     }
     if (skillsMgr !== null && skillsMgr !== undefined) {
-      registry.register(new SkillRefTool(skillsMgr));
+      createSkillRefContribution(skillsMgr).register(registry);
     }
     if (opts.browser) {
       BROWSER_TOOL_CONTRIBUTION.register(registry);
@@ -2096,15 +2095,9 @@ export async function loadContextResourcesWithExpert(
   ) {
     skillsMgr.loadFS(expertBundle.skillsFS, expertBundle.skillsDir, "expert");
   }
-  let extraContext = "";
-  if (settings.contextFiles?.enabled) {
-    const result = loadContextFiles(
-      workDir,
-      configDir(),
-      settings.contextFiles?.extraFiles ?? null,
-    );
-    extraContext = buildContextString(result);
-  }
+  let extraContext = buildContextContributions(settings, workDir, [
+    CONTEXT_FILES_CONTRIBUTION,
+  ]);
   extraContext += skillsMgr.buildAllSkillsContext();
   if (workflows) {
     extraContext += skillsMgr.buildSkillContext(WorkflowSkillName);

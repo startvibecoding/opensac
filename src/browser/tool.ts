@@ -25,7 +25,6 @@ import {
   type ToolContext,
   type ToolResult,
 } from "../tools/tool.ts";
-import type { RegistryContribution } from "../tools/contribution.ts";
 import { Client, type Options } from "./client.ts";
 import {
   type Cookie,
@@ -57,24 +56,6 @@ export function isToolRegistered(registry: Registry | undefined): boolean {
   if (!registry) return false;
   return registry.get(TOOL_NAME) !== undefined;
 }
-
-/**
- * The built-in browser tool as a named registry contribution.
- *
- * Built-ins go through the same registration door as future out-of-repo
- * plugins (`RegistryContribution`): stable id, exact inverse, no special
- * casing at the call site. The Runtime still decides *whether* the capability
- * is enabled; this object only knows how to install and uninstall the tool.
- */
-export const BROWSER_TOOL_CONTRIBUTION: RegistryContribution = {
-  id: "builtin:browser",
-  register(registry: Registry): void {
-    registerTool(registry);
-  },
-  release(registry: Registry): void {
-    removeTool(registry);
-  },
-};
 
 /** The browser tool. */
 export class BrowserTool implements Tool {

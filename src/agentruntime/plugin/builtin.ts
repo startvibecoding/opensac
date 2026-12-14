@@ -14,9 +14,10 @@
 //      snapshot — never from a second, list-only default. A capability this
 //      build does not install is simply absent from the table.
 //   2. **Same door.** Each row names the seam the capability registers through.
-//      `builtin:browser` is literally `BROWSER_TOOL_CONTRIBUTION.id`, so the
-//      list and the registry cannot drift: a built-in that stops going through
-//      the contribution door disappears from this projection too.
+//      `builtin:browser`, `builtin:plan-tool`, and `builtin:image-generation`
+//      literally use their contribution ids, so the list and the registry
+//      cannot drift: a built-in that stops going through the contribution door
+//      disappears from this projection too.
 //
 // Built-ins are trusted by construction (they are compiled in, not imported
 // from a user path), so `trusted` is always true and there is no trust grant to
@@ -29,15 +30,35 @@ import {
   isPlanToolEnabled,
   type Settings,
 } from "../../config/settings.ts";
-import { BROWSER_TOOL_CONTRIBUTION } from "../../browser/mod.ts";
+import { BROWSER_PLUGIN } from "../../browser/plugin.ts";
+import { CRON_PLUGIN } from "../../cron/plugin.ts";
+import { CONTEXT_FILES_PLUGIN } from "../../contextfiles/plugin.ts";
+import { ARTIFACT_PLUGIN } from "../artifact_plugin.ts";
+import { IMAGE_GENERATION_PLUGIN } from "../../tools/image_generation.ts";
+import { PLAN_PLUGIN } from "../../tools/plan.ts";
+import { SKILLS_PLUGIN } from "../../skills/plugin.ts";
 import { PLUGIN_API_VERSION } from "../../../sdk/plugin/types.ts";
+import { BUILTIN_PROVIDER_PLUGIN } from "../../provider/builtin_plugin.ts";
 
 /** One built-in capability as the management surface projects it. */
 export interface BuiltinPluginDescriptor {
   /** Stable id, matching the contribution id where one exists. */
   id: string;
-  /** The seams this built-in contributes through. */
-  contributes: ReadonlyArray<"tools" | "hooks" | "events">;
+  /**
+   * The seams this built-in contributes through. `providers`, `cron`,
+   * `artifacts`, `skills`, and `context` are built-in-only: the third-party
+   * package API remains tools/hooks/events.
+   */
+  contributes: ReadonlyArray<
+    | "tools"
+    | "hooks"
+    | "events"
+    | "providers"
+    | "cron"
+    | "artifacts"
+    | "skills"
+    | "context"
+  >;
   /** Whether the capability is enabled for this host (settings/capability). */
   enabled: boolean;
   /** Which setting (or host fact) decided `enabled`, for the management copy. */
@@ -84,6 +105,19 @@ export function builtinPlugins(
     state.capabilities?.[id] ?? fallback;
   const rows: BuiltinPluginDescriptor[] = [
     {
+      id: BUILTIN_PROVIDER_PLUGIN.id,
+      contributes: [...BUILTIN_PROVIDER_PLUGIN.contributes],
+      enabled: BUILTIN_PROVIDER_PLUGIN.enabled,
+      reason: BUILTIN_PROVIDER_PLUGIN.reason,
+    },
+    {
+      id: CONTEXT_FILES_PLUGIN.id,
+      contributes: [...CONTEXT_FILES_PLUGIN.contributes],
+      enabled:
+        settings === undefined ? true : settings.contextFiles?.enabled === true,
+      reason: CONTEXT_FILES_PLUGIN.reason,
+    },
+    {
       id: "builtin:core-tools",
       contributes: ["tools"],
       // The default registry (read/ls/grep/find/write/edit/insert/bash/jobs/
@@ -92,44 +126,49 @@ export function builtinPlugins(
       reason: `always installed (${CORE_TOOL_NAMES_WITHOUT_PLAN.join(", ")})`,
     },
     {
-      id: "builtin:plan-tool",
-      contributes: ["tools"],
+      id: PLAN_PLUGIN.id,
+      contributes: [...PLAN_PLUGIN.contributes],
       enabled: settings === undefined ? true : isPlanToolEnabled(settings),
-      reason: "settings.json enablePlanTool",
+      reason: PLAN_PLUGIN.reason,
     },
     {
-      id: BROWSER_TOOL_CONTRIBUTION.id,
-      contributes: ["tools"],
+      id: BROWSER_PLUGIN.id,
+      contributes: [...BROWSER_PLUGIN.contributes],
       // A session capability, not a settings field: the Core host starts with
       // it off and a client may turn it on per session.
       enabled: capability("browser", false),
-      reason: "session capability browser",
+      reason: BROWSER_PLUGIN.reason,
     },
     {
-      id: "builtin:image-generation",
-      contributes: ["tools"],
+      id: IMAGE_GENERATION_PLUGIN.id,
+      contributes: [...IMAGE_GENERATION_PLUGIN.contributes],
       enabled: settings !== undefined && isImageGenerationEnabled(settings),
-      reason: "settings.json imageGeneration.enabled",
+      reason: IMAGE_GENERATION_PLUGIN.reason,
     },
     {
-      id: "builtin:artifact",
-      contributes: ["tools"],
+      id: ARTIFACT_PLUGIN.id,
+      contributes: [...ARTIFACT_PLUGIN.contributes],
       // A resident session reports the capability it actually runs with; the
       // settings document is the fallback when no session has answered.
       enabled: capability(
         "artifact",
         settings !== undefined && isArtifactEnabled(settings),
       ),
-      reason: "session capability artifact (settings.json enableArtifact)",
+      reason: ARTIFACT_PLUGIN.reason,
     },
     {
-      id: "builtin:skills",
-      contributes: ["tools"],
+      id: CRON_PLUGIN.id,
+      contributes: [...CRON_PLUGIN.contributes],
+      enabled: CRON_PLUGIN.enabled,
+      reason: CRON_PLUGIN.reason,
+    },
+    {
+      id: SKILLS_PLUGIN.id,
+      contributes: [...SKILLS_PLUGIN.contributes],
       // The skill registry always exists: built-in skills ship in the bundle and
       // a Core session's registry installs the `skill_ref` tool beside them.
-      enabled: true,
-      reason:
-        "always installed (built-in skill guides; Core sessions also install skill_ref)",
+      enabled: SKILLS_PLUGIN.enabled,
+      reason: SKILLS_PLUGIN.reason,
     },
   ];
   return rows;

@@ -7,6 +7,28 @@ import {
   type ToolContext,
   type ToolResult,
 } from "./tool.ts";
+import type { RegistryContribution } from "./contribution.ts";
+
+/** Stable id of the compiled-in plan tool plugin. */
+export const PLAN_PLUGIN_ID = "builtin:plan-tool";
+
+/** Management projection of the compiled-in plan capability. */
+export const PLAN_PLUGIN = {
+  id: PLAN_PLUGIN_ID,
+  contributes: ["tools"] as const,
+  reason: "settings.json enablePlanTool",
+} as const;
+
+/** The plan tool as a named, reversible registry contribution. */
+export const PLAN_TOOL_CONTRIBUTION: RegistryContribution = {
+  id: PLAN_PLUGIN_ID,
+  register(registry: Registry): void {
+    registry.register(new PlanTool(registry));
+  },
+  release(registry: Registry): void {
+    registry.remove("plan");
+  },
+};
 
 /** Publishes a structured task plan for UI and audit surfaces. */
 export class PlanTool implements Tool {

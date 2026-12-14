@@ -118,6 +118,26 @@ test("list projects discovery and trust without importing a plugin", () => {
       builtins.some((row) => row["id"] === "builtin:core-tools"),
       "the always-installed core tool set must be listed",
     );
+    const providers = builtins.find((row) => row["id"] === "builtin:providers");
+    assert(
+      providers !== undefined,
+      "the default providers must be one built-in",
+    );
+    assertEquals(providers?.["enabled"], true);
+    assertEquals(providers?.["contributes"], ["providers"]);
+    const cron = builtins.find((row) => row["id"] === "builtin:cron");
+    assert(cron !== undefined, "cron must be one built-in plugin");
+    assertEquals(cron?.["enabled"], true);
+    assertEquals(cron?.["contributes"], ["cron"]);
+    const browser = builtins.find((row) => row["id"] === "builtin:browser");
+    assert(browser !== undefined, "browser must be one built-in plugin");
+    assertEquals(browser?.["contributes"], ["tools"]);
+    const context = builtins.find(
+      (row) => row["id"] === "builtin:context-files",
+    );
+    assert(context !== undefined, "context files must be one built-in plugin");
+    assertEquals(context?.["enabled"], true);
+    assertEquals(context?.["contributes"], ["context"]);
     assert(
       builtins.every((row) => row["trusted"] === true),
       "a compiled-in capability is trusted by construction",

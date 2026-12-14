@@ -41,3 +41,7 @@
 | `webui-dsh-theme.md` | W4 follow-up | 恢复 dsh 主题：`data-ds-dark-theme` boot 行、真实 `--osaw-*` token、app chrome 与 composer 卡片；发布包 stale copy 的注意事项 |
 | `w6-dsh-screens-vendoring.md` | W6 | 把 dsh 屏幕级 CSS Modules（列框/侧栏/会话/composer/消息行/工具行/设置）整体 vendored 进来，壳层按上游 DOM 结构重建；顺带修掉直播帧 assistant 文本从未折叠（`isAgentEventFrame` 只看 payload） |
 | `w7-builtin-plugin-projection.md` | W7 | 补上提案 §6.4 一直缺失的 builtin 发现层：`builtin.ts` 是唯一 owner，Core `plugins()` / `opensac plugin list` / WebUI 插件面板三处同源；enablement 必须读 Runtime 同一个 settings reader 或 capability 快照 |
+| `builtin-provider-plugin.md` | builtin | 全部默认供应商收敛为默认启用的 `builtin:providers` 单行投影 |
+| `builtin-browser-cron-plugins.md` | builtin | browser/cron 独立 builtin 插件身份与同源投影 |
+| `builtin-runtime-capability-plugins.md` | builtin | plan/image-generation 命名贡献，artifact/skills Runtime 生命周期插件投影 |
+| `builtin-context-skills-contributions.md` | builtin | context-files 只读 context 贡献与 skill_ref 工具贡献门 |

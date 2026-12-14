@@ -1,10 +1,28 @@
 import type { Manager as SkillsManager } from "../skills/mod.ts";
+import { SKILLS_PLUGIN_ID } from "../skills/plugin.ts";
+import type { RegistryContribution } from "./contribution.ts";
 import {
   createTextToolResult,
+  type Registry,
   type Tool,
   type ToolContext,
   type ToolResult,
 } from "./tool.ts";
+
+/** Creates the named `builtin:skills` tool contribution for one manager. */
+export function createSkillRefContribution(
+  skillsMgr: SkillsManager,
+): RegistryContribution {
+  return {
+    id: SKILLS_PLUGIN_ID,
+    register(registry: Registry): void {
+      registry.register(new SkillRefTool(skillsMgr));
+    },
+    release(registry: Registry): void {
+      registry.remove("skill_ref");
+    },
+  };
+}
 
 /** Loads on-demand reference files from skills. */
 export class SkillRefTool implements Tool {

@@ -7,6 +7,7 @@
 // Runtime-owned maintenance executor). See
 // docs/proposal/go-to-typescript-migration.md backlog #25.
 
+export * from "./plugin.ts";
 export * from "./cron.ts";
 export * from "./schedule.ts";
 export * from "./session_store.ts";

@@ -16,7 +16,12 @@ export {
   globToRegex,
 } from "./globset.ts";
 export { GrepTool } from "./grep.ts";
-export { ImageGenerationTool } from "./image_generation.ts";
+export {
+  createImageGenerationContribution,
+  IMAGE_GENERATION_PLUGIN,
+  IMAGE_GENERATION_PLUGIN_ID,
+  ImageGenerationTool,
+} from "./image_generation.ts";
 export { type IgnoreLevel, IgnoreStack, parseIgnoreFile } from "./ignore.ts";
 export { InsertTool } from "./insert.ts";
 export {
@@ -36,10 +41,15 @@ export {
 export { JobsTool } from "./jobstool.ts";
 export { KillTool } from "./killtool.ts";
 export { LsTool } from "./ls.ts";
-export { PlanTool } from "./plan.ts";
+export {
+  PLAN_PLUGIN,
+  PLAN_PLUGIN_ID,
+  PLAN_TOOL_CONTRIBUTION,
+  PlanTool,
+} from "./plan.ts";
 export { type QuestionAsker, QuestionTool } from "./question.ts";
 export { ReadTool } from "./read.ts";
-export { SkillRefTool } from "./skill_ref.ts";
+export { createSkillRefContribution, SkillRefTool } from "./skill_ref.ts";
 export {
   contextWithOperationID,
   contextWithQuestionAsker,
