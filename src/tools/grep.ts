@@ -91,9 +91,10 @@ export class GrepTool implements Tool {
   }
 
   async execute(
-    _ctx: ToolContext,
+    ctx: ToolContext,
     params: Record<string, unknown>,
   ): Promise<ToolResult> {
+    throwIfAborted(ctx.signal);
     const pattern =
       typeof params["pattern"] === "string"
         ? (params["pattern"] as string)
@@ -123,15 +124,21 @@ export class GrepTool implements Tool {
         : "";
     let maxResults = 100;
     const rv = params["maxResults"];
-    if (typeof rv === "number" && rv > 0) maxResults = Math.trunc(rv);
+    if (typeof rv === "number" && Number.isFinite(rv) && rv > 0) {
+      maxResults = Math.max(1, Math.trunc(rv));
+    }
+
+    const createMatcher = (source: string): UserRegExpMatcher =>
+      createUserRegExpMatcher(source, "", {
+        timeoutMs: this.#matchTimeoutMs,
+        signal: ctx.signal,
+      });
 
     let matcher: UserRegExpMatcher;
     let fallbackNote: string | null = null;
     try {
       compileUserRegExp(pattern);
-      matcher = createUserRegExpMatcher(pattern, "", {
-        timeoutMs: this.#matchTimeoutMs,
-      });
+      matcher = createMatcher(pattern);
     } catch {
       // Literal fallback: an escaped literal has no quantifiers, so matching it
       // cannot backtrack. It runs in the same bounded worker for one uniform
@@ -144,9 +151,7 @@ export class GrepTool implements Tool {
         throw new Error(`grep search failed: ${messageOf(err)}`);
       }
       fallbackNote = "(invalid regex; fell back to literal search)";
-      matcher = createUserRegExpMatcher(literalSource, "", {
-        timeoutMs: this.#matchTimeoutMs,
-      });
+      matcher = createMatcher(literalSource);
     }
 
     let includeGlob: GlobSet | null = null;
@@ -154,39 +159,32 @@ export class GrepTool implements Tool {
       try {
         includeGlob = GlobSet.newGlobSet([include]);
       } catch (err) {
+        matcher.close();
         throw new Error(`grep search failed: ${messageOf(err)}`);
       }
-    }
-
-    let files: GrepFile[];
-    try {
-      files = await collectGrepFiles(searchPath, includeGlob);
-    } catch (err) {
-      throw new Error(`grep search failed: ${messageOf(err)}`);
     }
 
     let scan: GrepScan;
     try {
       scan = await scanGrepFiles(
-        files,
-        (lines) => matcher.match(lines),
+        walkGrepFiles(searchPath, includeGlob, ctx.signal),
+        (lines, remaining) => matcher.match(lines, remaining),
         maxResults,
+        ctx.signal,
       );
     } catch (err) {
       if (!(err instanceof RegExpMatchTimeoutError)) throw err;
       // A pattern that survived the shape screen still timed out in the
-      // bounded worker: that is the "unsafe regex" half of the tool contract,
-      // so restart the whole scan as a literal search (results from the two
-      // modes must never mix).
+      // bounded worker: restart the whole scan literally so results from the
+      // two modes never mix.
       fallbackNote = "(regex matching timed out; fell back to literal search)";
       matcher.close();
-      matcher = createUserRegExpMatcher(escapeRegExp(pattern), "", {
-        timeoutMs: this.#matchTimeoutMs,
-      });
+      matcher = createMatcher(escapeRegExp(pattern));
       scan = await scanGrepFiles(
-        files,
-        (lines) => matcher.match(lines),
+        walkGrepFiles(searchPath, includeGlob, ctx.signal),
+        (lines, remaining) => matcher.match(lines, remaining),
         maxResults,
+        ctx.signal,
       );
     } finally {
       matcher.close();
@@ -198,7 +196,7 @@ export class GrepTool implements Tool {
             maxGrepFileBytes / (1024 * 1024),
           )}MB)`
         : "";
-    if (scan.lines.length === 0) {
+    if (scan.lines.length === 0 && scan.truncatedBy === null) {
       const empty = "(no matches found)" + skippedNote;
       return createTextToolResult(
         fallbackNote === null ? empty : `${fallbackNote}\n${empty}`,
@@ -207,12 +205,10 @@ export class GrepTool implements Tool {
 
     let output = scan.lines.join("\n");
     if (fallbackNote !== null) output = `${fallbackNote}\n` + output;
-    if (scan.truncated) {
-      if (maxResults > 0 && scan.count >= maxResults) {
-        output += `\n... (truncated, showing first ${maxResults} results)`;
-      } else {
-        output += `\n... (truncated at ${maxGrepOutputBytes} bytes)`;
-      }
+    if (scan.truncatedBy === "results") {
+      output += `\n... (truncated, showing first ${maxResults} results)`;
+    } else if (scan.truncatedBy === "bytes") {
+      output += `\n... (truncated at ${maxGrepOutputBytes} bytes)`;
     }
     output += skippedNote;
 
@@ -223,30 +219,40 @@ export class GrepTool implements Tool {
 interface GrepScan {
   lines: string[];
   count: number;
-  truncated: boolean;
+  truncatedBy: "results" | "bytes" | null;
   skipped: number;
 }
 
 /**
- * Runs the per-file content scan. Matching happens in batches so the worker
- * request cadence doubles as the event-loop yield cadence: a 16MB file can no
- * longer monopolize the thread the way the old per-line loop did.
+ * Streams files through the content scan so reaching a result or byte limit
+ * also stops directory traversal. Matching happens in batches so the worker
+ * request cadence doubles as the event-loop yield cadence.
  */
 async function scanGrepFiles(
-  files: GrepFile[],
-  matchLines: (lines: string[]) => Promise<number[]>,
+  files: AsyncIterable<GrepFile>,
+  matchLines: (lines: string[], remaining: number) => Promise<number[]>,
   maxResults: number,
+  signal: AbortSignal | undefined,
 ): Promise<GrepScan> {
-  const scan: GrepScan = { lines: [], count: 0, truncated: false, skipped: 0 };
+  const scan: GrepScan = {
+    lines: [],
+    count: 0,
+    truncatedBy: null,
+    skipped: 0,
+  };
+  const encoder = new TextEncoder();
   let bytesUsed = 0;
-  for (const file of files) {
-    let size: number;
+  for await (const file of files) {
+    throwIfAborted(signal);
+    let info: Awaited<ReturnType<typeof nodeRuntime.stat>>;
     try {
-      size = (await nodeRuntime.stat(file.path)).size;
+      info = await nodeRuntime.stat(file.path);
     } catch {
       continue;
     }
-    if (size > maxGrepFileBytes) {
+    throwIfAborted(signal);
+    if (!info.isFile) continue;
+    if (info.size > maxGrepFileBytes) {
       scan.skipped++;
       continue;
     }
@@ -256,25 +262,31 @@ async function scanGrepFiles(
     } catch {
       continue;
     }
-    if (isBinary(data)) continue;
+    throwIfAborted(signal);
+    if (data.includes(0)) continue;
     const text = new TextDecoder().decode(data);
     const fileLines = text.split("\n").map((line) => line.replace(/\r$/, ""));
-    const matched = await matchLines(fileLines);
+    throwIfAborted(signal);
+    const matched = await matchLines(fileLines, maxResults - scan.count);
+    throwIfAborted(signal);
     for (const i of matched) {
-      if (maxResults > 0 && scan.count >= maxResults) {
-        scan.truncated = true;
-        break;
-      }
+      throwIfAborted(signal);
       const out = `${file.path}:${i + 1}:${fileLines[i]}`;
-      if (bytesUsed + out.length > maxGrepOutputBytes) {
-        scan.truncated = true;
+      const outBytes =
+        encoder.encode(out).length + (scan.lines.length > 0 ? 1 : 0);
+      if (bytesUsed + outBytes > maxGrepOutputBytes) {
+        scan.truncatedBy = "bytes";
         break;
       }
       scan.lines.push(out);
-      bytesUsed += out.length;
+      bytesUsed += outBytes;
       scan.count++;
+      if (scan.count >= maxResults) {
+        scan.truncatedBy = "results";
+        break;
+      }
     }
-    if (scan.truncated) break;
+    if (scan.truncatedBy !== null) break;
   }
   return scan;
 }
@@ -284,47 +296,48 @@ interface GrepFile {
   rel: string;
 }
 
-function collectGrepFiles(
+async function* walkGrepFiles(
   root: string,
   includeGlob: GlobSet | null,
-): Promise<GrepFile[]> {
-  return (async () => {
-    const info = nodeRuntime.lstatSync(root);
-    if (!info.isDirectory) {
-      if (shouldIncludeGrepPath(root, path.basename(root), includeGlob)) {
-        return [{ path: root, rel: path.basename(root) }];
-      }
-      return [];
+  signal: AbortSignal | undefined,
+): AsyncGenerator<GrepFile> {
+  throwIfAborted(signal);
+  const info = nodeRuntime.lstatSync(root);
+  if (!info.isDirectory) {
+    if (shouldIncludeGrepPath(root, path.basename(root), includeGlob)) {
+      yield { path: root, rel: path.basename(root) };
     }
+    return;
+  }
 
-    const files: GrepFile[] = [];
-    const stack = new IgnoreStack(false, false, 0);
-    stack.loadBaseRules(root);
-    await walkGrepDir(root, root, stack, includeGlob, files);
-    return files;
-  })();
+  const stack = new IgnoreStack(false, false, 0);
+  stack.loadBaseRules(root);
+  yield* walkGrepDir(root, root, stack, includeGlob, signal);
 }
 
-async function walkGrepDir(
+async function* walkGrepDir(
   root: string,
   dir: string,
   stack: IgnoreStack,
   includeGlob: GlobSet | null,
-  files: GrepFile[],
-): Promise<void> {
+  signal: AbortSignal | undefined,
+): AsyncGenerator<GrepFile> {
+  throwIfAborted(signal);
   stack.push(dir);
   try {
     const entries: DirEntry[] = [];
     for await (const entry of nodeRuntime.readDir(dir)) {
+      throwIfAborted(signal);
       entries.push(entry);
     }
     entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
     for (const entry of entries) {
+      throwIfAborted(signal);
       const full = path.join(dir, entry.name);
       const isDir = entry.isDirectory;
       if (stack.isIgnored(full, isDir)) continue;
       if (isDir) {
-        await walkGrepDir(root, full, stack.clone(), includeGlob, files);
+        yield* walkGrepDir(root, full, stack.clone(), includeGlob, signal);
         continue;
       }
       let rel: string;
@@ -334,11 +347,13 @@ async function walkGrepDir(
         rel = path.basename(full);
       }
       if (shouldIncludeGrepPath(full, rel, includeGlob)) {
-        files.push({ path: full, rel });
+        yield { path: full, rel };
       }
     }
-  } catch {
-    // unreadable directory
+  } catch (err) {
+    // Unreadable directories are skipped; cancellation must still escape.
+    throwIfAborted(signal);
+    if (!isFileSystemError(err)) throw err;
   } finally {
     stack.pop();
   }
@@ -353,12 +368,20 @@ function shouldIncludeGrepPath(
   return !includeGlob.matchGlobFilter(rel.replaceAll("\\", "/"));
 }
 
-function isBinary(data: Uint8Array): boolean {
-  const n = Math.min(data.length, 8192);
-  for (let i = 0; i < n; i++) {
-    if (data[i] === 0) return true;
-  }
-  return false;
+function throwIfAborted(signal: AbortSignal | undefined): void {
+  if (signal?.aborted !== true) return;
+  const error = new Error("grep search aborted");
+  error.name = "AbortError";
+  throw error;
+}
+
+function isFileSystemError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  const code = (err as NodeJS.ErrnoException).code;
+  return (
+    code !== undefined &&
+    /^(EACCES|EPERM|ENOENT|ENOTDIR|EIO|EMFILE|ENFILE)$/.test(code)
+  );
 }
 
 function escapeRegExp(s: string): string {

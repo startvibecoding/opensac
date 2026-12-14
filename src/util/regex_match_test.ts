@@ -72,6 +72,25 @@ test("UserRegExpMatcher spans multiple chunks and returns local indices", async 
   }
 });
 
+test("UserRegExpMatcher stops at a positive match limit across chunks", async () => {
+  const lines = Array.from({ length: 1300 }, (_, i) =>
+    i % 7 === 0 ? `hit ${i}` : `miss ${i}`,
+  );
+  const matcher = createUserRegExpMatcher("hit", "", { chunkLines: 64 });
+  try {
+    assertEquals(
+      await matcher.match(lines, 10),
+      referenceMatches("hit", "", lines).slice(0, 10),
+    );
+    assertEquals(
+      await matcher.match(lines),
+      referenceMatches("hit", "", lines),
+    );
+  } finally {
+    matcher.close();
+  }
+});
+
 test("UserRegExpMatcher times out a catastrophic pattern instead of hanging", async () => {
   // `(a|a)+$` passes the compileUserRegExp shape screen but backtracks
   // exponentially against a long non-matching line.

@@ -27,6 +27,7 @@
     "install:cli": "npm run build:node && npm install -g --install-links ./dist/node",
     "test": "node --import ./scripts/test/preload.mjs --test",
     "test:architecture": "node --import ./scripts/test/preload.mjs --test src/architecture/*_test.ts",
+    "bench:grep": "node --import ./scripts/test/preload.mjs scripts/bench_grep.ts",
     "test:plugins": "node --import ./scripts/test/preload.mjs scripts/test_plugin_packages.ts",
     "check": "tsc -p tsconfig.json && tsc -p webui/tsconfig.json",
     "check:webui": "tsc -p webui/tsconfig.json",

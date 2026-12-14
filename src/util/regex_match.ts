@@ -31,9 +31,10 @@ export class RegExpMatchTimeoutError extends Error {
 export interface UserRegExpMatcher {
   /**
    * Returns the indices of `lines` that contain a match. Indices are local to
-   * the supplied slice and strictly increasing.
+   * the supplied slice and strictly increasing. When `maxMatches` is positive,
+   * matching stops after that many matches (a worker chunk may return more).
    */
-  match(lines: readonly string[]): Promise<number[]>;
+  match(lines: readonly string[], maxMatches?: number): Promise<number[]>;
   /** Terminates the matching worker. Safe to call more than once. */
   close(): void;
 }
@@ -103,15 +104,25 @@ class WorkerUserRegExpMatcher implements UserRegExpMatcher {
     }
   }
 
-  async match(lines: readonly string[]): Promise<number[]> {
+  async match(
+    lines: readonly string[],
+    maxMatches?: number,
+  ): Promise<number[]> {
     if (this.#failure !== null) throw this.#failure;
     if (this.#closed) throw new Error("regex matcher is closed");
     if (this.#signal?.aborted === true) throw abortError();
     const matched: number[] = [];
+    const limit =
+      maxMatches !== undefined && maxMatches > 0
+        ? Math.max(1, Math.trunc(maxMatches))
+        : 0;
     for (let offset = 0; offset < lines.length; offset += this.#chunkLines) {
       const chunk = lines.slice(offset, offset + this.#chunkLines);
       const indices = await this.#request(chunk);
-      for (const index of indices) matched.push(offset + index);
+      for (const index of indices) {
+        matched.push(offset + index);
+        if (limit > 0 && matched.length >= limit) return matched;
+      }
     }
     return matched;
   }
