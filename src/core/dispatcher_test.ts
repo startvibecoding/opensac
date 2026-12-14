@@ -1072,3 +1072,52 @@ test("CoreRuntimeDispatcher routes the decision surface to the host", async () =
     );
   }
 });
+
+test("CoreRuntimeDispatcher routes MCP reload requests", async () => {
+  const seen: unknown[] = [];
+  const host = {
+    ...testHost(),
+    async reloadMCP(input: {
+      scope: "global" | "project";
+      sessionId?: string;
+      workDir?: string;
+    }) {
+      seen.push(input);
+      return { reloadedSessions: ["session-1"], failures: [] };
+    },
+  };
+  const dispatcher = new CoreRuntimeDispatcher({
+    host,
+    events: new CoreEventStream(),
+  });
+  const response = await dispatcher.dispatch(
+    {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "mcp.reload",
+      params: {
+        scope: "project",
+        sessionId: "session-1",
+        workDir: "/w",
+      },
+    },
+    new AbortController().signal,
+  );
+  assertEquals(response?.result, {
+    reloadedSessions: ["session-1"],
+    failures: [],
+  });
+  assertEquals(seen, [
+    { scope: "project", sessionId: "session-1", workDir: "/w" },
+  ]);
+  const invalid = await dispatcher.dispatch(
+    {
+      jsonrpc: "2.0",
+      id: 2,
+      method: "mcp.reload",
+      params: { scope: "nope" },
+    },
+    new AbortController().signal,
+  );
+  assertEquals((invalid as { error?: { code: number } }).error?.code, -32602);
+});

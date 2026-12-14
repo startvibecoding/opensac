@@ -22,7 +22,7 @@ import { nodeReentryArgs } from "../core/node_entry.ts";
 import { resolveCoreConfig } from "../core/config.ts";
 import { CORE_PROTOCOL_VERSION } from "../core/server.ts";
 import { current as appVersionCurrent } from "../version/version.ts";
-import { CURSOR_BLINK_INTERVAL_MS } from "../tui/components/editor/editor.ts";
+import { SPINNER_INTERVAL_MS } from "../tui/spinner.ts";
 
 export interface TUIOptions {
   provider: string;
@@ -94,29 +94,18 @@ export function refreshWhenBusy(busy: boolean, rerender: () => void): void {
 }
 
 /**
- * Advances one editor-caret frame and returns whether the caret is now in the
- * blinking state.
- *
- * The caret blinks only while a run streams: the 100ms busy refresh timer
- * already repaints the managed region during a run, so toggling `cursorOn` is
- * enough to reveal the blink without scheduling a separate repaint. While idle
- * the caret stays solid and nothing is repainted — forcing a periodic full
- * repaint to animate an idle caret erased and redrew the whole managed block,
- * which flashed on terminals without DEC 2026 synchronized output (the product
- * does not need a cursor that blinks all the time). The single repaint on the
- * busy→idle edge only restores a solid caret so it never stays hidden; after
- * that the idle editor emits no repaint at all. Exported for tests.
+ * Keeps the editor caret solid. The old implementation toggled the reversed
+ * caret while a run streamed; that changed the input box contents on a timer
+ * and, combined with the busy repaint, made the input area visibly flicker.
+ * A solid caret needs no periodic mutation or extra repaint. Exported for
+ * tests and compatibility with callers that still invoke the step.
  */
 export function advanceEditorCaret(
-  editor: { blinkCursor(): void; showCursor(): void },
-  busy: boolean,
+  editor: { blinkCursor?(): void; showCursor(): void },
+  _busy: boolean,
   wasBlinking: boolean,
   repaint: () => void,
 ): boolean {
-  if (busy) {
-    editor.blinkCursor();
-    return true;
-  }
   if (wasBlinking) {
     editor.showCursor();
     repaint();
@@ -205,6 +194,7 @@ export async function runInteractiveAction(
   session.setTerminalSize(width, height);
 
   let version = 0;
+  let spinTick = 0;
   const rerender = () => {
     version++;
     instance.rerender(
@@ -213,6 +203,7 @@ export async function runInteractiveAction(
         controller: session.controller,
         version,
         width,
+        spin: spinTick,
         onSubmit: (text: string) => {
           void session.handleSubmit(text);
         },
@@ -252,24 +243,16 @@ export async function runInteractiveAction(
     // SIGWINCH unsupported (e.g. Windows): keep the startup width.
   }
 
-  // Periodic refresh while the agent streams (the controller callbacks are
-  // intentionally no-ops outside React; React batches on this timer).
+  // Single busy repaint clock: controller callbacks are intentionally no-ops
+  // outside React, so this timer advances both the spinner frame and the
+  // streamed store projection in one React render. The shell receives the
+  // frame through `spin`, so it does not run a second timer of its own.
   const refreshTimer = setInterval(() => {
-    refreshWhenBusy(session.busy, rerender);
-  }, 100);
-  // Cursor caret. It blinks only while a run streams (the 100ms refresh timer
-  // above repaints and reveals the toggle); an idle caret stays solid without a
-  // repaint, so it never flashes the whole managed block. `caretBlinking`
-  // tracks the busy→idle edge so the caret is restored solid exactly once.
-  let caretBlinking = false;
-  const blinkTimer = setInterval(() => {
-    caretBlinking = advanceEditorCaret(
-      session.input.editor,
-      session.busy,
-      caretBlinking,
-      rerender,
-    );
-  }, CURSOR_BLINK_INTERVAL_MS);
+    refreshWhenBusy(session.busy, () => {
+      spinTick++;
+      rerender();
+    });
+  }, SPINNER_INTERVAL_MS);
 
   const sessionEnded = Promise.withResolvers<void>();
   const instance = render(
@@ -296,7 +279,6 @@ export async function runInteractiveAction(
 
   await sessionEnded.promise;
   clearInterval(refreshTimer);
-  clearInterval(blinkTimer);
   removeResizeListener();
   instance.unmount();
   await session.close();

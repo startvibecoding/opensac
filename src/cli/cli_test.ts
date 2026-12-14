@@ -332,6 +332,39 @@ test("core dispatches status, start, restart, pair, and list to their own runner
   assertEquals(calls, ["foreground:test-version"]);
 });
 
+test("core stop and restart forward --force to their runners", async () => {
+  const calls: string[] = [];
+  const runners: CoreCommandRunners = {
+    stop: (_version, options) => {
+      calls.push(`stop:${options?.force === true}`);
+      return Promise.resolve({
+        status: "absent" as const,
+        exited: true,
+        signalled: false,
+      });
+    },
+    restart: (_version, options) => {
+      calls.push(`restart:${options?.force === true}`);
+      return Promise.resolve({
+        stopped: { status: "absent" as const, exited: true, signalled: false },
+        started: {
+          status: "started" as const,
+          url: "http://127.0.0.1:1",
+          pid: 7,
+          version: "test-version",
+          protocolVersion: 1,
+        },
+      });
+    },
+  };
+  await createCoreCommand("test-version", runners).parse(["stop", "--force"]);
+  await createCoreCommand("test-version", runners).parse([
+    "restart",
+    "--force",
+  ]);
+  assertEquals(calls, ["stop:true", "restart:true"]);
+});
+
 test("core lifecycle formatters project human and JSON output", () => {
   const statusOutcome: CoreStatusOutcome = {
     status: "ready",

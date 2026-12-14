@@ -19,7 +19,10 @@ import {
   createIdleTimeoutStream,
   streamIdleTimeoutMs,
 } from "../idle_timeout.ts";
-import { type Provider as ProviderInterface } from "../provider.ts";
+import {
+  type Provider as ProviderInterface,
+  supportsNativeTitleBaseURL,
+} from "../provider.ts";
 import {
   asJsonRecord,
   optNumber,
@@ -145,6 +148,11 @@ export class Provider extends BaseProvider implements ProviderInterface {
   /** Returns the protocol/API type. */
   api(): string {
     return this.apiType;
+  }
+
+  /** Reports whether this endpoint supports native conversation titles. */
+  supportsNativeTitle(): boolean {
+    return supportsNativeTitleBaseURL(this.baseURL);
   }
 
   /** Implements ResponseStateModeProvider. */
@@ -375,6 +383,9 @@ export class Provider extends BaseProvider implements ProviderInterface {
       } else {
         reqBody.max_tokens = params.maxTokens;
       }
+    }
+    if (params.titleEnabled === true && this.supportsNativeTitle()) {
+      reqBody.title = { enabled: true };
     }
 
     if (!this.disableReasoning && model !== undefined && model.reasoning) {
@@ -675,6 +686,7 @@ export class Provider extends BaseProvider implements ProviderInterface {
     const toolCalls: ToolCallBlock[] = [];
     const toolCallBuffers = new Map<number, string>();
     let stopReason = "";
+    let title = "";
     let usage: Usage | undefined;
 
     let splitter: ThinkSplitter | undefined;
@@ -736,6 +748,9 @@ export class Provider extends BaseProvider implements ProviderInterface {
             type: streamThinkDelta,
             thinkDelta: delta.reasoning_content,
           });
+        }
+        if ((delta.title ?? "") !== "") {
+          title = delta.title ?? "";
         }
         for (const tc of delta.tool_calls ?? []) {
           state.visibleOutput = true;
@@ -859,7 +874,9 @@ export class Provider extends BaseProvider implements ProviderInterface {
       state.visibleOutput = true;
       yield { type: streamUsage, usage };
     }
-    yield { type: streamDone, stopReason };
+    yield title === ""
+      ? { type: streamDone, stopReason }
+      : { type: streamDone, stopReason, title };
     debugCompleteResponse({
       provider: "openai",
       api: "chat-completions",
@@ -1106,6 +1123,7 @@ export interface OpenAIChatRequest {
   thinking?: { type: string };
   enable_thinking?: boolean;
   thinking_budget?: number;
+  title?: { enabled: boolean };
 }
 
 export interface OpenAIMessage {
@@ -1165,6 +1183,7 @@ export interface OpenAIDelta {
   content?: string;
   reasoning_content?: string | null;
   tool_calls?: OpenAIToolCall[];
+  title?: string;
 }
 
 export interface OpenAIUsageResponse {
@@ -1244,6 +1263,8 @@ function decodeOpenAIDelta(rec: Record<string, unknown>): OpenAIDelta {
     const value = optString(rec, "reasoning_content");
     if (value !== undefined) delta.reasoning_content = value;
   }
+  const title = optString(rec, "title");
+  if (title !== undefined) delta.title = title;
   const toolCalls = rec["tool_calls"];
   if (Array.isArray(toolCalls)) {
     const decoded: OpenAIToolCall[] = [];
@@ -1334,6 +1355,7 @@ export function toWireChatRequest(
   if (req.thinking_budget !== undefined && req.thinking_budget > 0) {
     out["thinking_budget"] = req.thinking_budget;
   }
+  if (req.title !== undefined) out["title"] = req.title;
   return out;
 }
 

@@ -22,6 +22,7 @@ test("commandSpecs keeps the Go spec table exactly", () => {
     "/mode",
     "/esm",
     "/model",
+    "/think",
     "/defaultModel",
     "/env",
     "/skillhub",
@@ -32,8 +33,8 @@ test("commandSpecs keeps the Go spec table exactly", () => {
     "/compact",
     "/sessions",
     "/expert",
-    "/init_mcp",
-    "/mcps",
+    "/mcpmgr",
+    "/plugin",
     "/delegate",
     "/browser",
     "/stats",
@@ -58,7 +59,7 @@ test("commandSpecs keeps the Go spec table exactly", () => {
   assertEquals(findCommandSpec("/mode")?.usage, "/mode [plan|agent|yolo|os]");
   assertEquals(
     findCommandSpec("/sessions")?.usage,
-    "/sessions [ls|set <id>|clear|del <id>]",
+    "/sessions [ls|set <id>|clear|del <id>|fork]",
   );
   // i18n message IDs use the Go bundle's dotted keys.
   assertEquals(
@@ -68,6 +69,15 @@ test("commandSpecs keeps the Go spec table exactly", () => {
   assertEquals(
     findCommandSpec("/defaultModel")?.description,
     "commands.default_model.description",
+  );
+  assertEquals(
+    findCommandSpec("/think")?.usage,
+    "/think [off|minimal|low|medium|high|xhigh|max]",
+  );
+  assertEquals(findCommandSpec("/mcpmgr")?.usage, "/mcpmgr [project|global]");
+  assertEquals(
+    findCommandSpec("/plugin")?.usage,
+    "/plugin [list|install <source>|remove <id>]",
   );
 });
 

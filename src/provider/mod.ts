@@ -59,7 +59,7 @@ export {
   mapRectToOriginal,
 } from "./image_coordinates.ts";
 export { createMockProvider, MockProvider } from "./mock.ts";
-export { type Provider } from "./provider.ts";
+export { type Provider, supportsNativeTitleBaseURL } from "./provider.ts";
 export {
   createProvider,
   globalProviderRegistry,

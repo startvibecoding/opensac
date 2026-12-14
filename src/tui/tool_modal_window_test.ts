@@ -137,11 +137,9 @@ function referenceFrame(session: TUISession, body: string[]): string {
 }
 
 function panelHeight(session: TUISession): number {
-  const editorRows = Math.max(
-    session.input.editor.view().split("\n").length,
-    1,
-  );
-  return Math.max(session.termHeight - 6 - editorRows, 6);
+  // A framed panel hides the editor and uses its rows; only the two footer
+  // lines and the two-row safety margin stay reserved.
+  return Math.max(session.termHeight - 4, 6);
 }
 
 test("tool modal window equals a naive full recomputation", () => {

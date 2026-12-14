@@ -591,15 +591,15 @@ function sessionListWhere(filter: SessionListFilter): {
   }
   if (filter.messagesOnly) {
     clauses.push(
-      `EXISTS (SELECT 1 FROM entries e WHERE e.session_id = s.id AND e.type = 'message')`,
+      `(EXISTS (SELECT 1 FROM session_event_projections p WHERE p.session_id = s.id AND p.type = 'message') OR EXISTS (SELECT 1 FROM entries e WHERE e.session_id = s.id AND e.type = 'message'))`,
     );
   }
   if (filter.search) {
     const p = `%${filter.search}%`;
     clauses.push(
-      `(s.id LIKE ? COLLATE NOCASE OR s.cwd LIKE ? COLLATE NOCASE OR s.channel_type LIKE ? COLLATE NOCASE OR s.channel_id LIKE ? COLLATE NOCASE OR EXISTS (SELECT 1 FROM entries e WHERE e.session_id = s.id AND e.data LIKE ? COLLATE NOCASE))`,
+      `(s.id LIKE ? COLLATE NOCASE OR s.cwd LIKE ? COLLATE NOCASE OR s.channel_type LIKE ? COLLATE NOCASE OR s.channel_id LIKE ? COLLATE NOCASE OR EXISTS (SELECT 1 FROM session_display_projection d WHERE d.session_id = s.id AND (d.title LIKE ? COLLATE NOCASE OR d.preview LIKE ? COLLATE NOCASE)) OR EXISTS (SELECT 1 FROM entries e WHERE e.session_id = s.id AND e.data LIKE ? COLLATE NOCASE))`,
     );
-    params.push(p, p, p, p, p);
+    params.push(p, p, p, p, p, p, p);
   }
   return {
     where: clauses.length > 0 ? ` WHERE ${clauses.join(" AND ")}` : "",

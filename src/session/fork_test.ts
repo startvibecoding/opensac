@@ -80,7 +80,7 @@ function messageSeq(
   entryId: string,
 ): number {
   const row = openRootDB(sessionDir).db!.get<{ seq: number }>(
-    "SELECT seq FROM entries WHERE session_id = ? AND id = ?",
+    "SELECT seq FROM session_event_projections WHERE session_id = ? AND id = ?",
     sessionId,
     entryId,
   );
@@ -90,7 +90,7 @@ function messageSeq(
 
 function countMessages(sessionDir: string, sessionId: string): number {
   const row = openRootDB(sessionDir).db!.get<{ n: number }>(
-    "SELECT COUNT(*) AS n FROM entries WHERE session_id = ? AND type = ?",
+    "SELECT COUNT(*) AS n FROM session_event_projections WHERE session_id = ? AND type = ?",
     sessionId,
     entryMessage,
   );
@@ -441,7 +441,7 @@ test("execution admission atomically starts a conversation turn", () => {
       );
       assertEquals(
         scalar(
-          "SELECT COUNT(*) AS n FROM entries WHERE session_id = 'atomic-turn' AND type = 'turn_start'",
+          "SELECT COUNT(*) AS n FROM session_event_projections WHERE session_id = 'atomic-turn' AND type = 'turn_start'",
         ),
         1,
       );
@@ -510,7 +510,7 @@ test("execution admission atomically starts a conversation turn", () => {
       );
       assertEquals(
         scalar(
-          "SELECT COUNT(*) AS n FROM entries WHERE session_id = 'atomic-turn' AND type = 'turn_end'",
+          "SELECT COUNT(*) AS n FROM session_event_projections WHERE session_id = 'atomic-turn' AND type = 'turn_end'",
         ),
         1,
       );

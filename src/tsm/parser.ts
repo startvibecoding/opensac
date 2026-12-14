@@ -1,11 +1,11 @@
+//
+// CommonMark-compatible Markdown parser. Mirrors the Go reference
+// (github.com/startvibecoding/GoStreamingMarkdown/parser) including its
+// Preprocess (LaTeX) → Parse → Rewrite (speculative emphasis/table) stages.
+
 import { computeIDs, createNode, Node, NodeType } from "./node.ts";
 
 // ── Preprocessor (LaTeX) ────────────────────────────────────────────────────
-
-const reDollarBlockMath = /^\s*\$\$([\s\S]*?)\$\$\s*$/gm;
-const reDollarInline = /\$([^$\n]+?)\$/g;
-const reSlashBracket = /^\s*\\\[([\s\S]*?)\\\]\s*$/gm;
-const reInlineParen = /\\\([\s\S]*?\\\)/g;
 
 const reBoxed = /\\boxed\s*\{/g;
 const reDfrac = /\\dfrac/g;
@@ -16,26 +16,6 @@ const reImplies = /\\implies/g;
 const reHarpoons = /\\rightleftharpoons/g;
 const reDots = /\\dots/g;
 const reBracketSz = /\\(?:big|Big|bigg|Bigg)[lr]?/g;
-
-function preprocessLaTeX(src: string): string {
-  src = src.replace(reDollarBlockMath, (_m, inner: string) => {
-    const code = filterLatexSyntax(inner);
-    return "```blockmath\n" + code.trim() + "\n```";
-  });
-  src = src.replace(reSlashBracket, (_m, inner: string) => {
-    const code = filterLatexSyntax(inner);
-    return "```blockmath\n" + code.trim() + "\n```";
-  });
-  src = src.replace(reInlineParen, (m) => {
-    const code = filterLatexSyntax(m);
-    return "`" + code + "`";
-  });
-  src = src.replace(reDollarInline, (_m, inner: string) => {
-    const code = filterLatexSyntax(inner);
-    return "`$" + code + "$`";
-  });
-  return src;
-}
 
 function filterLatexSyntax(s: string): string {
   s = s.replace(reBoxed, "{");
@@ -50,86 +30,279 @@ function filterLatexSyntax(s: string): string {
   return s;
 }
 
-// ── Speculative Rewriting ────────────────────────────────────────────────────
+/**
+ * Rewrites `$$...$$` and `\[...\]` block math into fenced `blockmath` code
+ * blocks, skipping fenced code blocks and indented code so their contents stay
+ * literal. Math must be the only thing on its line(s), as before.
+ */
+function preprocessBlockMath(lines: string[]): string[] {
+  const out: string[] = [];
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    const fence = fenceMarker(line);
+    if (fence) {
+      out.push(line);
+      i++;
+      while (i < lines.length) {
+        const cur = lines[i];
+        out.push(cur);
+        i++;
+        if (isFenceClose(cur, fence.ch, fence.len)) break;
+      }
+      continue;
+    }
+    const math = blockMathSpan(lines, i);
+    if (math) {
+      out.push("```blockmath");
+      out.push(filterLatexSyntax(math.code).trim());
+      out.push("```");
+      i = math.end + 1;
+      continue;
+    }
+    out.push(line);
+    i++;
+  }
+  return out;
+}
 
-const rePartialStrong = /(?:\*\*|__)\S*$/;
-const rePartialItalic = /(?:\*|_)\S*$/;
+/** Reports whether `line` opens a ``` or ~~~ fence. */
+function fenceMarker(line: string): { ch: string; len: number } | undefined {
+  const trimmed = trimLeftWhitespace(line);
+  if (trimmed.length < 3) return undefined;
+  const ch = trimmed[0];
+  if (ch !== "`" && ch !== "~") return undefined;
+  let n = 0;
+  while (n < trimmed.length && trimmed[n] === ch) n++;
+  if (n < 3) return undefined;
+  return { ch, len: n };
+}
+
+function isFenceClose(line: string, ch: string, minLen: number): boolean {
+  const trimmed = trimLeftWhitespace(line);
+  let n = 0;
+  while (n < trimmed.length && trimmed[n] === ch) n++;
+  return n >= minLen && trimmed.slice(n).trim() === "";
+}
+
+/**
+ * Detects a `$$...$$` or `\[...\]` block starting at `lines[start]` and returns
+ * its inner text and the index of the closing line.
+ */
+function blockMathSpan(
+  lines: string[],
+  start: number,
+): { code: string; end: number } | undefined {
+  if (isIndentedCodeStart(lines[start])) return undefined;
+  const trimmed = lines[start].trim();
+  let closer: string;
+  if (trimmed.startsWith("$$")) closer = "$$";
+  else if (trimmed.startsWith("\\[")) closer = "\\]";
+  else return undefined;
+
+  const rest = trimmed.slice(2);
+  const idx = rest.indexOf(closer);
+  if (idx >= 0) {
+    if (rest.slice(idx + 2).trim() !== "") return undefined;
+    return { code: rest.slice(0, idx), end: start };
+  }
+
+  const parts: string[] = [rest];
+  for (let j = start + 1; j < lines.length; j++) {
+    // Never let a math block swallow a code fence.
+    if (fenceMarker(lines[j])) return undefined;
+    const close = lines[j].indexOf(closer);
+    if (close >= 0) {
+      if (lines[j].slice(close + 2).trim() !== "") return undefined;
+      parts.push(lines[j].slice(0, close));
+      return { code: parts.join("\n"), end: j };
+    }
+    parts.push(lines[j]);
+  }
+  return undefined;
+}
+
+/**
+ * Rewrites `$...$` and `\(...\)` inline math outside inline code spans. This
+ * runs per inline block (not over the whole document) so multi-line spans
+ * inside paragraphs and list continuations stay one formula.
+ */
+function preprocessInlineMath(s: string): string {
+  let out = "";
+  let i = 0;
+  scan: while (i < s.length) {
+    // Copy inline code spans verbatim.
+    if (s[i] === "`") {
+      let run = 0;
+      while (i + run < s.length && s[i + run] === "`") run++;
+      const end = findCodeSpanEnd(s, i + run, run);
+      if (end >= 0) {
+        out += s.slice(i, end);
+        i = end;
+      } else {
+        out += s.slice(i, i + run);
+        i += run;
+      }
+      continue;
+    }
+
+    // \( ... \)
+    if (s[i] === "\\" && i + 1 < s.length && s[i + 1] === "(") {
+      const rel = s.slice(i + 2).indexOf("\\)");
+      if (rel >= 0) {
+        const end = i + 4 + rel;
+        out += "`" + filterLatexSyntax(s.slice(i, end)) + "`";
+        i = end;
+        continue;
+      }
+      out += s.slice(i, i + 2);
+      i += 2;
+      continue;
+    }
+
+    // Escaped characters (including \$) stay as-is for the inline parser.
+    if (s[i] === "\\" && i + 1 < s.length) {
+      out += s.slice(i, i + 2);
+      i += 2;
+      continue;
+    }
+
+    if (s[i] === "$") {
+      for (let end = i + 1; end < s.length && s[end] !== "\n"; end++) {
+        if (s[end] !== "$" || isEscapedAt(s, end)) continue;
+        const inner = s.slice(i + 1, end);
+        if (looksLikeInlineMath(inner)) {
+          out += "`$" + filterLatexSyntax(inner) + "$`";
+          i = end + 1;
+          continue scan;
+        }
+        break;
+      }
+    }
+
+    out += s[i];
+    i++;
+  }
+  return out;
+}
+
+/** Returns the index just past the closing run of `n` backticks, or -1. */
+function findCodeSpanEnd(s: string, from: number, n: number): number {
+  let i = from;
+  while (i < s.length) {
+    if (s[i] !== "`") {
+      i++;
+      continue;
+    }
+    let run = 0;
+    while (i + run < s.length && s[i + run] === "`") run++;
+    if (run === n) return i + run;
+    i += run;
+  }
+  return -1;
+}
+
+/**
+ * Rejects currency-like pairs such as `$5 and $` while accepting real math
+ * (no leading/trailing spaces, no nested delimiters).
+ */
+function looksLikeInlineMath(inner: string): boolean {
+  if (inner === "" || inner.trim() !== inner) return false;
+  return !inner.includes("`");
+}
+
+// ── Speculative Rewriting ───────────────────────────────────────────────────
 
 function rewriteSpeculative(doc: Node): void {
   rewriteSpeculativeEmphasis(doc);
   rewriteSpeculativeTable(doc);
 }
 
+function delimiterWidth(s: string): number {
+  switch (s) {
+    case "*":
+    case "_":
+      return 1;
+    case "**":
+    case "__":
+      return 2;
+  }
+  return 0;
+}
+
+function findRightmostInlineContainer(n: Node): Node | undefined {
+  const leaf = n.rightmostDescendant();
+  let p: Node | undefined = leaf;
+  while (p) {
+    if (
+      p.type === NodeType.Paragraph ||
+      p.type === NodeType.Heading ||
+      p.type === NodeType.TableCell
+    ) {
+      return p;
+    }
+    p = p.parent;
+  }
+  return undefined;
+}
+
+function hasInlineContent(nodes: Node[]): boolean {
+  for (const n of nodes) {
+    if (n.textContent().trim() !== "") return true;
+  }
+  return false;
+}
+
+/**
+ * Closes emphasis that is still open at the end of a streamed document, so a
+ * partially streamed `**bold` renders formatted instead of flickering between
+ * literals and formatted text.
+ */
 function rewriteSpeculativeEmphasis(doc: Node): void {
-  const textNode = doc.rightmostDescendant();
-  if (!textNode || textNode.type !== NodeType.Text) return;
-  const text = textNode.text;
-  if (text === "") return;
-
-  const parent = textNode.parent;
-  if (!parent) return;
-
-  // Partial strong: **text or __text at end.
-  const strong = rePartialStrong.exec(text);
-  if (strong && strong.index + strong[0].length === text.length) {
-    const delimLen = 2;
-    const inner = text.slice(strong.index + delimLen);
-    const prefix = text.slice(0, strong.index);
-    const idx = textNode.indexInParent();
-    if (idx < 0) return;
-    const newNodes: Node[] = [];
-    if (prefix !== "") {
-      const pn = createNode(NodeType.Text);
-      pn.text = prefix;
-      newNodes.push(pn);
+  const container = findRightmostInlineContainer(doc);
+  if (!container) return;
+  for (;;) {
+    let idx = -1;
+    for (let i = container.children.length - 2; i >= 0; i--) {
+      const child = container.children[i];
+      if (
+        child.type !== NodeType.Text ||
+        !child.openDelimiter ||
+        delimiterWidth(child.text) === 0
+      ) {
+        continue;
+      }
+      if (!hasInlineContent(container.children.slice(i + 1))) continue;
+      idx = i;
+      break;
     }
-    const sn = createNode(NodeType.Strong);
-    const inn = createNode(NodeType.Text);
-    inn.text = inner;
-    sn.append(inn);
-    newNodes.push(sn);
-    parent.children = [
-      ...parent.children.slice(0, idx),
-      ...newNodes,
-      ...parent.children.slice(idx + 1),
-    ];
-    for (const c of newNodes) c.parent = parent;
-    return;
-  }
-
-  // Partial italic: *text or _text at end.
-  const italic = rePartialItalic.exec(text);
-  if (italic && italic.index + italic[0].length === text.length) {
-    const delimLen = 1;
-    const inner = text.slice(italic.index + delimLen);
-    const prefix = text.slice(0, italic.index);
-    const idx = textNode.indexInParent();
     if (idx < 0) return;
-    const newNodes: Node[] = [];
-    if (prefix !== "") {
-      const pn = createNode(NodeType.Text);
-      pn.text = prefix;
-      newNodes.push(pn);
-    }
-    const en = createNode(NodeType.Emphasis);
-    const inn = createNode(NodeType.Text);
-    inn.text = inner;
-    en.append(inn);
-    newNodes.push(en);
-    parent.children = [
-      ...parent.children.slice(0, idx),
-      ...newNodes,
-      ...parent.children.slice(idx + 1),
-    ];
-    for (const c of newNodes) c.parent = parent;
+    wrapTrailingInline(container, idx);
   }
+}
+
+function wrapTrailingInline(parent: Node, idx: number): void {
+  const delim = parent.children[idx];
+  const node =
+    delimiterWidth(delim.text) === 2
+      ? createNode(NodeType.Strong)
+      : createNode(NodeType.Emphasis);
+  for (const child of parent.children.slice(idx + 1)) node.append(child);
+  parent.children = parent.children.slice(0, idx);
+  node.parent = parent;
+  parent.children.push(node);
 }
 
 function rewriteSpeculativeTable(doc: Node): void {
   const para = findRightmostParagraph(doc);
   if (!para) return;
-  const text = para.textContent();
+  let text = "";
+  for (const child of para.children) {
+    if (child.type === NodeType.SoftBreak) text += "\n";
+    else text += child.textContent();
+  }
   if (isPartialTable(text)) {
+    // Nothing should render while the table is still half-formed.
     para.children = [];
   }
 }
@@ -144,23 +317,20 @@ function findRightmostParagraph(n: Node): Node | undefined {
   return undefined;
 }
 
+const reTableSeparatorChars = /^[|:\- \t]+$/;
+
 function isPartialTable(text: string): boolean {
   const lines = text.trim().split("\n");
   if (lines.length === 0) return false;
   if (lines.length === 1) {
     const trimmed = lines[0].trim();
-    return trimmed.length > 1 && trimmed[0] === "|" && !trimmed.includes("\n");
+    return trimmed.length > 1 && trimmed[0] === "|";
   }
   if (lines.length === 2) {
     const first = lines[0].trim();
     const second = lines[1].trim();
     if (first.length > 0 && first[0] === "|") {
-      if (
-        second.length > 0 &&
-        (second[0] === "|" || second[0] === "-" || second[0] === ":")
-      ) {
-        return true;
-      }
+      if (second !== "" && reTableSeparatorChars.test(second)) return true;
     }
   }
   return false;
@@ -186,26 +356,33 @@ export function streamOption(): ParseOption {
 
 /** Parses markdown text into an AST. */
 export function parse(src: string, opt: ParseOption): Node {
-  if (opt.preprocessLaTeX) src = preprocessLaTeX(src);
-  const lines = src.split("\n");
-  const doc = parseDocument(lines);
-  computeIDs(doc);
+  src = src.startsWith("\ufeff") ? src.slice(1) : src;
+  let lines = splitLines(src);
+  if (opt.preprocessLaTeX) lines = preprocessBlockMath(lines);
+  const doc = parseDocument(lines, opt.preprocessLaTeX);
   if (opt.speculativeRewrite) rewriteSpeculative(doc);
+  computeIDs(doc);
   return doc;
 }
 
-function parseDocument(lines: string[]): Node {
+/** Splits on LF after normalizing CRLF/CR, so Windows input leaves no `\r`. */
+function splitLines(s: string): string[] {
+  s = s.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
+  return s.split("\n");
+}
+
+function parseDocument(lines: string[], inlineMath: boolean): Node {
   const bp = new BlockParser(lines);
+  bp.inlineMath = inlineMath;
   const doc = createNode(NodeType.Document);
   bp.parseBlocks(doc);
   return doc;
 }
 
-/** Removes the given characters from the right of `s`. */
-function trimRightCutset(s: string, cutset: string): string {
-  let i = s.length;
-  while (i > 0 && cutset.includes(s[i - 1])) i--;
-  return s.slice(0, i);
+function trimLeftWhitespace(s: string): string {
+  let i = 0;
+  while (i < s.length && (s[i] === " " || s[i] === "\t")) i++;
+  return s.slice(i);
 }
 
 /** Removes leading space characters (Go strings.TrimLeft(s, " ")). */
@@ -220,6 +397,8 @@ function trimLeftSpaces(s: string): string {
 class BlockParser {
   #lines: string[];
   pos = 0;
+  quoteDepth = 0;
+  inlineMath = false;
 
   constructor(lines: string[]) {
     this.#lines = lines;
@@ -231,7 +410,21 @@ class BlockParser {
 
   parseBlocks(parent: Node): void {
     while (this.pos < this.#lines.length) {
+      const start = this.pos;
       this.parseBlock(parent);
+      if (this.pos === start) {
+        // A block parser must always consume input; keep the line as literal
+        // text instead of spinning forever.
+        const text = this.#lines[this.pos].trim();
+        if (text !== "") {
+          const para = createNode(NodeType.Paragraph);
+          const tn = createNode(NodeType.Text);
+          tn.text = this.#lines[this.pos];
+          para.append(tn);
+          parent.append(para);
+        }
+        this.pos++;
+      }
     }
   }
 
@@ -240,7 +433,8 @@ class BlockParser {
     const line = this.#lines[this.pos];
     const trimmed = trimLeftSpaces(line);
 
-    if (trimmed === "") {
+    // Blank line, including lines that only contain tabs.
+    if (line.trim() === "") {
       this.pos++;
       return;
     }
@@ -260,7 +454,7 @@ class BlockParser {
       return;
     }
     if (trimmed[0] === ">") {
-      this.parseBlockquote(parent, 0);
+      this.parseBlockquote(parent, this.quoteDepth);
       return;
     }
     if (isUnorderedListStart(trimmed)) {
@@ -271,11 +465,7 @@ class BlockParser {
       this.parseOrderedList(parent);
       return;
     }
-    if (
-      trimmed[0] === "|" &&
-      this.pos + 1 < this.#lines.length &&
-      isTableSeparator(this.#lines[this.pos + 1])
-    ) {
+    if (this.isTableStart()) {
       this.parseTable(parent);
       return;
     }
@@ -288,19 +478,37 @@ class BlockParser {
 
   private tryParseHeading(): { node?: Node; consumed: number } {
     const line = this.#lines[this.pos];
-    let i = 0;
+
+    // Up to three leading spaces are allowed; four means indented code.
+    let indent = 0;
+    while (indent < line.length && line[indent] === " ") indent++;
+    if (indent > 3) return { consumed: 0 };
+
+    let i = indent;
     while (i < line.length && line[i] === "#") i++;
-    if (i === 0 || i > 6) return { consumed: 0 };
-    if (i < line.length && line[i] !== " ") return { consumed: 0 };
+    const level = i - indent;
+    if (level === 0 || level > 6) return { consumed: 0 };
+    if (i < line.length && line[i] !== " " && line[i] !== "\t") {
+      return { consumed: 0 };
+    }
     let j = i;
-    while (j < line.length && line[j] === " ") j++;
-    let text = line.slice(j).trim();
-    text = trimRightCutset(text, "# ");
-    text = trimRightCutset(text, " ");
+    while (j < line.length && (line[j] === " " || line[j] === "\t")) j++;
+    let text = line.slice(j).trimEnd();
+
+    // Remove a closing hash sequence only when whitespace precedes it, so "# C#"
+    // keeps its trailing hash.
+    let k = text.length;
+    while (k > 0 && text[k - 1] === "#") k--;
+    if (
+      k < text.length &&
+      (k === 0 || text[k - 1] === " " || text[k - 1] === "\t")
+    ) {
+      text = text.slice(0, k).trimEnd();
+    }
 
     const node = createNode(NodeType.Heading);
-    node.level = i;
-    parseInline(node, text);
+    node.level = level;
+    this.parseInline(node, text);
     return { node, consumed: 1 };
   }
 
@@ -321,19 +529,9 @@ class BlockParser {
     const codeLines: string[] = [];
     while (this.pos < this.#lines.length) {
       const line = this.#lines[this.pos];
-      const trimmedLine = trimLeftSpaces(line);
-      if (trimmedLine.length >= fenceLen) {
-        let allFence = true;
-        for (let k = 0; k < fenceLen; k++) {
-          if (trimmedLine[k] !== fenceChar) {
-            allFence = false;
-            break;
-          }
-        }
-        if (allFence && trimmedLine.slice(fenceLen).trim() === "") {
-          this.pos++;
-          break;
-        }
+      if (isFenceClose(line, fenceChar, fenceLen)) {
+        this.pos++;
+        break;
       }
       codeLines.push(line);
       this.pos++;
@@ -406,7 +604,10 @@ class BlockParser {
       this.pos++;
     }
 
+    // Recursively parse inner content; nested quotes get depth+1.
     const subParser = new BlockParser(innerLines);
+    subParser.quoteDepth = depth + 1;
+    subParser.inlineMath = this.inlineMath;
     subParser.parseBlocks(node);
     parent.append(node);
   }
@@ -428,46 +629,8 @@ class BlockParser {
         }
         break;
       }
-      if (!isUnorderedListStart(trimmed)) {
-        if (node.children.length > 0) {
-          const lastItem = node.children[node.children.length - 1];
-          const contText = trimLeftSpaces(line);
-          const contNode = createNode(NodeType.Text);
-          contNode.text = "\n" + contText;
-          lastItem.append(contNode);
-          this.pos++;
-          continue;
-        }
-        break;
-      }
-      const markerLen = 1;
-      let content = trimmed.slice(markerLen);
-      if (content.length > 0 && content[0] === " ") content = content.slice(1);
-      const listItem = createNode(NodeType.ListItem);
-
-      if (content.startsWith("[ ] ")) {
-        listItem.checked = false;
-        listItem.isTaskItem = true;
-        content = content.slice(4);
-      } else if (content.startsWith("[x] ") || content.startsWith("[X] ")) {
-        listItem.checked = true;
-        listItem.isTaskItem = true;
-        content = content.slice(4);
-      }
-
-      const para = createNode(NodeType.Paragraph);
-      parseInline(para, content);
-      listItem.append(para);
-
-      if (
-        para.children.length > 0 &&
-        para.children[0].type === NodeType.Strong
-      ) {
-        listItem.startsWithBold = true;
-      }
-
-      node.append(listItem);
-      this.pos++;
+      if (!isUnorderedListStart(trimmed)) break;
+      this.parseListItem(node, trimmed.slice(2));
     }
     parent.append(node);
   }
@@ -490,63 +653,69 @@ class BlockParser {
         }
         break;
       }
-      if (!isOrderedListStart(trimmed)) {
-        if (node.children.length > 0) {
-          const lastItem = node.children[node.children.length - 1];
-          const contText = trimLeftSpaces(line);
-          const contNode = createNode(NodeType.Text);
-          contNode.text = "\n" + contText;
-          lastItem.append(contNode);
-          this.pos++;
-          continue;
-        }
-        break;
-      }
-      const { num, content: rawContent } = parseOrderedListStart(trimmed);
-      let content = rawContent;
+      if (!isOrderedListStart(trimmed)) break;
+      const { num, content } = parseOrderedListStart(trimmed);
       if (first) {
         node.startNum = num;
         first = false;
       }
-      const listItem = createNode(NodeType.ListItem);
-
-      if (content.startsWith("[ ] ")) {
-        listItem.checked = false;
-        listItem.isTaskItem = true;
-        content = content.slice(4);
-      } else if (content.startsWith("[x] ") || content.startsWith("[X] ")) {
-        listItem.checked = true;
-        listItem.isTaskItem = true;
-        content = content.slice(4);
-      }
-
-      const para = createNode(NodeType.Paragraph);
-      parseInline(para, content);
-      listItem.append(para);
-
-      if (
-        para.children.length > 0 &&
-        para.children[0].type === NodeType.Strong
-      ) {
-        listItem.startsWithBold = true;
-      }
-
-      node.append(listItem);
-      this.pos++;
+      this.parseListItem(node, content);
     }
     parent.append(node);
+  }
+
+  private parseListItem(list: Node, content: string): void {
+    const item = createNode(NodeType.ListItem);
+    if (
+      content.startsWith("[ ] ") ||
+      content.startsWith("[x] ") ||
+      content.startsWith("[X] ")
+    ) {
+      item.isTaskItem = true;
+      item.checked = content[1] !== " ";
+      content = content.slice(4);
+    }
+
+    // Continuation lines belong to the same item; other block starts end it.
+    const lines = [content];
+    this.pos++;
+    while (this.pos < this.#lines.length) {
+      const line = trimLeftWhitespace(this.#lines[this.pos]);
+      if (
+        line === "" ||
+        isUnorderedListStart(line) ||
+        isOrderedListStart(line) ||
+        isAtxHeading(line) ||
+        isFenceStart(line) ||
+        isThematicBreak(line) ||
+        line[0] === ">" ||
+        this.isTableStart()
+      ) {
+        break;
+      }
+      lines.push(line);
+      this.pos++;
+    }
+
+    const para = createNode(NodeType.Paragraph);
+    this.parseInline(para, lines.join("\n"));
+    item.startsWithBold =
+      para.children.length > 0 && para.children[0].type === NodeType.Strong;
+    item.append(para);
+    list.append(item);
   }
 
   private parseTable(parent: Node): void {
     const node = createNode(NodeType.Table);
 
-    const headerCells = parseTableRow(this.#lines[this.pos]);
+    const headerCells = this.tableCells(this.#lines[this.pos]);
     this.pos++;
 
     if (
       this.pos < this.#lines.length &&
       isTableSeparator(this.#lines[this.pos])
     ) {
+      node.align = tableAlignments(parseTableRow(this.#lines[this.pos]));
       this.pos++;
     }
 
@@ -555,7 +724,7 @@ class BlockParser {
       const line = this.#lines[this.pos];
       const trimmed = line.trim();
       if (trimmed === "" || !trimmed.includes("|")) break;
-      let cells = parseTableRow(line);
+      let cells = this.tableCells(line);
       while (cells.length < headerCells.length) cells.push("");
       if (cells.length > headerCells.length) {
         cells = cells.slice(0, headerCells.length);
@@ -569,7 +738,7 @@ class BlockParser {
     for (const cell of headerCells) {
       const cellNode = createNode(NodeType.TableCell);
       cellNode.isTableHeader = true;
-      parseInline(cellNode, cell);
+      this.parseInline(cellNode, cell);
       headerNode.append(cellNode);
     }
     node.append(headerNode);
@@ -578,7 +747,7 @@ class BlockParser {
       const rowNode = createNode(NodeType.TableRow);
       for (const cell of row) {
         const cellNode = createNode(NodeType.TableCell);
-        parseInline(cellNode, cell);
+        this.parseInline(cellNode, cell);
         rowNode.append(cellNode);
       }
       node.append(rowNode);
@@ -599,20 +768,46 @@ class BlockParser {
       if (isUnorderedListStart(trimmed)) break;
       if (isOrderedListStart(trimmed)) break;
       if (isIndentedCodeStart(line)) break;
-      if (
-        trimmed[0] === "|" &&
-        this.pos + 1 < this.#lines.length &&
-        isTableSeparator(this.#lines[this.pos + 1])
-      ) {
-        break;
-      }
+      if (this.isTableStart()) break;
       lines.push(line);
       this.pos++;
     }
-    if (lines.length === 0) return;
+    if (lines.length === 0) {
+      // Never return without consuming a line; parseBlocks relies on progress.
+      lines.push(this.#lines[this.pos]);
+      this.pos++;
+    }
     const node = createNode(NodeType.Paragraph);
-    parseInline(node, lines.join("\n"));
+    this.parseInline(node, lines.join("\n"));
     parent.append(node);
+  }
+
+  private parseInline(parent: Node, text: string): void {
+    if (this.inlineMath) text = preprocessInlineMath(text);
+    parseInline(parent, text);
+  }
+
+  private tableCells(line: string): string[] {
+    if (this.inlineMath) line = preprocessInlineMath(line);
+    return parseTableRow(line);
+  }
+
+  private isTableStart(): boolean {
+    const lines = this.#lines;
+    const pos = this.pos;
+    if (
+      pos + 1 >= lines.length ||
+      isIndentedCodeStart(lines[pos]) ||
+      isIndentedCodeStart(lines[pos + 1])
+    ) {
+      return false;
+    }
+    const header = lines[pos].trim();
+    if (!header.includes("|")) return false;
+    if (!isTableSeparator(lines[pos + 1])) return false;
+    return (
+      this.tableCells(header).length === parseTableRow(lines[pos + 1]).length
+    );
   }
 }
 
@@ -668,11 +863,7 @@ function isOrderedListStart(line: string): boolean {
   );
 }
 
-function parseOrderedListStart(line: string): {
-  num: number;
-  markerLen: number;
-  content: string;
-} {
+function parseOrderedListStart(line: string): { num: number; content: string } {
   const trimmed = trimLeftSpaces(line);
   let i = 0;
   while (i < trimmed.length && trimmed[i] >= "0" && trimmed[i] <= "9") i++;
@@ -681,8 +872,7 @@ function parseOrderedListStart(line: string): {
     num = num * 10 + (trimmed.charCodeAt(j) - "0".charCodeAt(0));
   }
   const delimLen = 2;
-  const content = trimmed.slice(i + delimLen);
-  return { num, markerLen: i + delimLen, content };
+  return { num, content: trimmed.slice(i + delimLen) };
 }
 
 function isTableSeparator(line: string): boolean {
@@ -698,22 +888,132 @@ function isTableSeparator(line: string): boolean {
   return hasDash && hasPipe;
 }
 
+/**
+ * Splits a table row on unescaped pipes that are outside code spans; escapes
+ * are preserved for the inline parser to resolve.
+ */
 function parseTableRow(line: string): string[] {
   let trimmed = line.trim();
   if (trimmed.length > 0 && trimmed[0] === "|") trimmed = trimmed.slice(1);
-  if (trimmed.length > 0 && trimmed[trimmed.length - 1] === "|") {
+  if (
+    trimmed.length > 0 &&
+    trimmed[trimmed.length - 1] === "|" &&
+    !isEscapedAt(trimmed, trimmed.length - 1)
+  ) {
     trimmed = trimmed.slice(0, -1);
   }
-  return trimmed.split("|").map((p) => p.trim());
+
+  const cells: string[] = [];
+  let cur = "";
+  let i = 0;
+  while (i < trimmed.length) {
+    if (trimmed[i] === "\\" && i + 1 < trimmed.length) {
+      cur += trimmed[i] + trimmed[i + 1];
+      i += 2;
+    } else if (trimmed[i] === "`") {
+      let run = 0;
+      while (i + run < trimmed.length && trimmed[i + run] === "`") run++;
+      cur += trimmed.slice(i, i + run);
+      i += run;
+      const end = findCodeSpanEnd(trimmed, i, run);
+      if (end >= 0) {
+        cur += trimmed.slice(i, end);
+        i = end;
+      }
+    } else if (trimmed[i] === "|") {
+      cells.push(cur.trim());
+      cur = "";
+      i++;
+    } else {
+      cur += trimmed[i];
+      i++;
+    }
+  }
+  cells.push(cur.trim());
+  return cells;
+}
+
+/** Reports whether the character at s[i] is preceded by odd backslashes. */
+function isEscapedAt(s: string, i: number): boolean {
+  let escaped = false;
+  for (let j = i - 1; j >= 0 && s[j] === "\\"; j--) escaped = !escaped;
+  return escaped;
+}
+
+/** Maps separator cells (`---`, `:--`, `--:`, `:--:`) to alignments. */
+function tableAlignments(cells: string[]): string[] {
+  return cells.map((c) => {
+    const left = c.startsWith(":");
+    const right = c.endsWith(":");
+    if (left && right) return "center";
+    if (right) return "right";
+    if (left) return "left";
+    return "";
+  });
 }
 
 function isAtxHeading(line: string): boolean {
   let i = 0;
   while (i < line.length && line[i] === "#") i++;
-  return i >= 1 && i <= 6 && i < line.length && line[i] === " ";
+  return (
+    i >= 1 && i <= 6 && i < line.length && (line[i] === " " || line[i] === "\t")
+  );
 }
 
 // ── Inline Parser ───────────────────────────────────────────────────────────
+
+const reWordChar = /^[\p{L}\p{N}\p{M}_]$/u;
+
+function isWordCharCode(cp: number): boolean {
+  if (cp === 95) return true; // "_"
+  if (cp < 0x80) {
+    return (
+      (cp >= 48 && cp <= 57) ||
+      (cp >= 65 && cp <= 90) ||
+      (cp >= 97 && cp <= 122)
+    );
+  }
+  return reWordChar.test(String.fromCodePoint(cp));
+}
+
+function isSpaceCode(cp: number): boolean {
+  if (
+    cp === 32 ||
+    cp === 9 ||
+    cp === 10 ||
+    cp === 11 ||
+    cp === 12 ||
+    cp === 13
+  ) {
+    return true;
+  }
+  if (cp < 0x80) return false;
+  return /\s/.test(String.fromCodePoint(cp));
+}
+
+/** Returns the code point ending at index `i` (exclusive). */
+function prevCodePoint(s: string, i: number): number {
+  if (i <= 0) return 0;
+  const c = s.charCodeAt(i - 1);
+  if (c >= 0xdc00 && c <= 0xdfff && i >= 2) {
+    const h = s.charCodeAt(i - 2);
+    if (h >= 0xd800 && h <= 0xdbff) {
+      return (h - 0xd800) * 0x400 + (c - 0xdc00) + 0x10000;
+    }
+  }
+  return c;
+}
+
+/** Go's `unicode.IsPunct || unicode.IsSymbol` for the ASCII range. */
+function isAsciiPunctOrSymbol(ch: string): boolean {
+  const c = ch.charCodeAt(0);
+  return (
+    (c >= 33 && c <= 47) ||
+    (c >= 58 && c <= 64) ||
+    (c >= 91 && c <= 96) ||
+    (c >= 123 && c <= 126)
+  );
+}
 
 class InlineParser {
   #text: string;
@@ -764,20 +1064,25 @@ class InlineParser {
           }
           break;
         case "<":
-          if (!this.tryParseAutolink(parent)) this.emitText(parent, "<");
+          if (!this.tryParseBreak(parent) && !this.tryParseAutolink(parent)) {
+            this.emitText(parent, "<");
+          }
           break;
         case "\\":
-          if (this.pos + 1 < this.#text.length) {
-            const next = this.#text[this.pos + 1];
-            if (next === "\n") {
-              parent.append(createNode(NodeType.HardBreak));
-              this.pos += 2;
-            } else {
-              this.emitText(parent, next);
-              this.pos += 2;
-            }
+          if (
+            this.pos + 1 < this.#text.length &&
+            this.#text[this.pos + 1] === "\n"
+          ) {
+            parent.append(createNode(NodeType.HardBreak));
+            this.pos += 2;
           } else {
-            this.emitText(parent, "\\");
+            if (
+              this.pos + 1 < this.#text.length &&
+              isAsciiPunctOrSymbol(this.#text[this.pos + 1])
+            ) {
+              this.pos++;
+            }
+            this.emitText(parent, this.#text[this.pos]);
           }
           break;
         case "\n":
@@ -821,6 +1126,26 @@ class InlineParser {
         }
       }
     }
+  }
+
+  /** Parses `<br>`, `<br/>`, and `<br />` (case-insensitive) as a hard break. */
+  private tryParseBreak(parent: Node): boolean {
+    const remaining = this.#text.slice(this.pos);
+    if (remaining.length < 4 || remaining.slice(0, 3).toLowerCase() !== "<br") {
+      return false;
+    }
+    let end = 3;
+    while (
+      end < remaining.length &&
+      (remaining[end] === " " || remaining[end] === "\t")
+    ) {
+      end++;
+    }
+    if (end < remaining.length && remaining[end] === "/") end++;
+    if (end >= remaining.length || remaining[end] !== ">") return false;
+    parent.append(createNode(NodeType.HardBreak));
+    this.pos += end + 1;
+    return true;
   }
 
   emitText(parent: Node, text: string): void {
@@ -877,7 +1202,7 @@ class InlineParser {
       count++;
       this.pos++;
     }
-    if (count > 2) {
+    if (count > 3) {
       this.pos = start + 1;
       const node = createNode(NodeType.Text);
       node.text = delim;
@@ -886,58 +1211,70 @@ class InlineParser {
     }
     const delimStr = delim.repeat(count);
 
-    let searchPos = this.pos;
-    let found = false;
-    while (searchPos < this.#text.length) {
-      if (this.#text[searchPos] === delim) {
-        let endCount = 0;
-        const endStart = searchPos;
-        while (
-          searchPos < this.#text.length &&
-          this.#text[searchPos] === delim
-        ) {
-          endCount++;
-          searchPos++;
-        }
-        if (endCount >= count) {
-          const innerText = this.#text.slice(this.pos, endStart);
-          if (innerText !== "") {
-            const node =
-              count === 2
-                ? createNode(NodeType.Strong)
-                : createNode(NodeType.Emphasis);
-            parseInline(node, innerText);
-            parent.append(node);
-          }
-          this.pos = searchPos;
-          found = true;
-          break;
-        }
-      } else {
-        searchPos++;
-      }
-    }
-    if (!found) {
+    if (!canOpenEmphasis(this.#text, start, this.pos, delim)) {
+      this.pos = start + count;
       const node = createNode(NodeType.Text);
       node.text = delimStr;
       parent.append(node);
+      return;
     }
+
+    const closer = findEmphasisCloser(this.#text, this.pos, delim, count);
+    if (closer < 0) {
+      this.pos = start + count;
+      const node = createNode(NodeType.Text);
+      node.text = delimStr;
+      // Remember the valid opener so the streaming rewriter can close it
+      // speculatively once more text arrives.
+      node.openDelimiter = true;
+      parent.append(node);
+      return;
+    }
+
+    const innerText = this.#text.slice(this.pos, closer);
+    if (innerText === "") {
+      this.pos = start + count;
+      const node = createNode(NodeType.Text);
+      node.text = delimStr;
+      parent.append(node);
+      return;
+    }
+
+    if (count === 2) {
+      const node = createNode(NodeType.Strong);
+      parseInline(node, innerText);
+      parent.append(node);
+    } else if (count === 3) {
+      // ***x*** is emphasis wrapping strong.
+      const strong = createNode(NodeType.Strong);
+      parseInline(strong, innerText);
+      const em = createNode(NodeType.Emphasis);
+      em.append(strong);
+      parent.append(em);
+    } else {
+      const node = createNode(NodeType.Emphasis);
+      parseInline(node, innerText);
+      parent.append(node);
+    }
+    // Consume only the delimiters matched; an over-long closing run leaves
+    // the remainder as literal text.
+    this.pos = closer + count;
   }
 
   private parseStrikethrough(parent: Node): void {
     this.pos += 2;
-    const idx = this.#text.indexOf("~~", this.pos);
+    const idx = this.#text.slice(this.pos).indexOf("~~");
     if (idx < 0) {
       const node = createNode(NodeType.Text);
       node.text = "~~";
       parent.append(node);
       return;
     }
-    const innerText = this.#text.slice(this.pos, idx);
+    const innerText = this.#text.slice(this.pos, this.pos + idx);
     const node = createNode(NodeType.Strikethrough);
     parseInline(node, innerText);
     parent.append(node);
-    this.pos = idx + 2;
+    this.pos += idx + 2;
   }
 
   private parseLinkOrImage(parent: Node): void {
@@ -952,11 +1289,12 @@ class InlineParser {
       this.#text[closeBracket + 1] === "("
     ) {
       const urlStart = closeBracket + 2;
-      const urlEnd = this.#text.indexOf(")", urlStart);
-      if (urlEnd < 0) {
+      const rel = this.#text.slice(urlStart).indexOf(")");
+      if (rel < 0) {
         this.emitText(parent, "[");
         return;
       }
+      const urlEnd = urlStart + rel;
       let url = this.#text.slice(urlStart, urlEnd);
       let title = "";
       const spaceIdx = url.lastIndexOf(' "');
@@ -998,11 +1336,12 @@ class InlineParser {
       this.#text[closeBracket + 1] === "("
     ) {
       const urlStart = closeBracket + 2;
-      const urlEnd = this.#text.indexOf(")", urlStart);
-      if (urlEnd < 0) {
+      const rel = this.#text.slice(urlStart).indexOf(")");
+      if (rel < 0) {
         this.emitText(parent, "!");
         return;
       }
+      const urlEnd = urlStart + rel;
       let url = this.#text.slice(urlStart, urlEnd);
       let title = "";
       const spaceIdx = url.lastIndexOf(' "');
@@ -1025,8 +1364,9 @@ class InlineParser {
 
   private tryParseAutolink(parent: Node): boolean {
     if (this.#text[this.pos] !== "<") return false;
-    const end = this.#text.indexOf(">", this.pos + 1);
-    if (end < 0) return false;
+    const rel = this.#text.slice(this.pos + 1).indexOf(">");
+    if (rel < 0) return false;
+    const end = this.pos + 1 + rel;
     const inner = this.#text.slice(this.pos + 1, end);
     if (isURL(inner) || isEmail(inner)) {
       const node = createNode(NodeType.Autolink);
@@ -1043,6 +1383,57 @@ class InlineParser {
 function parseInline(parent: Node, text: string): void {
   const ip = new InlineParser(text);
   ip.parse(parent);
+}
+
+/**
+ * Simplified CommonMark flanking rules: the delimiter must be followed by
+ * non-space, and `_` may not open emphasis inside a word (snake_case stays
+ * literal).
+ */
+function canOpenEmphasis(
+  s: string,
+  start: number,
+  after: number,
+  delim: string,
+): boolean {
+  if (after >= s.length) return false;
+  const next = s.codePointAt(after)!;
+  if (isSpaceCode(next)) return false;
+  if (delim === "_" && start > 0) {
+    const prev = prevCodePoint(s, start);
+    return !isWordCharCode(prev);
+  }
+  return true;
+}
+
+/** Returns the index of the closing delimiter run, or -1. */
+function findEmphasisCloser(
+  s: string,
+  from: number,
+  delim: string,
+  count: number,
+): number {
+  let i = from;
+  while (i < s.length) {
+    if (s[i] !== delim || isEscapedAt(s, i)) {
+      i++;
+      continue;
+    }
+    const runStart = i;
+    let run = 0;
+    while (i < s.length && s[i] === delim) {
+      run++;
+      i++;
+    }
+    if (runStart === 0) continue;
+    const prev = prevCodePoint(s, runStart);
+    if (isSpaceCode(prev)) continue;
+    if (delim === "_" && i < s.length && isWordCharCode(s.codePointAt(i)!)) {
+      continue;
+    }
+    if (run >= count) return runStart;
+  }
+  return -1;
 }
 
 function findClosingBracket(text: string, openPos: number): number {
@@ -1074,7 +1465,7 @@ function removeTrailingSpaces(parent: Node): void {
   if (parent.children.length === 0) return;
   const last = parent.children[parent.children.length - 1];
   if (last.type === NodeType.Text) {
-    last.text = trimRightCutset(last.text, " ");
-    if (last.text === "") parent.children = parent.children.slice(0, -1);
+    last.text = last.text.replace(/ +$/g, "");
+    if (last.text === "") parent.children.pop();
   }
 }

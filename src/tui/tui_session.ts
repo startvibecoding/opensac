@@ -62,6 +62,8 @@ import {
   type SkillHubPanelHost,
 } from "./skillhub_panel.ts";
 import { SkillMgrPanel, type SkillMgrPanelHost } from "./skillmgr_panel.ts";
+import { McpMgrPanel, type McpMgrPanelHost } from "./mcpmgr_panel.ts";
+import { PluginMgrPanel, type PluginMgrPanelHost } from "./pluginmgr_panel.ts";
 import {
   clientsForSettings,
   Service as SkillHubService,
@@ -75,14 +77,16 @@ import { projectSkillDirs } from "../skills/skills.ts";
 import { TuiSessionCommands } from "./tui_session_commands.ts";
 import {
   AuthDialog,
-  DefaultModelDialog,
   type DialogHost,
   EnvDialog,
-  ModelDialog,
+  ModelPickerDialog,
   SessionsDialog,
   SettingsDialog,
+  THINKING_LEVELS,
+  ThinkDialog,
   TuiLangDialog,
 } from "./dialogs.ts";
+import { validateThinkingLevel } from "../agentruntime/session_options.ts";
 import { clampWidth, Dialog, frame } from "./dialog.ts";
 import { ACCENT, BOLD, DIM, RED, RESET } from "./theme.ts";
 import { type AppProps } from "./app.tsx";
@@ -176,6 +180,8 @@ export class TUISession implements CommandHost {
   readonly #service: TUIService;
   /** The Core-owned session view (set once the service session is bound). */
   #sessionView: TUISessionView | undefined;
+  /** Latest persisted display title of the current session. */
+  #sessionTitle = "";
   /** Cached secret-safe settings projection used for dialog rendering. */
   #settingsView: TUISettingsView | undefined;
   /** The run currently streaming through the service, if any. */
@@ -198,6 +204,10 @@ export class TUISession implements CommandHost {
   #skillHubPanel: SkillHubPanel | undefined;
   /** The framed /skillmgr skill manager panel (mothx popup style). */
   #skillMgrPanel: SkillMgrPanel | undefined;
+  /** The framed /mcpmgr MCP manager panel. */
+  #mcpMgrPanel: McpMgrPanel | undefined;
+  /** The framed /plugin manager panel. */
+  #pluginMgrPanel: PluginMgrPanel | undefined;
   /** Render hook installed by the shell for asynchronous state changes. */
   #renderScheduler: () => void = () => {};
   #toolModal: ToolModalState | undefined;
@@ -243,14 +253,20 @@ export class TUISession implements CommandHost {
   /** Memoized block list for the transcript tab (see #transcriptBlocks). */
   #transcriptBlocksScope = "";
   #transcriptBlocksCache: ModalBlock[] = [];
+  /** Per-row block descriptors, reused while the row's revision is unchanged. */
+  #modalRowBlocks: (ModalBlock | undefined)[] = [];
+  /** Per-row store revision each cached descriptor was built for. */
+  #modalRowRevisions: number[] = [];
   /** The spinner frame used by the last modal content build. */
   #modalSpinner = "";
-  /** Live (running) rows of the memoized transcript body, in body order. */
-  #liveModalBlocks: LiveModalBlock[] = [];
+  /** Live (running) rows of the memoized transcript body, keyed by row. */
+  #liveModalBlocks = new Map<number, LiveModalBlock>();
   /** Identity of the body the last modal frame rendered (see #toolModalContent). */
   #lastModalFrameKey = "";
   /** Blocks the last modal frame actually re-formatted (0 on a cache hit). */
   #lastFrameRebuilt = 0;
+  /** Row descriptors built by the last modal frame (incremental cache stats). */
+  #lastFrameRowsBuilt = 0;
   /** The content cache used by the most recent frame (test/profiling aid). */
   #lastModalCache: ModalContentCache | undefined;
 
@@ -629,13 +645,10 @@ export class TUISession implements CommandHost {
   }
 
   async setModel(modelID: string): Promise<CommandResult> {
-    // Model existence and the model list come from the secret-safe Core
-    // settings projection; the dialog/bridge keeps no private provider catalog.
-    const settings = await this.#service.settings();
-    this.#settingsView = settings;
-    const provider = settings.providers.find(
-      (entry) => entry.name === this.#providerName,
-    );
+    // Model existence and reasoning capability come from the secret-safe Core
+    // provider catalog; the TUI keeps no private provider catalog.
+    const catalog = await this.#service.listProviders();
+    const provider = catalog.find((entry) => entry.id === this.#providerName);
     const model = provider?.models.find((entry) => entry.id === modelID);
     if (model === undefined) {
       return {
@@ -650,6 +663,9 @@ export class TUISession implements CommandHost {
     this.#modelID = modelID;
     this.refreshHeader();
     this.#syncSessionConfig();
+    if (model.reasoning === true && !this.#busy) {
+      await this.openThinkDialog("");
+    }
     return {
       message: this.translator.text(
         "commands.model.switched",
@@ -681,12 +697,170 @@ export class TUISession implements CommandHost {
     return await this.#commands.activateSkill(name);
   }
 
-  listMCPServers(): string {
-    return this.#commands.listMCPServers();
+  // --- Plugin manager panel ---------------------------------------------------
+
+  get pluginMgrPanelOpen(): boolean {
+    return this.#pluginMgrPanel !== undefined && !this.#pluginMgrPanel.closed;
   }
 
-  initMCPConfig(scope: string, full: boolean, force: boolean): CommandResult {
-    return this.#commands.initMCPConfig(scope, full, force);
+  async openPluginMgrDialog(): Promise<CommandResult> {
+    await Promise.resolve();
+    this.openPluginMgrPanel();
+    return {};
+  }
+
+  async installPlugin(source: string): Promise<CommandResult> {
+    try {
+      const result = await this.#service.installPlugin({ source });
+      return {
+        message: this.translator.text("pluginmgr.installed", result.installed),
+      };
+    } catch (err) {
+      return {
+        message: this.translator.text(
+          "pluginmgr.failed",
+          err instanceof Error ? err.message : String(err),
+        ),
+        error: true,
+      };
+    }
+  }
+
+  async removePlugin(id: string): Promise<CommandResult> {
+    try {
+      const result = await this.#service.removePlugin({ id });
+      return {
+        message: this.translator.text("pluginmgr.removed", result.removed),
+      };
+    } catch (err) {
+      return {
+        message: this.translator.text(
+          "pluginmgr.failed",
+          err instanceof Error ? err.message : String(err),
+        ),
+        error: true,
+      };
+    }
+  }
+
+  openPluginMgrPanel(): void {
+    if (this.pluginMgrPanelOpen) return;
+    this.closeDialog();
+    this.closeSkillHubPanel();
+    this.closeSkillMgrPanel();
+    this.closeMcpMgrPanel();
+    this.closeToolModal();
+    this.closePlanModal();
+    this.input.editor.reset();
+    this.#pluginMgrPanel = new PluginMgrPanel(this.#pluginMgrPanelHost(), {
+      close: () => {
+        this.#pluginMgrPanel = undefined;
+        this.requestRender();
+      },
+    });
+    this.requestRender();
+  }
+
+  closePluginMgrPanel(): void {
+    this.#pluginMgrPanel?.close();
+    this.#pluginMgrPanel = undefined;
+    this.requestRender();
+  }
+
+  handlePluginMgrKey(ev: KeyEvent): boolean {
+    const panel = this.#pluginMgrPanel;
+    if (panel === undefined || panel.closed) return false;
+    panel.handleKey(ev);
+    if (panel.closed) this.#pluginMgrPanel = undefined;
+    return true;
+  }
+
+  pluginMgrPanelView(): string {
+    return this.#pluginMgrPanel?.view(this.#termWidth) ?? "";
+  }
+
+  #pluginMgrPanelHost(): PluginMgrPanelHost {
+    return {
+      translator: this.translator,
+      listPlugins: () => this.#service.listPlugins(),
+      setPluginEnabled: (id, enabled) =>
+        this.#service.setPluginEnabled({ id, enabled }),
+      installPlugin: (source) => this.#service.installPlugin({ source }),
+      removePlugin: (id) => this.#service.removePlugin({ id }),
+      isBusy: () => this.busy,
+      settle: (message, error) =>
+        this.controller.addMessage(message, error === true ? "error" : "plain"),
+      requestRender: () => this.requestRender(),
+    };
+  }
+
+  // --- MCP manager panel -----------------------------------------------------
+
+  get mcpMgrPanelOpen(): boolean {
+    return this.#mcpMgrPanel !== undefined && !this.#mcpMgrPanel.closed;
+  }
+
+  async openMCPMgr(scope: string): Promise<CommandResult> {
+    this.openMcpMgrPanel(scope);
+    return {};
+  }
+
+  openMcpMgrPanel(scope = "project"): void {
+    if (this.mcpMgrPanelOpen) return;
+    this.closeDialog();
+    this.closeSkillHubPanel();
+    this.closeSkillMgrPanel();
+    this.closePluginMgrPanel();
+    this.closeToolModal();
+    this.closePlanModal();
+    this.input.editor.reset();
+    this.#mcpMgrPanel = new McpMgrPanel(
+      this.#mcpMgrPanelHost(),
+      {
+        close: () => {
+          this.#mcpMgrPanel = undefined;
+          this.requestRender();
+        },
+      },
+      scope,
+    );
+    this.requestRender();
+  }
+
+  closeMcpMgrPanel(): void {
+    this.#mcpMgrPanel?.close();
+    this.#mcpMgrPanel = undefined;
+    this.requestRender();
+  }
+
+  handleMcpMgrKey(ev: KeyEvent): boolean {
+    const panel = this.#mcpMgrPanel;
+    if (panel === undefined || panel.closed) return false;
+    panel.handleKey(ev);
+    if (panel.closed) this.#mcpMgrPanel = undefined;
+    return true;
+  }
+
+  mcpMgrPanelView(): string {
+    return this.#mcpMgrPanel?.view(this.#termWidth) ?? "";
+  }
+
+  #mcpMgrPanelHost(): McpMgrPanelHost {
+    return {
+      translator: this.translator,
+      workDir: this.#workDir,
+      reload: async (scope) => {
+        const result = await this.#service.reloadMcp({
+          scope: scope === "global" ? "global" : "project",
+          sessionId: this.currentSessionID(),
+          workDir: this.#workDir,
+        });
+        return { failures: result.failures };
+      },
+      settle: (message, error) =>
+        this.controller.addMessage(message, error === true ? "error" : "plain"),
+      requestRender: () => this.requestRender(),
+    };
   }
 
   listExperts(): Promise<string> {
@@ -806,6 +980,8 @@ export class TUISession implements CommandHost {
     if (this.skillHubPanelOpen) return;
     this.closeDialog();
     this.closeSkillMgrPanel();
+    this.closeMcpMgrPanel();
+    this.closePluginMgrPanel();
     this.closeToolModal();
     this.closePlanModal();
     this.input.editor.reset();
@@ -929,6 +1105,8 @@ export class TUISession implements CommandHost {
     if (this.skillMgrPanelOpen) return;
     this.closeDialog();
     this.closeSkillHubPanel();
+    this.closeMcpMgrPanel();
+    this.closePluginMgrPanel();
     this.closeToolModal();
     this.closePlanModal();
     this.input.editor.reset();
@@ -990,6 +1168,7 @@ export class TUISession implements CommandHost {
             active,
           })
           .then(() => {}),
+      isBusy: () => this.busy,
       settle: (message, error) =>
         this.controller.addMessage(message, error === true ? "error" : "plain"),
       requestRender: () => this.requestRender(),
@@ -1043,6 +1222,9 @@ export class TUISession implements CommandHost {
         )?.models ?? [],
       applyModel: (providerName, modelID) =>
         this.applyModelBinding(providerName, modelID),
+      applyThinkingLevel: async (level) =>
+        await this.applyThinkingLevelValue(level),
+      thinkingLevel: this.#thinking,
       loadSettings: (scope) => this.#service.getSettings({ scope }),
       saveSettings: (scope, updates) =>
         this.#service.updateSettings({ scope, updates }),
@@ -1124,6 +1306,23 @@ export class TUISession implements CommandHost {
     else if (outcome.handoff === "defaultModel") {
       void this.openDefaultModelDialog("global");
     } else if (outcome.handoff === "tuilang") void this.openTuiLangDialog();
+    else if (outcome.handoff === "think") {
+      const scope =
+        outcome.handoffScope === "project"
+          ? "project"
+          : outcome.handoffScope === "global"
+            ? "global"
+            : "";
+      void this.openThinkDialog(scope).then((result) => {
+        if (result.message !== undefined && result.message !== "") {
+          this.controller.addMessage(
+            result.message,
+            result.error === true ? "error" : "plain",
+          );
+        }
+        this.requestRender();
+      });
+    }
   }
 
   /** Installs the shell's rerender hook for asynchronous state changes. */
@@ -1138,8 +1337,28 @@ export class TUISession implements CommandHost {
   }
 
   async openModelDialog(): Promise<CommandResult> {
-    await Promise.resolve();
-    this.#openDialog(new Dialog((d) => new ModelDialog(this.dialogHost, d)));
+    const [catalog, settings] = await Promise.all([
+      this.#service.listProviders(),
+      this.#service.getSettings(),
+    ]);
+    this.#openDialog(
+      new Dialog(
+        (d) =>
+          new ModelPickerDialog(
+            this.dialogHost,
+            d,
+            "session",
+            {
+              catalog,
+              providerName: this.#providerName,
+              modelID: this.#modelID,
+              defaultProvider: settings.defaultProvider ?? "",
+              defaultModel: settings.defaultModel ?? "",
+            },
+            "",
+          ),
+      ),
+    );
     return {};
   }
 
@@ -1151,14 +1370,89 @@ export class TUISession implements CommandHost {
     this.#openDialog(
       new Dialog(
         (d) =>
-          new DefaultModelDialog(this.dialogHost, d, scope, {
-            catalog,
-            defaultProvider: settings.defaultProvider ?? "",
-            defaultModel: settings.defaultModel ?? "",
-          }),
+          new ModelPickerDialog(
+            this.dialogHost,
+            d,
+            "default",
+            {
+              catalog,
+              providerName: this.#providerName,
+              modelID: this.#modelID,
+              defaultProvider: settings.defaultProvider ?? "",
+              defaultModel: settings.defaultModel ?? "",
+            },
+            scope,
+          ),
       ),
     );
     return {};
+  }
+
+  /** Whether the current provider/model advertises reasoning support. */
+  async thinkingLevelSupported(): Promise<boolean> {
+    const catalog = await this.#service.listProviders();
+    const provider = catalog.find((entry) => entry.id === this.#providerName);
+    const model = provider?.models.find((entry) => entry.id === this.#modelID);
+    return model?.reasoning === true;
+  }
+
+  /** Opens the /think selector; an empty scope keeps the level in-process. */
+  async openThinkDialog(
+    persistScope: "" | "global" | "project" = "",
+  ): Promise<CommandResult> {
+    const tr = this.translator;
+    if (!(await this.thinkingLevelSupported())) {
+      return { message: tr.text("think_dialog.unavailable"), error: true };
+    }
+    const current = validateThinkingLevel(this.#thinking);
+    const dialog = new Dialog(
+      (d) =>
+        new ThinkDialog(this.dialogHost, d, {
+          current,
+          persistScope,
+        }),
+    );
+    const index = (THINKING_LEVELS as readonly string[]).indexOf(current);
+    if (index >= 0) dialog.setCursor(index, THINKING_LEVELS.length);
+    this.#openDialog(dialog);
+    return {};
+  }
+
+  /** `/think <level>`: validates, checks model support, and applies now. */
+  async setThinkingLevel(value: string): Promise<CommandResult> {
+    const tr = this.translator;
+    let level: ReturnType<typeof validateThinkingLevel>;
+    try {
+      level = validateThinkingLevel(value);
+    } catch {
+      return {
+        message: tr.text("commands.invalid_thinking_level"),
+        error: true,
+      };
+    }
+    if (!(await this.thinkingLevelSupported())) {
+      return { message: tr.text("think_dialog.unavailable"), error: true };
+    }
+    try {
+      await this.applyThinkingLevelValue(level);
+    } catch (err) {
+      return {
+        message: tr.text(
+          "commands.thinking_level.failed",
+          (err as Error).message,
+        ),
+        error: true,
+      };
+    }
+    return {
+      message: tr.text("commands.thinking_level.switched", level.toUpperCase()),
+    };
+  }
+
+  async applyThinkingLevelValue(level: string): Promise<void> {
+    const normalized = validateThinkingLevel(level);
+    this.#thinking = normalized;
+    this.#syncSessionConfig();
   }
 
   async openEnvDialog(): Promise<CommandResult> {
@@ -1173,6 +1467,12 @@ export class TUISession implements CommandHost {
     const items = await this.#service.listPersistedSessions({
       workDir: this.#workDir,
     });
+    const current = items.find(
+      (entry) => entry.sessionId === this.currentSessionID(),
+    );
+    if (current !== undefined) {
+      this.#sessionTitle = (current.title ?? "").trim();
+    }
     this.#openDialog(
       new Dialog((d) => new SessionsDialog(this.dialogHost, d, items)),
     );
@@ -1211,8 +1511,32 @@ export class TUISession implements CommandHost {
     return {};
   }
 
-  setDefaultModel(parts: string[]): Promise<CommandResult> {
-    return this.openDefaultModelDialog(parts[1] ?? "global");
+  async setDefaultModel(parts: string[]): Promise<CommandResult> {
+    const tr = this.translator;
+    let scope = "global";
+    if (parts.length > 2) {
+      return {
+        message: tr.text("commands.usage", "/defaultModel [project|global]"),
+        error: true,
+      };
+    }
+    if (parts.length === 2) {
+      const requested = parts[1].toLowerCase();
+      if (requested !== "project" && requested !== "global") {
+        return {
+          message: tr.text("commands.usage", "/defaultModel [project|global]"),
+          error: true,
+        };
+      }
+      scope = requested;
+    }
+    if (scope === "project" && !isProjectDir(this.#workDir)) {
+      return {
+        message: tr.text("settings.project_unavailable"),
+        error: true,
+      };
+    }
+    return await this.openDefaultModelDialog(scope);
   }
 
   tuiLang(parts: string[]): Promise<CommandResult> {
@@ -1333,6 +1657,36 @@ export class TUISession implements CommandHost {
       }
     } finally {
       this.#activeRunID = "";
+      void this.refreshSessionTitle();
+    }
+  }
+
+  /**
+   * Refreshes the current session's persisted display title from the Core
+   * listing. Best-effort: an unreadable listing leaves the last title intact.
+   */
+  async refreshSessionTitle(): Promise<void> {
+    if (this.#closed) return;
+    const sessionId = this.currentSessionID();
+    if (sessionId === "") return;
+    try {
+      const entries = await this.#service.listPersistedSessions({
+        workDir: this.#workDir,
+      });
+      const entry = entries.find((item) => item.sessionId === sessionId);
+      if (
+        this.#closed ||
+        entry === undefined ||
+        this.currentSessionID() !== sessionId
+      ) {
+        return;
+      }
+      const title = (entry.title ?? "").trim();
+      if (title === this.#sessionTitle) return;
+      this.#sessionTitle = title;
+      this.requestRender();
+    } catch {
+      // Title projection is best-effort and must not surface a run error.
     }
   }
 
@@ -1388,6 +1742,7 @@ export class TUISession implements CommandHost {
   adoptSession(view: TUISessionView): void {
     this.#sessionView = view;
     this.#workDir = view.workDir !== "" ? view.workDir : this.#workDir;
+    this.#sessionTitle = (view.title ?? "").trim();
     this.refreshHeader();
   }
 
@@ -1814,8 +2169,22 @@ export class TUISession implements CommandHost {
    * frame is taller than the terminal).
    */
   #panelAvailableHeight(): number {
-    const editorRows = Math.max(this.input.editor.view().split("\n").length, 1);
-    return Math.max(this.#termHeight - 6 - editorRows, 6);
+    // Framed panels hide the editor and its suggestions, so their height can
+    // use the space those rows held; the two footer lines and a two-row safety
+    // margin remain reserved so Ink never takes its full-screen repaint path.
+    const framed =
+      this.toolModalOpen ||
+      this.planModalOpen ||
+      this.esmPanelOpen ||
+      this.skillHubPanelOpen ||
+      this.skillMgrPanelOpen ||
+      this.mcpMgrPanelOpen ||
+      this.pluginMgrPanelOpen ||
+      this.dialogOpen;
+    const editorRows = framed
+      ? 0
+      : Math.max(this.input.editor.view().split("\n").length, 1);
+    return Math.max(this.#termHeight - (framed ? 4 : 6) - editorRows, 6);
   }
 
   closeToolModal(): void {
@@ -1980,12 +2349,14 @@ export class TUISession implements CommandHost {
    */
   toolModalCacheStatsForTest(): {
     rebuiltBlocks: number;
+    rowsBuilt: number;
     blocks: number;
     lineCount: number;
   } {
     const cache = this.#lastModalCache;
     return {
       rebuiltBlocks: this.#lastFrameRebuilt,
+      rowsBuilt: this.#lastFrameRowsBuilt,
       blocks: cache?.blockCount ?? 0,
       lineCount: cache?.lineCount ?? 0,
     };
@@ -2003,28 +2374,41 @@ export class TUISession implements CommandHost {
     if (target === undefined) return EMPTY_MODAL_CONTENT;
     const store = this.controller.store;
     const width = ToolModalState.contentWidthFor(this.#termWidth);
-    // Block signatures derive only from the transcript revision/generation, the
-    // wrap width, and the spinner frame, so that tuple fully identifies a body:
-    // repeating the frame inside it costs nothing at all (a scroll only changes
-    // the window the renderer asks the cache to slice).
-    const frameKey = `${target.id}|${store.generation}|${store.revision}|${width}|${spinner}|${this.controller.activities.revision}`;
+    const agentTab = target.id.startsWith("agent:");
+    const spinnerChanged = !agentTab && spinner !== this.#modalSpinner;
+    if (!agentTab) this.#applyModalSpinner(spinner);
+    this.#lastFrameRowsBuilt = 0;
+    // The structural key deliberately excludes the spinner frame: a spinner
+    // tick changes at most the few running rows, never the block layout. The
+    // transcript revision is what marks a real content change.
+    const frameKey = `${target.id}|${store.generation}|${store.revision}|${width}|${this.controller.activities.revision}`;
     if (
       frameKey === this.#lastModalFrameKey &&
       this.#lastModalCache !== undefined
     ) {
-      // The frame is served entirely from cache: nothing was rebuilt.
-      this.#lastFrameRebuilt = 0;
-      return this.#lastModalCache;
+      if (!spinnerChanged || this.#liveModalBlocks.size === 0) {
+        // The frame is served entirely from cache: nothing was rebuilt.
+        this.#lastFrameRebuilt = 0;
+        return this.#lastModalCache;
+      }
+      // Spinner changed while running rows are on screen: re-format only the
+      // live rows, leaving the memoized block list and layout in place.
+      const cache = this.#lastModalCache;
+      const view = cache.refresh(
+        this.#transcriptBlocksCache,
+        width,
+        this.#modalCacheGenerationSeen,
+      );
+      this.#lastFrameRebuilt = cache.lastRebuiltBlocks;
+      return view;
     }
     this.#syncModalCacheScope(width);
     const cache = this.#modalCacheFor(target.id);
     this.#lastModalCache = cache;
     this.#lastModalFrameKey = frameKey;
-    const agentTab = target.id.startsWith("agent:");
     const blocks = agentTab
       ? this.#agentActivityBlock(target.id.slice("agent:".length), width)
       : this.#transcriptBlocks(width);
-    if (!agentTab) this.#applyModalSpinner(spinner);
     const view = cache.refresh(blocks, width, this.#modalCacheGenerationSeen);
     this.#lastFrameRebuilt = cache.lastRebuiltBlocks;
     return view;
@@ -2033,12 +2417,11 @@ export class TUISession implements CommandHost {
   /**
    * Blocks for the expanded conversation (Go buildToolModalLines).
    *
-   * Transcript rows are append-only and tool rows change only through store
-   * mutators that bump `revision`, so an unchanged
-   * (generation, revision, width) scope returns the memoized list. A running
-   * row's signature is a getter over the current spinner frame, so the spinner
-   * animation never rebuilds the block list or the stable rows — only the few
-   * live rows re-format, and only when they are actually visible.
+   * Transcript rows are append-only and each row carries its own change
+   * counter, so a streaming delta rebuilds only the row descriptors whose
+   * revision changed and reuses every stable block by reference. A running
+   * row's signature is also a getter over the current spinner frame, so a
+   * spinner tick re-formats just that live row and never scans the transcript.
    */
   #transcriptBlocks(width: number): ModalBlock[] {
     const store = this.controller.store;
@@ -2046,10 +2429,25 @@ export class TUISession implements CommandHost {
     if (scope === this.#transcriptBlocksScope) {
       return this.#transcriptBlocksCache;
     }
+    const rows = this.#modalRowBlocks;
+    const revisions = this.#modalRowRevisions;
+    const count = store.messages.length;
+    if (rows.length > count) {
+      for (let i = count; i < rows.length; i++) this.#liveModalBlocks.delete(i);
+      rows.length = count;
+      revisions.length = count;
+    }
+    for (let i = 0; i < count; i++) {
+      const revision = store.rowRevision(i);
+      if (i < revisions.length && revisions[i] === revision) continue;
+      this.#liveModalBlocks.delete(i);
+      rows[i] = this.#modalBlockForRow(i, width);
+      revisions[i] = revision;
+      this.#lastFrameRowsBuilt++;
+    }
     const blocks: ModalBlock[] = [];
-    const live: LiveModalBlock[] = [];
-    for (let i = 0; i < store.messages.length; i++) {
-      const block = this.#modalBlockForRow(i, width, live);
+    for (let i = 0; i < count; i++) {
+      const block = rows[i];
       if (block !== undefined) blocks.push(block);
     }
     if (blocks.length === 0) {
@@ -2058,40 +2456,20 @@ export class TUISession implements CommandHost {
     }
     this.#transcriptBlocksScope = scope;
     this.#transcriptBlocksCache = blocks;
-    this.#liveModalBlocks = live;
     return blocks;
   }
 
   /**
    * The cached block descriptor for transcript row `idx`, or undefined when the
-   * row renders nothing (an untouched streaming placeholder). Signatures read
-   * only lengths and state flags, never the row's content.
+   * row renders nothing (an untouched streaming placeholder). The row's store
+   * revision is the change signature; the content itself is never re-read here.
    */
-  #modalBlockForRow(
-    idx: number,
-    width: number,
-    live: LiveModalBlock[],
-  ): ModalBlock | undefined {
+  #modalBlockForRow(idx: number, width: number): ModalBlock | undefined {
     const store = this.controller.store;
+    const revision = store.rowRevision(idx);
     const tool = store.toolRowAt(idx);
     if (tool !== undefined) {
-      const base = [
-        "t",
-        tool.toolName,
-        tool.status,
-        tool.fullContent.length,
-        tool.summary.length,
-        tool.toolError.length,
-        tool.executionState,
-        tool.diff === undefined
-          ? "-"
-          : `${tool.diff.added}/${tool.diff.deleted}/${
-              tool.diff.unified?.length ?? 0
-            }/${tool.diff.truncated === true}`,
-        tool.plan === undefined ? "-" : planSignature(tool.plan),
-        argsFingerprint(tool.toolArgs),
-        width,
-      ].join("|");
+      const base = `t|${revision}|${width}`;
       if (tool.status !== "running") {
         return {
           key: `row-${idx}`,
@@ -2107,23 +2485,20 @@ export class TUISession implements CommandHost {
         sig: `${base}|${this.#modalSpinner}`,
         build: () => this.#expandedMessageAt(idx, this.#modalSpinner),
       };
-      live.push({ block, base });
+      this.#liveModalBlocks.set(idx, { block, base });
       return block;
     }
-    // Streaming slots only ever grow, so the raw length is a sound signature.
-    const assistant = store.assistantRaw(idx).length;
-    if (assistant > 0) {
+    if (store.assistantRaw(idx) !== "") {
       return {
         key: `row-${idx}`,
-        sig: `a|${assistant}|${width}`,
+        sig: `a|${revision}|${width}`,
         build: () => this.#expandedMessageAt(idx),
       };
     }
-    const think = store.thinkRaw(idx).length;
-    if (think > 0) {
+    if (store.thinkRaw(idx) !== "") {
       return {
         key: `row-${idx}`,
-        sig: `k|${think}|${width}`,
+        sig: `k|${revision}|${width}`,
         build: () => this.#expandedMessageAt(idx),
       };
     }
@@ -2132,7 +2507,7 @@ export class TUISession implements CommandHost {
       const text = message;
       return {
         key: `row-${idx}`,
-        sig: `m|${text.length}|${text.charCodeAt(0)}|${width}`,
+        sig: `m|${revision}|${width}`,
         build: () => text,
       };
     }
@@ -2143,7 +2518,7 @@ export class TUISession implements CommandHost {
   #applyModalSpinner(spinner: string): void {
     if (spinner === this.#modalSpinner) return;
     this.#modalSpinner = spinner;
-    for (const live of this.#liveModalBlocks) {
+    for (const live of this.#liveModalBlocks.values()) {
       live.block.sig = `${live.base}|${spinner}`;
     }
   }
@@ -2177,7 +2552,10 @@ export class TUISession implements CommandHost {
     this.#modalCacheWidth = width;
     this.#modalCacheGenerationSeen = generation;
     this.#transcriptBlocksScope = "";
-    this.#liveModalBlocks = [];
+    this.#modalRowBlocks = [];
+    this.#modalRowRevisions = [];
+    this.#transcriptBlocksCache = [];
+    this.#liveModalBlocks.clear();
     this.#lastModalFrameKey = "";
   }
 
@@ -2350,6 +2728,11 @@ export class TUISession implements CommandHost {
     return this.#sessionView?.sessionId ?? "";
   }
 
+  /** The current session's persisted display title, when one exists. */
+  get sessionTitle(): string {
+    return this.#sessionTitle;
+  }
+
   /** Binds a provider/model pair chosen in a dialog to the live session. */
   applyModelBinding(providerName: string, modelID: string): void {
     this.#providerName = providerName;
@@ -2385,24 +2768,6 @@ function errorMessage(err: unknown): string {
 /** Re-exported for the shell/tests. */
 export { dispatchCommand };
 export type { KeyEvent };
-
-/**
- * Cheap fingerprint of a tool row's arguments: key and value counts and string
- * lengths only, never their text. A 100 KB `write` payload must not be
- * re-serialized for every modal frame, and an argument change always arrives
- * with a status/content change, which the signature also carries.
- */
-function argsFingerprint(args: Record<string, unknown> | undefined): string {
-  if (args === undefined) return "-";
-  const names: string[] = [];
-  let lengths = 0;
-  for (const [key, value] of Object.entries(args)) {
-    names.push(key);
-    lengths +=
-      typeof value === "string" ? value.length : value === undefined ? 0 : 1;
-  }
-  return `${names.join(",")}:${lengths}`;
-}
 
 /** A running modal row and the signature base its spinner is appended to. */
 interface LiveModalBlock {

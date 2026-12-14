@@ -56,6 +56,12 @@ export const commandSpecs: CommandSpec[] = [
     description: "commands.model.description",
   },
   {
+    name: "/think",
+    value: "/think ",
+    usage: "/think [off|minimal|low|medium|high|xhigh|max]",
+    description: "commands.think.description",
+  },
+  {
     name: "/defaultModel",
     value: "/defaultModel ",
     usage: "/defaultModel [project|global]",
@@ -106,7 +112,7 @@ export const commandSpecs: CommandSpec[] = [
   {
     name: "/sessions",
     value: "/sessions",
-    usage: "/sessions [ls|set <id>|clear|del <id>]",
+    usage: "/sessions [ls|set <id>|clear|del <id>|fork]",
     description: "commands.sessions.description",
   },
   {
@@ -116,16 +122,16 @@ export const commandSpecs: CommandSpec[] = [
     description: "commands.expert.description",
   },
   {
-    name: "/init_mcp",
-    value: "/init_mcp ",
-    usage: "/init_mcp [project|global] [basic|full] [--force]",
-    description: "commands.init_mcp.description",
+    name: "/mcpmgr",
+    value: "/mcpmgr ",
+    usage: "/mcpmgr [project|global]",
+    description: "commands.mcpmgr.description",
   },
   {
-    name: "/mcps",
-    value: "/mcps",
-    usage: "/mcps",
-    description: "commands.mcps.description",
+    name: "/plugin",
+    value: "/plugin ",
+    usage: "/plugin [list|install <source>|remove <id>]",
+    description: "commands.plugin.description",
   },
   {
     name: "/delegate",

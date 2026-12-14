@@ -209,15 +209,16 @@ async function main(): Promise<void> {
     jsxFactory: "React.createElement",
     jsxFragment: "React.Fragment",
     external: EXTERNAL,
-    // The banner embeds the release version as the `OPENSAC_BUILD_VERSION`
-    // default, the same value the old binary build baked in. The bundle's main
-    // guard uses `import.meta.main`, which Node provides natively and needs no
-    // define.
-    define: {},
+    // Bake the release version into the bundle as a constant instead of
+    // mutating process.env: the banner used to set OPENSAC_BUILD_VERSION, which
+    // every Bash/tool child inherited and mistook for its own build identity.
+    // The bundle's main guard uses `import.meta.main`, which Node provides
+    // natively and needs no define.
+    define: {
+      __OPENSAC_BUILD_VERSION__: JSON.stringify(version),
+    },
     banner: {
-      js: `#!/usr/bin/env node\nprocess.env.OPENSAC_BUILD_VERSION ??= ${JSON.stringify(
-        version,
-      )};`,
+      js: "#!/usr/bin/env node",
     },
     legalComments: "none",
     logLevel: "info",

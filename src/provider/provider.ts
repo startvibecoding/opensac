@@ -16,4 +16,20 @@ export interface Provider {
 
   /** Returns a model by ID, or undefined if not found. */
   getModel(id: string): Model | undefined;
+
+  /**
+   * Reports whether this provider's endpoint can generate an in-band
+   * conversation title. Callers enable it through ChatParams.titleEnabled and
+   * read StreamEvent.title from STREAM_DONE.
+   */
+  supportsNativeTitle?(): boolean;
+}
+
+/**
+ * Reports whether a base URL targets an endpoint that implements the in-band
+ * conversation-title extension. Only DeepSeek's Messages, Responses, and Chat
+ * Completions endpoints document it today.
+ */
+export function supportsNativeTitleBaseURL(baseURL: string): boolean {
+  return baseURL.toLowerCase().includes("api.deepseek.com");
 }

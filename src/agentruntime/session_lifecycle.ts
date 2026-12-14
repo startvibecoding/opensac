@@ -115,6 +115,7 @@ export interface PersistedSessionInfo {
   modTime: Date;
   messageCount: number;
   preview: string;
+  title: string;
 }
 
 /**
@@ -131,6 +132,7 @@ export function listPersistedSessions(
     modTime: detail.modTime,
     messageCount: detail.messageCount,
     preview: detail.preview,
+    title: detail.name,
   }));
 }
 

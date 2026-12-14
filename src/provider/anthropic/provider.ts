@@ -22,7 +22,10 @@ import {
   createIdleTimeoutStream,
   streamIdleTimeoutMs,
 } from "../idle_timeout.ts";
-import { type Provider as ProviderInterface } from "../provider.ts";
+import {
+  type Provider as ProviderInterface,
+  supportsNativeTitleBaseURL,
+} from "../provider.ts";
 import {
   asJsonRecord,
   optNumber,
@@ -84,6 +87,7 @@ interface AnthropicRequest {
   stream: boolean;
   thinking?: AnthropicThinking;
   output_config?: AnthropicOutputConfig;
+  title?: { enabled: boolean };
 }
 
 // anthropicToolChoice keeps parallel tool use enabled explicitly. Anthropic
@@ -166,6 +170,7 @@ interface AnthropicDelta {
   signature?: string;
   stop_reason?: string;
   partial_json?: string;
+  title?: string;
 }
 
 interface AnthropicMsg {
@@ -236,6 +241,8 @@ function decodeAnthropicDelta(rec: Record<string, unknown>): AnthropicDelta {
   if (stopReason !== undefined) delta.stop_reason = stopReason;
   const partialJson = optString(rec, "partial_json");
   if (partialJson !== undefined) delta.partial_json = partialJson;
+  const title = optString(rec, "title");
+  if (title !== undefined) delta.title = title;
   return delta;
 }
 
@@ -326,6 +333,11 @@ export class Provider extends BaseProvider implements ProviderInterface {
     return "anthropic-messages";
   }
 
+  /** Reports whether this endpoint supports native conversation titles. */
+  supportsNativeTitle(): boolean {
+    return supportsNativeTitleBaseURL(this.baseURL);
+  }
+
   /**
    * Sets the thinking parameter format.
    * "anthropic" = thinking with budget_tokens, "deepseek" = thinking with
@@ -406,6 +418,9 @@ export class Provider extends BaseProvider implements ProviderInterface {
       params.responseOptions,
     );
     if (toolChoice !== undefined) reqBody.tool_choice = toolChoice;
+    if (params.titleEnabled === true && this.supportsNativeTitle()) {
+      reqBody.title = { enabled: true };
+    }
 
     if (params.systemPrompt !== "") {
       if (this.isCacheControlEnabled()) {
@@ -687,6 +702,7 @@ export class Provider extends BaseProvider implements ProviderInterface {
     const toolCallBuffers = new Map<number, string>();
     const toolCallInitial = new Map<number, string>();
     let stopReason = "";
+    let title = "";
     const acc: { usage: Usage | undefined } = { usage: undefined };
     let currentBlockType = "";
     let toolCallIndex = -1;
@@ -837,6 +853,9 @@ export class Provider extends BaseProvider implements ProviderInterface {
           ) {
             stopReason = event.delta.stop_reason;
           }
+          if (event.delta?.title !== undefined && event.delta.title !== "") {
+            title = event.delta.title;
+          }
           if (event.usage !== undefined) {
             if (acc.usage === undefined) {
               acc.usage = {
@@ -961,7 +980,9 @@ export class Provider extends BaseProvider implements ProviderInterface {
         // classify and retry it.
         throw new Error("unexpected EOF: stream ended without message_stop");
       }
-      yield { type: streamDone, stopReason };
+      yield title === ""
+        ? { type: streamDone, stopReason }
+        : { type: streamDone, stopReason, title };
     } finally {
       debugCompleteResponse({
         provider: "anthropic",

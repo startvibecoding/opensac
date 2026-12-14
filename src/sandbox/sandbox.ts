@@ -62,6 +62,11 @@ export interface ExecOpts {
   networkAccess?: boolean;
   /** Additional environment variables. */
   envVars?: Record<string, string>;
+  /**
+   * Inherited environment keys to remove before applying `envVars`. Used to
+   * keep a host Core's internal launcher/build identity out of tool commands.
+   */
+  dropEnv?: string[];
   /** Working directory. */
   workDir?: string;
   /** Command timeout in milliseconds. */

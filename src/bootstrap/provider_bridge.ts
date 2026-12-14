@@ -73,6 +73,9 @@ export class ProviderAdapter implements PublicProvider {
       maxTokens: params.maxTokens,
       modelId: params.modelId,
       abort: params.abort,
+      ...(params.titleEnabled === undefined
+        ? {}
+        : { titleEnabled: params.titleEnabled }),
     };
     for await (const ev of this.inner.chat(internalParams)) {
       yield streamEventToPublic(ev);
@@ -90,6 +93,10 @@ export class ProviderAdapter implements PublicProvider {
   getModel(id: string): PublicModelInfo | undefined {
     const model = this.inner.getModel(id);
     return model === undefined ? undefined : modelToPublic(model);
+  }
+
+  supportsNativeTitle(): boolean {
+    return this.inner.supportsNativeTitle?.() === true;
   }
 }
 
@@ -140,6 +147,7 @@ function streamEventToPublic(ev: InternalStreamEvent): PublicStreamEvent {
   }
   if (ev.usage !== undefined) out.usage = usageToPublic(ev.usage);
   if (ev.stopReason !== undefined) out.stopReason = ev.stopReason;
+  if (ev.title !== undefined && ev.title !== "") out.title = ev.title;
   if (ev.error !== undefined) out.error = ev.error;
   if (ev.retryAttempt !== undefined) out.retryAttempt = ev.retryAttempt;
   out.retryMaxAttempts = streamRetryMaxAttempts(ev);

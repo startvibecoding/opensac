@@ -95,10 +95,11 @@ export class WinSandbox implements Sandbox {
       "COMPUTERNAME",
     ]);
 
+    const dropped = new Set(opts.dropEnv ?? []);
     const env: string[] = [];
     for (const entry of envEntries()) {
       const [name] = splitEnvVar(entry);
-      if (essential.has(name)) env.push(entry);
+      if (essential.has(name) && !dropped.has(name)) env.push(entry);
     }
     for (const [k, v] of Object.entries(opts.envVars ?? {})) {
       env.push(`${k}=${v}`);

@@ -5,6 +5,7 @@
 // decoded values for replay items.
 
 import { wrapError } from "../errors.ts";
+import { supportsNativeTitleBaseURL } from "../provider.ts";
 import {
   type ChatParams,
   type ContentBlock,
@@ -102,6 +103,7 @@ export interface ResponsesRequest {
   service_tier?: string;
   metadata?: Record<string, string>;
   safety_identifier?: string;
+  title?: { enabled: boolean };
 }
 
 export interface ResponsesReasoning {
@@ -209,6 +211,7 @@ export interface ResponsesCompletedObject {
   usage?: ResponsesUsage;
   error?: ResponsesError;
   incomplete_details?: { reason?: string };
+  title?: string;
 }
 
 export interface ResponsesError {
@@ -325,6 +328,8 @@ export function decodeResponsesCompletedObject(
   if (usage !== undefined) response.usage = usage;
   const error = decodeResponsesError(rec["error"]);
   if (error !== undefined) response.error = error;
+  const title = optString(rec, "title");
+  if (title !== undefined) response.title = title;
   const details = optRecord(rec, "incomplete_details");
   if (details !== undefined) {
     const incomplete: { reason?: string } = {};
@@ -657,6 +662,7 @@ function toWireRequest(req: ResponsesRequest): Record<string, unknown> {
   if (req.safety_identifier !== undefined && req.safety_identifier !== "") {
     out["safety_identifier"] = req.safety_identifier;
   }
+  if (req.title !== undefined) out["title"] = req.title;
   return out;
 }
 
@@ -689,6 +695,19 @@ function toWireTool(tool: ResponsesTool): Record<string, unknown> {
     merged[key] = value;
   }
   return merged;
+}
+
+export function responsesToolsUseWebSearch(tools: ResponsesTool[]): boolean {
+  for (const tool of tools) {
+    if (
+      tool.type === "web_search" ||
+      tool.type === "web_search_preview" ||
+      tool.type.startsWith("web_search")
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function responsesRequestHasCodeInterpreter(
@@ -732,6 +751,13 @@ export function buildResponsesRequest(
   }
   if (params.maxTokens > 0) {
     reqBody.max_output_tokens = params.maxTokens;
+  }
+  if (
+    params.titleEnabled === true &&
+    supportsNativeTitleBaseURL(p.baseURL) &&
+    !responsesToolsUseWebSearch(reqBody.tools ?? [])
+  ) {
+    reqBody.title = { enabled: true };
   }
 
   if (
@@ -1226,6 +1252,7 @@ export async function* parseResponsesSSE(
   let textContent = "";
   let reasoning = "";
   let stopReason = "";
+  let title = "";
   let completed = false;
   const normalizer = new ResponsesNormalizer();
   if (p.responsesConfig !== undefined) {
@@ -1423,6 +1450,9 @@ export async function* parseResponsesSSE(
           if (event.response != null) {
             usage = convertResponsesUsage(event.response.usage);
             stopReason = responseStopReason(event.response.status ?? "");
+            if ((event.response.title ?? "") !== "") {
+              title = event.response.title ?? "";
+            }
           }
           {
             const evErr = responsesEventError(event);
@@ -1437,6 +1467,9 @@ export async function* parseResponsesSSE(
           stopReason = "incomplete";
           if (event.response != null) {
             usage = convertResponsesUsage(event.response.usage);
+            if ((event.response.title ?? "") !== "") {
+              title = event.response.title ?? "";
+            }
             const reason = event.response.incomplete_details?.reason ?? "";
             if (reason !== "") {
               stopReason = reason === "max_output_tokens" ? "length" : reason;
@@ -1527,6 +1560,7 @@ export async function* parseResponsesSSE(
   yield {
     type: streamDone,
     stopReason,
+    ...(title === "" ? {} : { title }),
     metadata: normalizer.metadata(),
     attachments,
   };

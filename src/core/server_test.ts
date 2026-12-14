@@ -3,10 +3,11 @@ import type { NetAddr } from "../platform/runtime.ts";
 import { assertEquals, assert, assertRejects } from "../compat/assert.ts";
 import { type ResolvedCoreConfig } from "./config.ts";
 import { CORE_CLIENT_ID_HEADER, CoreAuth } from "./auth.ts";
-import { CORE_METHODS } from "./protocol.ts";
+import { CORE_ERROR_ACTIVE_WORK, CORE_METHODS } from "./protocol.ts";
 import { CoreTicketAuthority } from "./ticket.ts";
 import { CoreServer, type CoreServerHandle } from "./server.ts";
 import { CORE_RUNTIME_METHODS } from "./runtime_protocol.ts";
+import type { CoreRuntimeHost } from "./runtime.ts";
 import { test } from "#testing";
 
 const TEST_VERSION = "0.1.0-test";
@@ -420,6 +421,61 @@ test("CoreServer acknowledges core.shutdown and invokes the shutdown hook", asyn
     assertEquals(await response.json(), {
       jsonrpc: "2.0",
       id: "stop-1",
+      result: { ok: true },
+    });
+    await waitForShutdownHook(() => shutdownCalls === 1);
+  } finally {
+    await stopServer(handle);
+  }
+});
+
+test("CoreServer refuses shutdown during active work unless forced", async () => {
+  let shutdownCalls = 0;
+  const runtime = {
+    hasActiveWork: () => true,
+    close: () => Promise.resolve(),
+  } as unknown as CoreRuntimeHost;
+  const server = new CoreServer({
+    config: config(),
+    version: TEST_VERSION,
+    protocolVersion: TEST_PROTOCOL_VERSION,
+    runtime,
+    onShutdown: () => {
+      shutdownCalls++;
+    },
+  });
+  const handle = await server.start();
+  try {
+    const refused = await fetch(new URL("/rpc", handle.url), {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: "stop-busy",
+        method: CORE_METHODS.shutdown,
+      }),
+    });
+    const refusedBody = (await refused.json()) as {
+      error?: { code?: number; message?: string };
+    };
+    assertEquals(refusedBody.error?.code, CORE_ERROR_ACTIVE_WORK);
+    assertEquals(refusedBody.error?.message?.includes("active work"), true);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assertEquals(shutdownCalls, 0);
+
+    const forced = await fetch(new URL("/rpc", handle.url), {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: "stop-force",
+        method: CORE_METHODS.shutdown,
+        params: { force: true },
+      }),
+    });
+    assertEquals(await forced.json(), {
+      jsonrpc: "2.0",
+      id: "stop-force",
       result: { ok: true },
     });
     await waitForShutdownHook(() => shutdownCalls === 1);

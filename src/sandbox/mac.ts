@@ -86,7 +86,7 @@ export class MacSandbox implements Sandbox {
     const spec: CommandSpec = {
       program: "sandbox-exec",
       args: ["-f", profilePath, shell, ...shellArgs(shell, cmd)],
-      env: [...envEntries(), ...mapEnv(opts.envVars)],
+      env: [...envEntries(opts.dropEnv), ...mapEnv(opts.envVars)],
       cleanup: () => {
         try {
           runtime.removeSync(profilePath);
@@ -176,8 +176,11 @@ function seatbeltQuotePath(p: string): string {
   return clean.replaceAll("\\", "\\\\").replaceAll('"', '\\"');
 }
 
-function envEntries(): string[] {
-  return Object.entries(runtime.env.toObject()).map(([k, v]) => `${k}=${v}`);
+function envEntries(dropEnv: string[] | undefined): string[] {
+  const dropped = new Set(dropEnv ?? []);
+  return Object.entries(runtime.env.toObject())
+    .filter(([k]) => !dropped.has(k))
+    .map(([k, v]) => `${k}=${v}`);
 }
 
 function mapEnv(envVars: Record<string, string> | undefined): string[] {

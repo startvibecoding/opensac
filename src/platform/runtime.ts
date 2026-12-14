@@ -64,6 +64,7 @@ export interface FsFile {
   seek(offset: number, whence?: SeekMode): Promise<number>;
   seekSync(offset: number, whence?: SeekMode): number;
   truncate(len?: number): Promise<void>;
+  truncateSync(len?: number): void;
   sync(): Promise<void>;
   syncSync(): void;
   stat(): Promise<FileInfo>;
@@ -260,6 +261,7 @@ export interface Runtime {
   errors: typeof errorClasses;
   version: { node: string; v8: string; typescript: string };
   pid: number;
+  ppid: number;
   stdout: StdWriter;
   stderr: StdWriter;
   stdin: {
@@ -397,6 +399,7 @@ export const env = runtime.env;
 export const errors = errorClasses;
 export const version = runtime.version;
 export const pid = runtime.pid;
+export const ppid = runtime.ppid;
 export const stdout = runtime.stdout;
 export const stderr = runtime.stderr;
 export const stdin = runtime.stdin;

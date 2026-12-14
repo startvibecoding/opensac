@@ -12,6 +12,7 @@ import {
   ConversationTurnDAO,
   type ConversationTurnRecord,
   ForkDAO,
+  SessionContentStateDAO,
   SessionDAO,
 } from "../dao/mod.ts";
 import type { DB } from "../db/mod.ts";
@@ -57,6 +58,11 @@ import {
   terminalSessionRunStatuses,
 } from "./run_status.ts";
 import { SessionModifiedError } from "./session_errors.ts";
+import {
+  appendSessionContentTx,
+  readCommittedSessionContent,
+  type AppendContentEntry,
+} from "./content_repository.ts";
 
 /** The kind of boundary a fork snapshot was resolved from. */
 export type ForkKind = "session" | "message" | "";
@@ -188,7 +194,7 @@ function scanTurn(record: ConversationTurnRecord) {
     id: record.id,
     sessionId: record.sessionId,
     intentId: record.intentId,
-    runId: "",
+    runId: record.runId ?? "",
     attempt: 0,
     kind: record.kind,
     status: record.status,
@@ -295,7 +301,7 @@ export function forkSession(
         throw new ForkSessionActiveError();
       }
 
-      const entries = loadForkEntriesTx(tx, sourceId);
+      const entries = loadForkEntriesTx(tx, sessionDir, sourceId);
       const turns = loadForkTurnsTx(tx, sourceId);
       const { boundary, forkKind } = resolveForkBoundaryTx(
         tx,
@@ -307,7 +313,11 @@ export function forkSession(
       if (boundary <= 0) throw new ForkNoCompletedTurnError();
       const copyEntries = entries.filter((entry) => entry.seq <= boundary);
       if (copyEntries.length === 0) throw new ForkNoCompletedTurnError();
-      const snapshot = forkSourceFingerprintTx(tx, sourceId);
+      const snapshot = forkSourceFingerprintFromEntriesTx(
+        tx,
+        sourceId,
+        entries,
+      );
       return {
         kind: "snapshot",
         copyEntries,
@@ -322,7 +332,7 @@ export function forkSession(
 
     return db.runInTx((tx) => {
       validateRuntimeLeaseTx(tx, sessionDir, sourceId);
-      const current = forkSourceFingerprintTx(tx, sourceId);
+      const current = forkSourceFingerprintTx(tx, sessionDir, sourceId);
       if (
         current.maxSeq !== snapshot.maxSeq ||
         current.leaf !== snapshot.leaf ||
@@ -367,6 +377,8 @@ export function forkSession(
         );
       }
       const seqMap = new Map<number, number>();
+      const childInputs: AppendContentEntry[] = [];
+      let childLeaf = "";
       for (const source of copyEntries) {
         const newId = entryIdMap.get(source.id)!;
         let parentId = "";
@@ -401,17 +413,17 @@ export function forkSession(
         } else {
           data = rewriteForkEntryIdentity(data, newId, parentId);
         }
-        const seq = dao.insertEntry(tx, {
-          sessionId: childId,
-          seq: 0,
+        seqMap.set(source.seq, childInputs.length + 1);
+        childInputs.push({
           id: newId,
           type: source.type,
           parentId: parentId === "" ? null : parentId,
           timestamp: source.timestamp,
           data,
         });
-        seqMap.set(source.seq, seq);
+        childLeaf = newId;
       }
+      appendSessionContentTx(tx, sessionDir, childId, childInputs);
       for (const turn of turns) {
         if (turn.endSeq === null || turn.endSeq > boundary) continue;
         const startSeq = seqMap.get(turn.startSeq);
@@ -436,7 +448,6 @@ export function forkSession(
       }
       dao.copyCapabilities(tx, sourceId, childId);
       dao.copyProject(tx, sourceId, childId);
-      const childLeaf = currentEntryIdTx(tx, childId);
       const title = nextForkTitleTx(
         tx,
         sourceId,
@@ -452,15 +463,15 @@ export function forkSession(
           name: title,
           source: "auto",
         };
-        dao.insertRawEntry(
-          tx,
-          childId,
-          titleEntry.id,
-          titleEntry.type,
-          childLeaf === "" ? null : childLeaf,
-          titleEntry.timestamp.toISOString(),
-          JSON.stringify(titleEntry),
-        );
+        appendSessionContentTx(tx, sessionDir, childId, [
+          {
+            id: titleEntry.id,
+            type: titleEntry.type,
+            parentId: titleEntry.parentId,
+            timestamp: titleEntry.timestamp.toISOString(),
+            data: JSON.stringify(titleEntry),
+          },
+        ]);
       }
       dao.insertForkRequest(tx, {
         requestKeyHash: requestHash,
@@ -519,7 +530,22 @@ function formatOptionalTime(value: Date | null): string | null {
   return value.toISOString();
 }
 
-function loadForkEntriesTx(tx: Tx, sessionId: string): ForkSourceEntry[] {
+function loadForkEntriesTx(
+  tx: Tx,
+  sessionDir: string,
+  sessionId: string,
+): ForkSourceEntry[] {
+  const content = readCommittedSessionContent(tx, sessionDir, sessionId);
+  if (content !== null) {
+    return content.map((record) => ({
+      seq: record.seq,
+      id: record.id,
+      type: record.type,
+      parentId: record.parentId,
+      timestamp: record.timestamp,
+      data: record.data,
+    }));
+  }
   return new ForkDAO(null).listEntries(tx, sessionId).map((record) => ({
     seq: record.seq,
     id: record.id,
@@ -530,21 +556,35 @@ function loadForkEntriesTx(tx: Tx, sessionId: string): ForkSourceEntry[] {
   }));
 }
 
-function forkSourceFingerprintTx(
+function forkSourceFingerprintFromEntriesTx(
   tx: Tx,
   sessionId: string,
+  entries: ForkSourceEntry[],
 ): ForkSourceFingerprint {
-  const record = new ForkDAO(null).fingerprint(
+  const forkDao = new ForkDAO(null);
+  const last = entries.length > 0 ? entries[entries.length - 1] : undefined;
+  return {
+    maxSeq: last?.seq ?? 0,
+    leaf: last?.id ?? "",
+    openTurns: forkDao.openTurnCount(tx, sessionId),
+    activeRuns: forkDao.activeRunCount(
+      tx,
+      sessionId,
+      nonTerminalSessionRunStatuses(),
+    ),
+  };
+}
+
+function forkSourceFingerprintTx(
+  tx: Tx,
+  sessionDir: string,
+  sessionId: string,
+): ForkSourceFingerprint {
+  return forkSourceFingerprintFromEntriesTx(
     tx,
     sessionId,
-    nonTerminalSessionRunStatuses(),
+    loadForkEntriesTx(tx, sessionDir, sessionId),
   );
-  return {
-    maxSeq: record.maxSeq,
-    leaf: record.leaf,
-    openTurns: record.openTurns,
-    activeRuns: record.activeRuns,
-  };
 }
 
 function pendingDecisionsTx(tx: Tx, sessionId: string): boolean {
@@ -596,7 +636,7 @@ function resolveForkBoundaryTx(
     throw new ForkNoCompletedTurnError();
   }
   if (atSeq <= 0) throw new ForkInvalidBoundaryError();
-  const record = new ForkDAO(null).entryAtSeq(tx, sessionId, atSeq);
+  const record = entries.find((entry) => entry.seq === atSeq);
   if (record === undefined) throw new ForkInvalidBoundaryError();
   if (record.type !== entryMessage) throw new ForkUnavailableError();
   let message: MessageEntry;
@@ -855,10 +895,6 @@ function remapForkData(
   }
 }
 
-function currentEntryIdTx(tx: Tx, sessionId: string): string {
-  return new ForkDAO(null).currentEntryId(tx, sessionId) ?? "";
-}
-
 function titleFromEntries(entries: ForkSourceEntry[]): string {
   for (let i = entries.length - 1; i >= 0; i--) {
     if (entries[i].type !== entrySessionInfo) continue;
@@ -879,12 +915,12 @@ function nextForkTitleTx(
   base: string,
 ): string {
   if (base.trim() === "") return "";
-  const dao = new ForkDAO(null);
+  const existing = new Set(
+    new SessionContentStateDAO(null).childTitles(tx, parentId),
+  );
   for (let index = 1; index < 10000; index++) {
     const candidate = `${base} (${index})`;
-    if (!dao.titleExists(tx, parentId, entrySessionInfo, candidate)) {
-      return candidate;
-    }
+    if (!existing.has(candidate)) return candidate;
   }
   throw new ForkUnsupportedEntryError("unable to allocate fork title");
 }

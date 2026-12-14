@@ -1,7 +1,9 @@
-// and gsm/gsm_test.go. Outputs are byte-identical to the Go library for
-// well-formed Markdown and for pure-ASCII input (verified by differential
-// testing); see the note at the end of this file for the one intentional
-// deviation.
+// Port of github.com/startvibecoding/GoStreamingMarkdown, covering the parser,
+// renderer, and gsm/gsm_test.go. Outputs are byte-identical to the Go library
+// across a differential corpus (well-formed Markdown, tables, `<br>`, LaTeX,
+// Unicode, streaming partials, narrow widths), except for the deliberate
+// improvements documented below: this port keeps inline style open across
+// wrapped lines and normalizes escapes by code point rather than byte.
 
 import { assert, assertEquals } from "../compat/assert.ts";
 import {
@@ -148,16 +150,20 @@ test("link title parsed", () => {
 });
 
 test("speculative emphasis rewrite on stream", () => {
-  // A trailing single delimiter is closed into an (empty) Emphasis node, so
-  // the placeholder underscore disappears from the text content.
-  assertEquals(parse("a_", streamOption()).textContent(), "a\n");
+  // A trailing delimiter that cannot open emphasis stays literal, matching
+  // the reference parser; only a *valid* unmatched opener is closed.
+  assertEquals(parse("a_", streamOption()).textContent(), "a_\n");
   assertEquals(parse("a_", defaultOption()).textContent(), "a_\n");
-  // Partial strong markup keeps its text visible.
-  assert(
-    parse("Yeah, this is **cool", streamOption())
-      .textContent()
-      .includes("cool"),
-  );
+  assertEquals(parse("a **", streamOption()).textContent(), "a **\n");
+  // A valid opener with content after it is closed into the right node.
+  const strong = parse("a **cool", streamOption()).findChild(
+    NodeType.Paragraph,
+  )!;
+  assertEquals(strong.children[1].type, NodeType.Strong);
+  assertEquals(strong.children[1].textContent(), "cool");
+  const emph = parse("a *cool", streamOption()).findChild(NodeType.Paragraph)!;
+  assertEquals(emph.children[1].type, NodeType.Emphasis);
+  assertEquals(emph.children[1].textContent(), "cool");
 });
 
 test("speculative disabled by default", () => {
@@ -223,17 +229,20 @@ test("render unordered list with task golden", () => {
   );
 });
 
-test("list continuations stay compact when Markdown wraps", () => {
+test("list continuations stay compact with the TUI theme", () => {
+  // The TUI renders wrapped list continuations as one logical row; the default
+  // theme's lineSpacing would otherwise leave indented blank rows between them.
   const out = stripANSI(
     gsmRender(
       "- a long list item that wraps onto continuation lines without gaps",
       20,
+      { ...defaultTheme(), lineSpacing: 0 },
     ),
   );
   const lines = out.trimEnd().split("\n");
   assert(lines.length > 1, out);
   assertEquals(
-    lines.some((line) => line === ""),
+    lines.some((line) => line.trim() === ""),
     false,
     out,
   );
@@ -268,10 +277,11 @@ test("render thematic break golden", () => {
 
 test("render code block with CJK width", () => {
   const out = stripANSI(gsmRender("```\n日本\n```", 30));
-  assert(out.includes("日本"));
   const lines = out.split("\n");
+  // Code blocks are unboxed: one full-width separator above and below.
   assertEquals(visualWidth(lines[0]), 30);
-  assertEquals(visualWidth(lines[1]), 30);
+  assert(lines[1].includes("日本"));
+  assertEquals(visualWidth(lines[2]), 30);
 });
 
 test("render paragraph wrapping", () => {
@@ -399,13 +409,101 @@ test("stream preserves Unicode order for SSE text", () => {
   }
 });
 
+// ── Reference-parity regressions ────────────────────────────────────────────
+// These lock in behavior ported from the current Go reference.
+
+test("<br> variants become hard breaks in paragraphs", () => {
+  for (const tag of ["<br>", "<BR/>", "<Br />"]) {
+    assertEquals(
+      stripANSI(gsmRender(`甲乙${tag}${tag}丙丁`, 4)),
+      "甲乙\n\n丙丁\n\n",
+    );
+  }
+  // Code spans, fenced blocks, and escaped tags stay literal.
+  for (const src of ["`<br>`", "```\n<br>\n```", "\\<br>"]) {
+    assert(stripANSI(gsmRender(src, 80)).includes("<br>"), src);
+  }
+  assertEquals(stripANSI(gsmRender("<break> <br", 80)), "<break> <br\n\n");
+});
+
+test("table cells split on <br> and align per line", () => {
+  const out = stripANSI(
+    gsmRender("| A | B |\n|---|---|\n| <br>甲乙<br>**丙**<br> | X |", 80),
+  );
+  assert(
+    out.includes(
+      "│      │ X   │\n│ 甲乙 │     │\n│ 丙   │     │\n│      │     │",
+    ),
+    out,
+  );
+});
+
+test("table column alignment", () => {
+  const out = stripANSI(
+    gsmRender("| l | c | r |\n|:---|:---:|---:|\n| a | b | c |", 30),
+  );
+  assertEquals(
+    out,
+    "┌─────┬─────┬─────┐\n│ l   │  c  │   r │\n├─────┼─────┼─────┤\n│ a   │  b  │   c │\n└─────┴─────┴─────┘\n\n",
+  );
+});
+
+test("table columns use the widest line of a multi-line cell", () => {
+  const out = stripANSI(
+    gsmRender("| short | v |\n|---|---|\n| 长\n\n线 | x |", 30),
+  );
+  for (const line of out.trimEnd().split("\n")) {
+    assert(visualWidth(line) <= 30, `too wide: ${JSON.stringify(line)}`);
+  }
+});
+
+test("inline math is preprocessed per block", () => {
+  const doc = root("value $\\boxed{x}$ here");
+  const p = doc.findChild(NodeType.Paragraph)!;
+  assert(
+    p.children.some((c) => c.type === NodeType.CodeSpan && c.text === "${x}$"),
+  );
+  // Currency-like pairs and escaped dollars stay literal.
+  const currency = stripANSI(gsmRender("costs $5 and $ done", 80));
+  assert(currency.includes("$5 and $"), currency);
+  const escaped = stripANSI(gsmRender("costs \\$5", 80));
+  assert(escaped.includes("$5"));
+});
+
+test("CRLF and BOM are normalized", () => {
+  assertEquals(
+    stripANSI(gsmRender("line1\r\nline2\r\n", 20)),
+    "line1\nline2\n\n",
+  );
+  const doc = root("\ufeff# heading");
+  assertEquals(doc.findChild(NodeType.Heading)!.textContent(), "heading\n");
+});
+
+test("emphasis is rune-aware", () => {
+  // snake_case stays literal, `_重点_` opens next to full-width punctuation,
+  // and 2 * 3 * 4 does not become emphasis.
+  assertEquals(
+    stripANSI(gsmRender("snake_case and __dunder__", 80)),
+    "snake_case and dunder\n\n",
+  );
+  const cjk = stripANSI(gsmRender("_重点_，全角", 80));
+  assert(cjk.includes("重点"));
+  assertEquals(stripANSI(gsmRender("2 * 3 * 4", 80)), "2 * 3 * 4\n\n");
+});
+
+test("code blocks expand tabs and stay unboxed", () => {
+  const out = stripANSI(gsmRender("```\n\ta\n{ tab}\n```", 30));
+  assert(out.includes("        a"), JSON.stringify(out));
+  assertEquals(out.includes("│"), false);
+  assertEquals(visualWidth(out.split("\n")[0]), 30);
+});
+
 // ── Intentional deviation from the Go original ──────────────────────────────
 //
-// Go's inline parser reads the escaped character as a *byte* and converts it
-// with string(byte), so escaping a multi-byte character emits its first byte
-// reinterpreted as a Latin-1 rune (e.g. `\本` renders "æ"). This port operates
-// on code points, so `\本` renders "本". We keep the correct behaviour and do
-// not reproduce that UTF-8 bug.
-test("escaping a multibyte character is code-point correct", () => {
-  assertEquals(stripANSI(gsmRender("\\本", 20)), "本\n\n");
+// The Go reference reads escapes byte-wise; this port is code-point based. It
+// matches the reference for ASCII punctuation (`\*` renders `*`) and preserves
+// a literal backslash before letters or multibyte characters, as in `C:\资料`.
+test("escaping punctuation and multibyte characters", () => {
+  assertEquals(stripANSI(gsmRender("\\*", 20)), "*\n\n");
+  assertEquals(stripANSI(gsmRender("\\本", 20)), "\\本\n\n");
 });

@@ -19,7 +19,8 @@ CREATE TABLE sessions (
 	fork_boundary_seq INTEGER NOT NULL DEFAULT 0,
 	seed_length INTEGER NOT NULL DEFAULT 0,
 	fork_kind TEXT NOT NULL DEFAULT '',
-	expert_id TEXT NOT NULL DEFAULT ''
+	expert_id TEXT NOT NULL DEFAULT '',
+	content_store TEXT NOT NULL DEFAULT 'event_store'
 );
 CREATE TABLE entries (
 	seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -32,6 +33,37 @@ CREATE TABLE entries (
 );
 CREATE INDEX idx_entries_session_id ON entries(session_id);
 CREATE INDEX idx_entries_type ON entries(type);
+CREATE TABLE session_content_state (
+	session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+	seq INTEGER NOT NULL DEFAULT 0,
+	byte_size INTEGER NOT NULL DEFAULT 0,
+	leaf_id TEXT NOT NULL DEFAULT '',
+	message_count INTEGER NOT NULL DEFAULT 0,
+	latest_timestamp TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE session_event_projections (
+	id TEXT PRIMARY KEY,
+	session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+	seq INTEGER NOT NULL,
+	type TEXT NOT NULL,
+	parent_id TEXT,
+	run_id TEXT NOT NULL DEFAULT '',
+	turn_id TEXT NOT NULL DEFAULT '',
+	timestamp TEXT NOT NULL,
+	UNIQUE(session_id, seq)
+);
+CREATE INDEX idx_session_event_projections_session_seq
+	ON session_event_projections(session_id, seq);
+CREATE INDEX idx_session_event_projections_session_type
+	ON session_event_projections(session_id, type);
+CREATE TABLE session_display_projection (
+	session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+	preview TEXT NOT NULL DEFAULT '',
+	preview_seen INTEGER NOT NULL DEFAULT 0,
+	title TEXT NOT NULL DEFAULT '',
+	title_source TEXT NOT NULL DEFAULT '',
+	updated_at TEXT NOT NULL DEFAULT ''
+);
 CREATE INDEX idx_sessions_cwd ON sessions(cwd);
 CREATE TABLE request_stats (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -264,6 +296,7 @@ CREATE TABLE conversation_turns (
 	id TEXT PRIMARY KEY,
 	session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
 	intent_id TEXT NOT NULL DEFAULT '',
+	run_id TEXT NOT NULL DEFAULT '',
 	kind TEXT NOT NULL DEFAULT 'conversation',
 	status TEXT NOT NULL,
 	start_seq INTEGER NOT NULL,
@@ -450,7 +483,8 @@ CREATE TABLE sub_session (
 	fork_boundary_seq INTEGER NOT NULL DEFAULT 0,
 	seed_length INTEGER NOT NULL DEFAULT 0,
 	fork_kind TEXT NOT NULL DEFAULT '',
-	expert_id TEXT NOT NULL DEFAULT ''
+	expert_id TEXT NOT NULL DEFAULT '',
+	content_store TEXT NOT NULL DEFAULT 'sqlite'
 );
 CREATE TABLE sub_entries (
 	seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -485,6 +519,7 @@ const requiredSchema: Record<string, string[]> = {
     "seed_length",
     "fork_kind",
     "expert_id",
+    "content_store",
   ],
   entries: [
     "seq",
@@ -523,6 +558,7 @@ const requiredSchema: Record<string, string[]> = {
     "id",
     "session_id",
     "intent_id",
+    "run_id",
     "kind",
     "status",
     "start_seq",
@@ -537,6 +573,32 @@ const requiredSchema: Record<string, string[]> = {
     "source_session_id",
     "child_session_id",
     "created_at",
+  ],
+  session_content_state: [
+    "session_id",
+    "seq",
+    "byte_size",
+    "leaf_id",
+    "message_count",
+    "latest_timestamp",
+  ],
+  session_event_projections: [
+    "id",
+    "session_id",
+    "seq",
+    "type",
+    "parent_id",
+    "run_id",
+    "turn_id",
+    "timestamp",
+  ],
+  session_display_projection: [
+    "session_id",
+    "preview",
+    "preview_seen",
+    "title",
+    "title_source",
+    "updated_at",
   ],
   session_runtime_leases: [
     "session_id",
@@ -875,6 +937,7 @@ const requiredSchema: Record<string, string[]> = {
     "seed_length",
     "fork_kind",
     "expert_id",
+    "content_store",
   ],
   sub_entries: [
     "seq",

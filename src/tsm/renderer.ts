@@ -288,9 +288,9 @@ export function wrapANSI(
   let activeStyles = "";
   let lineHasContent = false;
 
-  const flushLine = (startStyles: string) => {
+  const flushLine = (startStyles: string, extraLines = lineSpacing) => {
     out += line + "\n";
-    for (let i = 0; i < lineSpacing; i++) out += "\n";
+    for (let i = 0; i < extraLines; i++) out += "\n";
     line = "";
     col = 0;
     lineHasContent = false;
@@ -310,7 +310,15 @@ export function wrapANSI(
   };
 
   const flushWord = () => {
-    if (wordCol === 0) return;
+    if (wordCol === 0) {
+      // A word made only of escape sequences carries no cells; keep it in the
+      // output so the style it opens is not lost inside the current line.
+      if (word !== "") {
+        line += word;
+        word = "";
+      }
+      return;
+    }
     if (wordCol > availWidth) {
       for (const chunk of splitStyledWord(word, availWidth, wordStartStyles)) {
         if (chunk.width === 0) {
@@ -345,14 +353,19 @@ export function wrapANSI(
       continue;
     }
     for (const ch of seg.text) {
-      if (ch === " " || ch === "\t") {
+      if (ch === "\n") {
+        // A literal newline ends the row without extra line spacing, which is
+        // what multi-line table cells and `<br>` rely on.
         flushWord();
-        const chW = runeVisualWidth(ch);
-        if (col + chW > availWidth && lineHasContent) {
+        flushLine(activeStyles, 0);
+      } else if (ch === " " || ch === "\t") {
+        flushWord();
+        // Tabs are normalized to a single space so width math matches output.
+        if (col + 1 > availWidth && lineHasContent) {
           flushLine(activeStyles);
         } else {
-          line += ch;
-          col += chW;
+          line += " ";
+          col += 1;
           lineHasContent = true;
         }
       } else {
@@ -447,6 +460,27 @@ function hardWrapANSI(text: string, maxWidth: number): string[] {
   }
   if (line.length > 0 || lines.length === 0) lines.push(line);
   return lines;
+}
+
+/**
+ * Replaces tabs with spaces up to the next tab stop, so code line widths match
+ * what the terminal displays.
+ */
+function expandTabs(s: string, tabWidth: number): string {
+  if (!s.includes("\t")) return s;
+  let out = "";
+  let col = 0;
+  for (const r of s) {
+    if (r === "\t") {
+      const n = tabWidth - (col % tabWidth);
+      out += " ".repeat(n);
+      col += n;
+      continue;
+    }
+    out += r;
+    col += runeVisualWidth(r);
+  }
+  return out;
 }
 
 // ── Renderer ────────────────────────────────────────────────────────────────
@@ -632,45 +666,43 @@ export class Renderer {
   }
 
   #renderCodeBox(lang: string, lines: string[]): void {
-    let boxW = this.width - 2;
-    if (boxW < 20) boxW = 20;
+    let codeW = this.width;
+    if (codeW < 20) codeW = 20;
 
-    this.#buf += this.theme.tableBorder;
-    this.#buf += "┌" + "─".repeat(boxW) + "┐";
-    this.#buf += ansiReset + "\n";
+    // Keep only horizontal separators; code blocks are intentionally not boxed.
+    const drawSeparator = () => {
+      this.#buf += this.theme.tableBorder;
+      this.#buf += "─".repeat(codeW);
+      this.#buf += ansiReset + "\n";
+    };
+    drawSeparator();
 
     const drawCodeLine = (line: string, style: string) => {
-      this.#buf += this.theme.tableBorder + "│";
-      this.#buf += " " + style + line;
-      const padding = boxW - 1 - visualWidth(line);
-      if (padding > 0) this.#buf += " ".repeat(padding);
-      this.#buf += ansiReset + this.theme.tableBorder + "│" + ansiReset + "\n";
+      this.#buf += style + line + ansiReset + "\n";
     };
 
+    // Language label
     if (lang !== "") {
-      const label = lang + " ";
-      for (const line of hardWrapANSI(label, boxW - 1)) {
+      for (const line of hardWrapANSI(lang, codeW)) {
         drawCodeLine(line, this.theme.codeLang);
       }
-      this.#buf += this.theme.tableBorder;
-      this.#buf += "├" + "─".repeat(boxW) + "┤";
-      this.#buf += ansiReset + "\n";
     }
 
+    // Code lines
     for (const line of lines) {
-      for (const wrapped of hardWrapANSI(line, boxW - 1)) {
+      for (const wrapped of hardWrapANSI(expandTabs(line, 8), codeW)) {
         drawCodeLine(wrapped, this.theme.codeText);
       }
     }
 
-    this.#buf += this.theme.tableBorder;
-    this.#buf += "└" + "─".repeat(boxW) + "┘";
-    this.#buf += ansiReset + "\n\n";
+    drawSeparator();
+    this.#buf += "\n";
   }
 
   #renderBlockquote(n: Node): void {
-    const depth = n.quoteLevel;
-    const bar = "│ ".repeat(depth + 1);
+    // Nested quotes render recursively, so each level adds exactly one bar;
+    // QuoteLevel records the structural depth for AST consumers.
+    const bar = "│ ";
     const barW = visualWidth(bar);
 
     const sub = new Renderer(this.theme, this.width - barW);
@@ -748,15 +780,12 @@ export class Renderer {
           tmp,
           this.width - markerW,
           "",
-          // A list item's continuation is one logical row. Paragraph spacing
-          // between wrapped lines leaves an empty, unindented spacer after
-          // every marker and makes Markdown lists look broken in the TUI.
-          0,
+          this.theme.lineSpacing,
         );
         const lines = wrapped.split("\n");
         lines.forEach((line, i) => {
           if (i === 0) this.#buf += line;
-          else this.#buf += "\n" + (line === "" ? "" : contIndent + line);
+          else this.#buf += "\n" + contIndent + line;
         });
       } else {
         this.#renderNode(child);
@@ -780,7 +809,7 @@ export class Renderer {
           if (cell.type === NodeType.TableCell) {
             const sub = new Renderer(this.theme, this.width);
             sub.#renderInlineContent(cell);
-            cells.push(trimRight(sub.#buf, "\n").trim());
+            cells.push(sub.#buf);
           }
         }
         rows.push({ cells, isHeader: child.isTableHeader });
@@ -797,8 +826,12 @@ export class Renderer {
     for (const rw of rows) {
       rw.cells.forEach((cell, i) => {
         if (i < colCount) {
-          const w = visualWidth(cell);
-          if (w > colWidths[i]) colWidths[i] = w;
+          // A cell may span several lines (`<br>`), so the column width is the
+          // widest single line, not the whole cell.
+          for (const line of cell.split("\n")) {
+            const w = visualWidth(line);
+            if (w > colWidths[i]) colWidths[i] = w;
+          }
         }
       });
     }
@@ -806,6 +839,7 @@ export class Renderer {
       if (colWidths[i] < 3) colWidths[i] = 3;
     }
     colWidths = fitTableColumnWidths(colWidths, this.width);
+    const aligns = n.align;
 
     const drawSep = (
       left: string,
@@ -838,15 +872,25 @@ export class Renderer {
             lineIdx < wrappedCells[i].length ? wrappedCells[i][lineIdx] : "";
           let pad = colWidths[i] - visualWidth(text);
           if (pad < 0) pad = 0;
+          let leftPad = 0;
+          let rightPad = pad;
+          if (i < aligns.length) {
+            switch (aligns[i]) {
+              case "right":
+                leftPad = pad;
+                rightPad = 0;
+                break;
+              case "center":
+                leftPad = Math.floor(pad / 2);
+                rightPad = pad - leftPad;
+                break;
+            }
+          }
+          const padding = " ".repeat(leftPad) + text + " ".repeat(rightPad + 1);
           if (isHeader) {
-            this.#buf +=
-              this.theme.tableHeaderText +
-              " " +
-              text +
-              " ".repeat(pad + 1) +
-              ansiReset;
+            this.#buf += this.theme.tableHeaderText + " " + padding + ansiReset;
           } else {
-            this.#buf += " " + text + " ".repeat(pad + 1) + ansiReset;
+            this.#buf += " " + padding + ansiReset;
           }
           this.#buf += this.theme.tableBorder + "│";
         }

@@ -3,7 +3,6 @@
 // (config, session, skills, expert, workflow, skillhub, esm, stats). It never
 // constructs an Agent, opens a database directly, or builds SQL.
 
-import { runtime as nodeRuntime } from "../platform/runtime.ts";
 import {
   addEditPath,
   type AllowConfig,
@@ -18,15 +17,6 @@ import {
   setProjectAutoEdit,
 } from "../config/allow.ts";
 import { saveEnv } from "../config/env.ts";
-import {
-  defaultMCPConfig,
-  fullMCPConfigTemplate,
-  globalMCPPath,
-  loadMCPConfig,
-  normalizeMCPConfig,
-  projectMCPPath,
-  saveMCPConfig,
-} from "../config/mcp.ts";
 import {
   getGlobalSkillsDir,
   isProjectDir,
@@ -52,7 +42,10 @@ import { defaultActiveRegistry } from "../workflow/active.ts";
 import { DB as StatsDB } from "../stats/stats.ts";
 import { Server as StatsServer } from "../stats/server.ts";
 import { formatDuration } from "./formatters.ts";
-import { renderSessionList } from "./session_commands.ts";
+import {
+  renderSessionList,
+  sessionExecutionNotice,
+} from "./session_commands.ts";
 import { type CommandResult } from "./commands.ts";
 import type { TUISession } from "./tui_session.ts";
 
@@ -61,6 +54,7 @@ const DEFAULT_STATS_ADDR = "127.0.0.1:7878";
 
 interface TUIHost {
   workDir: string;
+  readonly busy: boolean;
   translator: TUISession["translator"];
   service: TUISession["service"];
   controller: TUISession["controller"];
@@ -112,6 +106,7 @@ export class TuiCommands {
 
   async activateSkill(name: string): Promise<string> {
     const tr = this.#tr();
+    if (this.#host.busy) return tr.text("skillmgr.busy");
     const sessionId = this.#host.currentSessionID();
     const skills = await this.#host.service.listSkills({ sessionId });
     const skill = skills.find((entry) => entry.name === name);
@@ -154,70 +149,6 @@ export class TuiCommands {
           "error",
         );
       });
-  }
-
-  // --- MCP ------------------------------------------------------------------
-
-  listMCPServers(): string {
-    const sources: Array<{ label: string; path: string }> = [
-      { label: "Global", path: globalMCPPath() },
-      { label: "Project", path: projectMCPPath() },
-    ];
-    const lines = ["MCP servers:"];
-    let foundAny = false;
-    for (const src of sources) {
-      lines.push("", `${src.label} (${src.path}):`);
-      let cfg;
-      try {
-        cfg = loadMCPConfig(src.path);
-        normalizeMCPConfig(cfg);
-      } catch (err) {
-        if (
-          (err as Error & { code?: string }).code === "ENOENT" ||
-          (err as Error).message.includes("No such file")
-        ) {
-          lines.push("  (not configured)");
-        } else {
-          lines.push(`  (invalid: ${(err as Error).message})`);
-        }
-        continue;
-      }
-      const servers = cfg.mcpServers ?? [];
-      if (servers.length === 0) {
-        lines.push("  (empty)");
-        continue;
-      }
-      for (const srv of servers) {
-        foundAny = true;
-        const target = srv.command ?? srv.url ?? "-";
-        lines.push(`  - ${srv.name} [${srv.type ?? "stdio"}] ${target}`);
-      }
-    }
-    if (!foundAny) lines.push("", "Use /init_mcp to create project mcp.json.");
-    return lines.join("\n");
-  }
-
-  initMCPConfig(scope: string, full: boolean, force: boolean): CommandResult {
-    const tr = this.#tr();
-    const target = scope === "global" ? globalMCPPath() : projectMCPPath();
-    if (!force) {
-      try {
-        nodeRuntime.statSync(target);
-        return { message: tr.text("init_mcp.exists", scope) };
-      } catch {
-        // Not present: write it.
-      }
-    }
-    try {
-      const cfg = full ? fullMCPConfigTemplate() : defaultMCPConfig();
-      saveMCPConfig(target, cfg);
-      return { message: tr.text("init_mcp.created", target) };
-    } catch (err) {
-      return {
-        message: tr.text("init_mcp.failed", (err as Error).message),
-        error: true,
-      };
-    }
   }
 
   // --- Experts --------------------------------------------------------------
@@ -346,6 +277,7 @@ export class TuiCommands {
       this.#host.currentSessionID(),
       (n) => tr.text("sessions.list_title", n),
       tr.text("sessions.no_sessions"),
+      tr,
     );
   }
 
@@ -383,27 +315,33 @@ export class TuiCommands {
     }
   }
 
-  async #resolveSession(
-    query: string,
-  ): Promise<TUISessionListEntry | undefined> {
+  async #resolveSession(query: string): Promise<{
+    detail?: TUISessionListEntry;
+    ambiguous?: boolean;
+  }> {
     const details = await this.#host.service.listPersistedSessions({
       workDir: this.#host.workDir,
     });
     const exact = details.find((d) => d.sessionId === query);
-    if (exact !== undefined) return exact;
+    if (exact !== undefined) return { detail: exact };
     const matches = details.filter((d) => d.sessionId.startsWith(query));
-    if (matches.length === 1) return matches[0];
-    return undefined;
+    if (matches.length === 1) return { detail: matches[0] };
+    if (matches.length > 1) return { ambiguous: true };
+    return {};
   }
 
   async switchSession(id: string): Promise<CommandResult> {
     const tr = this.#tr();
-    if (this.#host.currentSessionID() === id) {
-      return { message: tr.text("sessions.already_current") };
+    const resolved = await this.#resolveSession(id);
+    if (resolved.ambiguous === true) {
+      return { message: tr.text("sessions.ambiguous_id", id), error: true };
     }
-    const detail = await this.#resolveSession(id);
+    const detail = resolved.detail;
     if (detail === undefined) {
       return { message: tr.text("sessions.no_match", id), error: true };
+    }
+    if (detail.sessionId === this.#host.currentSessionID()) {
+      return { message: tr.text("sessions.already_current") };
     }
     try {
       // Scope the open to the directory the listing found the session in, so a
@@ -420,12 +358,11 @@ export class TuiCommands {
         detail.workDir,
         view,
       );
+      const notice = sessionExecutionNotice(detail.execution, tr);
       return {
-        message: tr.text(
-          "sessions.switched",
-          detail.sessionId,
-          detail.messageCount,
-        ),
+        message:
+          tr.text("sessions.switched", detail.sessionId, detail.messageCount) +
+          (notice === "" ? "" : `\n${notice}`),
       };
     } catch (err) {
       return { message: (err as Error).message, error: true };
@@ -446,15 +383,19 @@ export class TuiCommands {
 
   async deleteSession(id: string): Promise<CommandResult> {
     const tr = this.#tr();
-    if (id === this.#host.currentSessionID()) {
+    const resolved = await this.#resolveSession(id);
+    if (resolved.ambiguous === true) {
+      return { message: tr.text("sessions.ambiguous_id", id), error: true };
+    }
+    const detail = resolved.detail;
+    if (detail === undefined) {
+      return { message: tr.text("sessions.no_match", id), error: true };
+    }
+    if (detail.sessionId === this.#host.currentSessionID()) {
       return {
         message: tr.text("sessions.cannot_delete_current"),
         error: true,
       };
-    }
-    const detail = await this.#resolveSession(id);
-    if (detail === undefined) {
-      return { message: tr.text("sessions.no_match", id), error: true };
     }
     try {
       await this.#host.service.deleteSession({ sessionId: detail.sessionId });

@@ -557,3 +557,28 @@ test("a /sessions switch reprints the durable conversation", async () => {
     guard.restore();
   }
 });
+
+test("/sessions protects the current session by resolved ID prefix", async () => {
+  const guard = isolateConfigDir();
+  try {
+    const service = createFakeTUIService();
+    const session = newSession(service);
+    await session.start();
+    const currentId = session.currentSessionID();
+    const prefix = currentId.slice(0, Math.max(1, currentId.length - 1));
+    const switched = await session.switchSession(prefix);
+    assertStringIncludes(
+      switched.message ?? "",
+      session.translator.text("sessions.already_current"),
+    );
+    const deleted = await session.deleteSession(prefix);
+    assertStringIncludes(
+      deleted.message ?? "",
+      session.translator.text("sessions.cannot_delete_current"),
+    );
+    assertEquals(deleted.error, true);
+    await session.close();
+  } finally {
+    guard.restore();
+  }
+});

@@ -93,7 +93,7 @@ interface Harness {
   unmount: () => void;
 }
 
-function mount(busy = false): Harness {
+function mount(busy = false, spin?: number): Harness {
   const translator = new Translator("en");
   const controller = new AppController(translator, {
     onMessage: () => {},
@@ -131,6 +131,7 @@ function mount(busy = false): Harness {
       controller,
       version: 0,
       width: 100,
+      ...(spin === undefined ? {} : { spin }),
       onSubmit: (t: string) => submitted.push(t),
       onExit: () => {},
     }),
@@ -295,6 +296,19 @@ test({
 });
 
 test({
+  name: "a host-driven spinner does not start a second animation timer",
+  sanitizeOps: false,
+  sanitizeResources: false,
+  async fn() {
+    const h = mount(true, 0);
+    await sleep(280);
+    assert(h.output().includes("⠋"), h.output());
+    assert(!h.output().includes("⠙"), "the shell must not self-tick");
+    h.unmount();
+  },
+});
+
+test({
   name: "busy footer shows the live output speed once text streams",
   sanitizeOps: false,
   sanitizeResources: false,
@@ -310,5 +324,80 @@ test({
     await sleep(700);
     assertStringIncludes(h.output(), "tok/s");
     h.unmount();
+  },
+});
+
+test({
+  name: "open panel freezes animation and hides the editor",
+  sanitizeOps: false,
+  sanitizeResources: false,
+  async fn() {
+    const translator = new Translator("en");
+    const controller = new AppController(translator, {
+      onMessage: () => {},
+      scheduleRender: () => {},
+    });
+    const input = new InputState({ width: 98, translator });
+    input.insertText("SHOULD-NOT-RENDER");
+    const session = {
+      controller,
+      input,
+      translator,
+      header: { version: "t", providerName: "p", modelName: "m", cwd: "/w" },
+      busy: true,
+      mode: "yolo",
+      toolModalOpen: true,
+      planModalOpen: false,
+      esmPanelOpen: false,
+      skillHubPanelOpen: false,
+      skillMgrPanelOpen: false,
+      mcpMgrPanelOpen: false,
+      pluginMgrPanelOpen: false,
+      dialogOpen: false,
+      toolModalView: (spinner: string) => `MODAL-${spinner}`,
+      answerApproval: () => {},
+      answerQuestion: () => {},
+      cancelRun: () => {},
+    } as unknown as TUISession;
+    const stdin = new FakeStdin();
+    const stdout = new FakeStdout();
+    const props = (spin: number) =>
+      React.createElement(TuiShell, {
+        session,
+        controller,
+        version: 0,
+        width: 100,
+        spin,
+        onSubmit: () => {},
+        onExit: () => {},
+      });
+    const instance = render(props(0), {
+      stdin: stdin as unknown as NodeJS.ReadStream,
+      stdout: stdout as unknown as NodeJS.WriteStream,
+      exitOnCtrlC: false,
+      patchConsole: false,
+    });
+    await sleep(60);
+    assert(stdout.output.includes("MODAL-"), stdout.output);
+    assert(
+      !stdout.output.includes("SHOULD-NOT-RENDER"),
+      "an open framed panel owns the keyboard and hides the editor",
+    );
+    stdin.push("x");
+    await sleep(20);
+    assertEquals(
+      input.value,
+      "SHOULD-NOT-RENDER",
+      "typing while a framed panel is open must not mutate the hidden draft",
+    );
+    const beforeTick = stdout.output.length;
+    instance.rerender(props(1));
+    await sleep(80);
+    assertEquals(
+      stdout.output.length,
+      beforeTick,
+      "a spinner tick with an unchanged modal frame must not rewrite the panel",
+    );
+    instance.unmount();
   },
 });

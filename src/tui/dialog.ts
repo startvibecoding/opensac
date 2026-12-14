@@ -55,7 +55,13 @@ export interface DialogOutcome {
    * Requests the session open another dialog after this one closes (Go
    * closeAuthDialog + openDefaultModelDialog handoffs).
    */
-  handoff?: "auth" | "defaultModel" | "tuilang";
+  handoff?: "auth" | "defaultModel" | "tuilang" | "think";
+  /**
+   * Optional scope carried into a chained dialog (for example `/defaultModel`
+   * handing off to `/think` so the confirmed level is persisted to the same
+   * settings scope).
+   */
+  handoffScope?: string;
 }
 
 /** The behavior a concrete dialog implements. */
@@ -107,12 +113,14 @@ export class Dialog {
     message?: string,
     error = false,
     handoff?: DialogOutcome["handoff"],
+    handoffScope?: string,
   ): void {
     this.#closed = true;
     if (message !== undefined && message !== "") {
       this.#outcome = { message, error };
     }
     if (handoff !== undefined) this.#outcome.handoff = handoff;
+    if (handoffScope !== undefined) this.#outcome.handoffScope = handoffScope;
   }
 
   /** Opens the single-line input box (pre-filled with `value`). */
@@ -141,6 +149,15 @@ export class Dialog {
     this.#search = "";
     this.#inputActive = false;
     this.#inputValue = "";
+  }
+
+  /** Places the cursor at a specific row, clamped to the current item count. */
+  setCursor(index: number, total?: number): void {
+    if (total !== undefined && total > 0) {
+      this.#cursor = Math.max(0, Math.min(index, total - 1));
+    } else {
+      this.#cursor = Math.max(0, index);
+    }
   }
 
   /** Moves the selection, wrapping at both ends. */

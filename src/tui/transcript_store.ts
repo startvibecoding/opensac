@@ -110,6 +110,13 @@ export class TranscriptStore {
    * change in O(1) instead of re-deriving content.
    */
   #revision = 0;
+  /**
+   * Per-row change counters. The Ctrl+O modal keeps one block descriptor per
+   * transcript row; comparing these numbers lets a streaming delta refresh
+   * only the row that actually changed instead of rebuilding every block
+   * descriptor in the conversation.
+   */
+  #rowRevisions: number[] = [];
   /** msgIndex → tool row, kept alongside `toolResults` for O(1) row lookup. */
   #rowsByMsgIndex = new Map<number, ToolResultEntry>();
   /** Derived group tables, rebuilt at most once per `#revision`. */
@@ -123,6 +130,17 @@ export class TranscriptStore {
 
   #bump(): void {
     this.#revision++;
+  }
+
+  /** Marks one transcript row changed (in addition to bumping the revision). */
+  #touchRow(index: number): void {
+    if (index < 0) return;
+    this.#rowRevisions[index] = (this.#rowRevisions[index] ?? 0) + 1;
+  }
+
+  /** Per-row change counter used by incremental panel caches. */
+  rowRevision(index: number): number {
+    return this.#rowRevisions[index] ?? 0;
   }
 
   constructor(options: TranscriptStoreOptions) {
@@ -142,6 +160,7 @@ export class TranscriptStore {
     this.messages.push(text);
     this.messageKinds.set(index, kind);
     if (fullOnly) this.fullOnlyRows.add(index);
+    this.#touchRow(index);
     this.#bump();
     return index;
   }
@@ -161,6 +180,7 @@ export class TranscriptStore {
     this.currentAssistantIdx = this.messages.length;
     this.#assistantRaw.set(this.currentAssistantIdx, "");
     this.messages.push("");
+    this.#touchRow(this.currentAssistantIdx);
     this.#bump();
   }
 
@@ -178,6 +198,7 @@ export class TranscriptStore {
       this.messages.push("");
     }
     this.#assistantDirty.add(this.currentAssistantIdx);
+    this.#touchRow(this.currentAssistantIdx);
     this.#bump();
   }
 
@@ -191,6 +212,8 @@ export class TranscriptStore {
       this.currentThinkIdx < this.messages.length
     ) {
       this.#appendThinkDelta(this.currentThinkIdx, delta);
+      this.#touchRow(this.currentThinkIdx);
+      this.#bump();
       return;
     }
     if (
@@ -207,12 +230,15 @@ export class TranscriptStore {
       this.#assistantRaw.set(this.currentAssistantIdx, "");
       this.#assistantDirty.add(this.currentAssistantIdx);
       this.messages.push("");
+      this.#touchRow(this.currentAssistantIdx);
+      this.#touchRow(reused);
     } else {
       this.currentThinkIdx = this.messages.length;
       this.messages.push("");
     }
     this.#thinkRaw.set(this.currentThinkIdx, "");
     this.#appendThinkDelta(this.currentThinkIdx, delta);
+    this.#touchRow(this.currentThinkIdx);
     this.#bump();
   }
 
@@ -222,10 +248,12 @@ export class TranscriptStore {
       this.currentThinkIdx >= 0 || this.currentAssistantIdx >= 0;
     if (this.currentThinkIdx >= 0) {
       // finalizeThinkStream: builder content already mirrors thinkRaw here.
+      this.#touchRow(this.currentThinkIdx);
       this.currentThinkIdx = -1;
     }
     if (this.currentAssistantIdx >= 0) {
       this.#assistantDirty.delete(this.currentAssistantIdx);
+      this.#touchRow(this.currentAssistantIdx);
       this.currentAssistantIdx = -1;
     }
     // Go calls updateViewportContent here; the Ink layer derives that from
@@ -291,6 +319,7 @@ export class TranscriptStore {
     this.toolResults.push(row);
     this.#rowsByMsgIndex.set(msgIdx, row);
     this.messages.push("");
+    this.#touchRow(msgIdx);
     this.#bump();
   }
 
@@ -393,6 +422,7 @@ export class TranscriptStore {
       );
       row.toolError = event.toolError ? event.toolError.message : "";
       row.executionState = event.toolExecutionState ?? "";
+      this.#touchRow(row.msgIndex);
       this.#bump();
       return;
     }
@@ -428,6 +458,7 @@ export class TranscriptStore {
     this.toolResults.push(row);
     this.#rowsByMsgIndex.set(msgIdx, row);
     this.messages.push("");
+    this.#touchRow(msgIdx);
     this.#bump();
   }
 
@@ -441,6 +472,7 @@ export class TranscriptStore {
       if (row.status !== "running") continue;
       row.status = "interrupted";
       row.executionState = "interrupted";
+      this.#touchRow(row.msgIndex);
       changed = true;
     }
     if (changed) this.#bump();
@@ -473,6 +505,7 @@ export class TranscriptStore {
     this.#assistantDirty.clear();
     this.#thinkRaw.clear();
     this.#rowsByMsgIndex.clear();
+    this.#rowRevisions = [];
     this.#bump();
   }
 }

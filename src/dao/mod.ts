@@ -34,6 +34,13 @@ export {
 } from "./bindings.ts";
 
 export {
+  SessionContentStateDAO,
+  type SessionContentStateRecord,
+  type SessionDisplayProjectionRecord,
+  type SessionEventProjectionRecord,
+} from "./content.ts";
+
+export {
   ConversationTurnDAO,
   type ConversationTurnRecord,
   type ConversationTurnState,

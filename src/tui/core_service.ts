@@ -39,6 +39,8 @@ import {
   type TUIExpertBundleView,
   type TUIExpertStateView,
   type TUIExpertSummaryView,
+  type TUIMcpReloadResult,
+  type TUIPluginView,
   type TUIPreparedInput,
   type TUIPrepareInput,
   type TUIPromptAccepted,
@@ -413,6 +415,40 @@ export function createCoreClientTUIService(
       });
     },
 
+    async listPlugins(): Promise<TUIPluginView[]> {
+      const raw = await client.call<unknown>("manage.plugins.list", {});
+      return projectPluginList(raw);
+    },
+
+    async setPluginEnabled(input: {
+      id: string;
+      enabled: boolean;
+    }): Promise<TUIPluginView[]> {
+      const raw = await client.call<unknown>("manage.plugins.set", {
+        id: input.id,
+        enabled: input.enabled,
+      });
+      return projectPluginList(raw);
+    },
+
+    async installPlugin(input: {
+      source: string;
+    }): Promise<{ installed: string }> {
+      const raw = await client.call<unknown>("manage.plugins.install", {
+        source: input.source,
+      });
+      const object = asRecord(raw, "plugin install");
+      return { installed: asString(object.installed, "plugin install") };
+    },
+
+    async removePlugin(input: { id: string }): Promise<{ removed: string }> {
+      const raw = await client.call<unknown>("manage.plugins.remove", {
+        id: input.id,
+      });
+      const object = asRecord(raw, "plugin remove");
+      return { removed: asString(object.removed, "plugin remove") };
+    },
+
     addAttachment(_input: TUIAttachmentInput): Promise<TUIAttachmentView> {
       // Attachment intake has no Core-owned run-free path yet; staged inputs
       // go through `prepareInput` and this stays an explicit missing capability.
@@ -501,6 +537,29 @@ export function createCoreClientTUIService(
             )
           : [],
         providers,
+      };
+    },
+
+    async reloadMcp(input): Promise<TUIMcpReloadResult> {
+      const raw = await client.call<unknown>(CORE_RUNTIME_METHODS.mcpReload, {
+        scope: input.scope,
+        ...(input.sessionId === undefined
+          ? {}
+          : { sessionId: input.sessionId }),
+        ...(input.workDir === undefined ? {} : { workDir: input.workDir }),
+      });
+      const object = asRecord(raw, "mcp reload");
+      return {
+        reloadedSessions: Array.isArray(object.reloadedSessions)
+          ? object.reloadedSessions.filter(
+              (entry): entry is string => typeof entry === "string",
+            )
+          : [],
+        failures: Array.isArray(object.failures)
+          ? object.failures.filter(
+              (entry): entry is string => typeof entry === "string",
+            )
+          : [],
       };
     },
 
@@ -1124,13 +1183,30 @@ function toSessionListEntry(
   now: () => Date,
 ): TUISessionListEntry {
   const object = asRecord(raw, "session list entry");
-  return {
+  const entry: TUISessionListEntry = {
     sessionId: asString(object.sessionId, "session list entry"),
     workDir: asString(object.workDir, "session list entry"),
     modTime: asDate(object.modTime, now),
     messageCount: asNumber(object.messageCount, "session list entry"),
     preview: asString(object.preview, "session list entry"),
   };
+  if (typeof object.title === "string") entry.title = object.title;
+  if (isRecord(object.execution)) {
+    const execution = object.execution;
+    if (typeof execution.state === "string") {
+      entry.execution = {
+        state: execution.state,
+        running: execution.running === true,
+        busy: execution.busy === true,
+        ownerPid:
+          typeof execution.ownerPid === "number" &&
+          Number.isFinite(execution.ownerPid)
+            ? execution.ownerPid
+            : 0,
+      };
+    }
+  }
+  return entry;
 }
 
 function toSessionView(raw: unknown, now: () => Date): TUISessionView {
@@ -1216,6 +1292,35 @@ function projectSettingsDocument(raw: unknown): Settings {
 }
 
 /** Projects the built-in-plus-configured provider catalog. */
+function projectPluginList(raw: unknown): TUIPluginView[] {
+  if (Array.isArray(raw)) return raw.map(projectPluginRow);
+  const object = asRecord(raw, "plugin list");
+  if (object.available === false) return [];
+  const rows = object.plugins;
+  if (!Array.isArray(rows)) throw invalidView("plugin list");
+  return rows.map(projectPluginRow);
+}
+
+function projectPluginRow(raw: unknown): TUIPluginView {
+  const object = asRecord(raw, "plugin");
+  const strings = (value: unknown): string[] =>
+    Array.isArray(value)
+      ? value.filter((entry): entry is string => typeof entry === "string")
+      : [];
+  return {
+    id: asString(object.id, "plugin"),
+    source: asString(object.source, "plugin"),
+    path: typeof object.path === "string" ? object.path : "",
+    apiVersion: typeof object.apiVersion === "number" ? object.apiVersion : 0,
+    contributes: strings(object.contributes),
+    hooks: strings(object.hooks),
+    trusted: object.trusted === true,
+    enabled: object.enabled === true,
+    loaded: object.loaded === true,
+    reason: typeof object.reason === "string" ? object.reason : "",
+  };
+}
+
 function projectProviderCatalog(raw: unknown[]): TUIProviderCatalogEntry[] {
   return raw.map((entry) => {
     const object = asRecord(entry, "provider catalog entry");
@@ -1235,6 +1340,7 @@ function projectProviderCatalog(raw: unknown[]): TUIProviderCatalogEntry[] {
         return {
           id: asString(record.id, "model"),
           name: asString(record.name, "model"),
+          ...(record.reasoning === true ? { reasoning: true } : {}),
         };
       }),
     } satisfies TUIProviderCatalogEntry;

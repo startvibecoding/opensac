@@ -20,10 +20,10 @@ test("interactive refresh skips idle redraws", () => {
   assertEquals(rerenders, 1);
 });
 
-test("caret blinks while a run streams without an extra repaint", () => {
-  // During a busy run the 100ms refresh timer already repaints, so the caret
-  // toggles for the blink but the caret step never forces its own full repaint
-  // (that periodic repaint is what flashed the whole managed block).
+test("busy caret stays solid without toggling or forced repaints", () => {
+  // Toggling the reversed caret while a run streams changed the input box
+  // contents on a timer and made the managed region flicker between frames.
+  // The caret now stays solid; the single busy frame clock owns repaints.
   let toggles = 0;
   let shows = 0;
   let repaints = 0;
@@ -33,12 +33,13 @@ test("caret blinks while a run streams without an extra repaint", () => {
   };
 
   let blinking = advanceEditorCaret(editor, true, false, () => repaints++);
-  assertEquals(toggles, 1, "busy caret toggles to animate the blink");
-  assertEquals(repaints, 0, "busy repaint is owned by the refresh timer");
-  assertEquals(blinking, true);
+  assertEquals(toggles, 0, "busy caret never toggles");
+  assertEquals(shows, 0);
+  assertEquals(repaints, 0);
+  assertEquals(blinking, false);
 
   blinking = advanceEditorCaret(editor, true, blinking, () => repaints++);
-  assertEquals(toggles, 2);
+  assertEquals(toggles, 0);
   assertEquals(repaints, 0);
 });
 

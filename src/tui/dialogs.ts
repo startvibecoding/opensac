@@ -7,6 +7,7 @@
 // and session APIs, and applies the change to the live session. None of them is
 // a status display.
 
+import { validateThinkingLevel } from "../agentruntime/session_options.ts";
 import { type AllowConfig } from "../config/allow.ts";
 import { isProjectDir, type Settings } from "../config/settings.ts";
 import {
@@ -23,6 +24,10 @@ import {
   type TUISettingsReadScope,
   type TUISettingsWriteScope,
 } from "./service.ts";
+import {
+  sessionExecutionBadge,
+  sessionExecutionNotice,
+} from "./session_commands.ts";
 
 /** The session surface a dialog may read and mutate. */
 export interface DialogHost {
@@ -30,6 +35,7 @@ export interface DialogHost {
   readonly workDir: string;
   readonly providerName: string;
   readonly modelID: string;
+  readonly thinkingLevel: string;
   readonly allow: AllowConfig;
   currentSessionID(): string;
   /**
@@ -39,6 +45,8 @@ export interface DialogHost {
   listModels(providerName: string): Array<{ id: string; name: string }>;
   /** Applies a new provider/model binding to the live session. */
   applyModel(providerName: string, modelID: string): void;
+  /** Applies a thinking level to the live session (validates via Runtime). */
+  applyThinkingLevel(level: string): Promise<void>;
   /** Loads one settings document through the Core-owned service. */
   loadSettings(scope?: TUISettingsReadScope): Promise<Settings>;
   /** Applies one sparse settings patch through the Core-owned service. */
@@ -66,117 +74,116 @@ export interface DialogHost {
   deleteSession(id: string): Promise<void>;
 }
 
-// --- /model -----------------------------------------------------------------
+// --- /model and /defaultModel ----------------------------------------------
 
-/** The `/model` switcher: filter and select a model ID. */
-export class ModelDialog implements DialogController {
-  #host: DialogHost;
-  #dialog: Dialog;
+/** The seven thinking levels supported by provider requests. */
+export const THINKING_LEVELS = [
+  "off",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+] as const;
 
-  constructor(host: DialogHost, dialog: Dialog) {
-    this.#host = host;
-    this.#dialog = dialog;
-  }
-
-  page(): DialogPage {
-    const models = this.#host.listModels(this.#host.providerName);
-    return {
-      title: this.#host.translator.text("dialog.model.title"),
-      search: true,
-      items: models.map(({ id }) => ({
-        label: id,
-        value: id,
-        current: id === this.#host.modelID,
-      })),
-      hint: this.#host.translator.text("dialog.model.hint"),
-    };
-  }
-
-  select(value: string): void {
-    const tr = this.#host.translator;
-    const model = this.#host
-      .listModels(this.#host.providerName)
-      .find((entry) => entry.id === value);
-    this.#host.applyModel(this.#host.providerName, value);
-    this.#dialog.close(
-      tr.text("commands.model.switched", model?.name ?? value, value),
-    );
-  }
-
-  submit(): void {}
-  key(): void {}
-
-  back(): void {
-    this.#dialog.close();
-  }
-}
-
-// --- /defaultModel ----------------------------------------------------------
-
-/** The `/defaultModel` two-step picker: provider, then model, then persist. */
-/** The Core-owned projections one default-model dialog renders. */
-export interface DefaultModelDialogData {
+/** The Core-owned projections the shared model picker renders. */
+export interface ModelPickerDialogData {
   catalog: TUIProviderCatalogEntry[];
+  /** Current live session binding. */
+  providerName: string;
+  modelID: string;
+  /** Persisted defaults (the target for /defaultModel). */
   defaultProvider: string;
   defaultModel: string;
 }
 
-export class DefaultModelDialog implements DialogController {
+export type ModelPickerTarget = "session" | "default";
+
+/**
+ * The one model picker shared by `/model` and `/defaultModel`: provider step,
+ * then model step. Confirming applies the pair to the live session and either
+ * leaves it in-process (`/model`) or persists it to the scoped settings
+ * (`/defaultModel`). A reasoning-capable model chains into `/think`; a
+ * non-reasoning model ends the flow after the model step.
+ */
+export class ModelPickerDialog implements DialogController {
   #host: DialogHost;
   #dialog: Dialog;
+  #target: ModelPickerTarget;
   #scope: TUISettingsWriteScope;
   #view: "provider" | "model" = "provider";
   #providerID = "";
   #error = "";
   #catalog: TUIProviderCatalogEntry[];
+  #providerName: string;
+  #modelID: string;
   #defaultProvider: string;
   #defaultModel: string;
 
   constructor(
     host: DialogHost,
     dialog: Dialog,
-    scope: string,
-    data: DefaultModelDialogData,
+    target: ModelPickerTarget,
+    data: ModelPickerDialogData,
+    scope: string = "",
   ) {
     this.#host = host;
     this.#dialog = dialog;
+    this.#target = target;
     this.#scope = scope === "project" ? "project" : "global";
     this.#catalog = data.catalog;
+    this.#providerName = data.providerName;
+    this.#modelID = data.modelID;
     this.#defaultProvider = data.defaultProvider;
     this.#defaultModel = data.defaultModel;
   }
 
   page(): DialogPage {
     const tr = this.#host.translator;
+    const isDefault = this.#target === "default";
     if (this.#view === "provider") {
       return {
-        title: tr.text("dialog.default_model.title", this.#scope),
+        title: isDefault
+          ? tr.text("dialog.default_model.title", this.#scope)
+          : tr.text("dialog.model.title"),
         search: true,
         items: this.#catalog.map((entry) => ({
           label: entry.id,
           description: this.#providerDescription(entry),
           value: entry.id,
-          current: entry.id === this.#defaultProvider,
+          current:
+            entry.id ===
+            (isDefault ? this.#defaultProvider : this.#providerName),
         })),
-        hint: tr.text("dialog.default_model.provider_hint"),
+        hint: tr.text(
+          isDefault
+            ? "dialog.default_model.provider_hint"
+            : "dialog.model.provider_hint",
+        ),
         error: this.#error,
       };
     }
     const models =
       this.#catalog.find((entry) => entry.id === this.#providerID)?.models ??
       [];
+    const title = isDefault
+      ? `${tr.text(
+          "dialog.default_model.title",
+          this.#scope,
+        )} · ${this.#providerID}`
+      : `${tr.text("dialog.model.title")} · ${this.#providerID}`;
     return {
-      title: `${tr.text(
-        "dialog.default_model.title",
-        this.#scope,
-      )} · ${this.#providerID}`,
+      title,
       search: true,
       items: models.map(({ id }) => ({
         label: id,
         value: id,
-        current: id === this.#defaultModel,
+        current: id === (isDefault ? this.#defaultModel : this.#modelID),
       })),
-      hint: tr.text("dialog.default_model.model_hint"),
+      hint: tr.text(
+        isDefault ? "dialog.default_model.model_hint" : "dialog.model.hint",
+      ),
       error: this.#error,
     };
   }
@@ -194,12 +201,12 @@ export class DefaultModelDialog implements DialogController {
       this.#dialog.resetCursor();
       return;
     }
-    void this.#save(value);
+    void this.#confirm(value);
   }
 
-  async #save(modelID: string): Promise<void> {
+  async #confirm(modelID: string): Promise<void> {
     const tr = this.#host.translator;
-    // Validate the pair through the Core-owned factory before persisting.
+    const isDefault = this.#target === "default";
     try {
       await this.#host.validateProviderModel(this.#providerID, modelID);
     } catch (err) {
@@ -210,31 +217,43 @@ export class DefaultModelDialog implements DialogController {
       this.#host.requestRender();
       return;
     }
-    try {
-      // Sparse settings edits go through the service (global or project).
-      await this.#host.saveSettings(this.#scope, {
-        defaultProvider: this.#providerID,
-        defaultModel: modelID,
-      });
-    } catch (err) {
-      this.#error = tr.text(
-        "dialog.default_model.save_failed",
-        (err as Error).message,
-      );
-      this.#host.requestRender();
-      return;
+    if (isDefault) {
+      try {
+        await this.#host.saveSettings(this.#scope, {
+          defaultProvider: this.#providerID,
+          defaultModel: modelID,
+        });
+      } catch (err) {
+        this.#error = tr.text(
+          "dialog.default_model.save_failed",
+          (err as Error).message,
+        );
+        this.#host.requestRender();
+        return;
+      }
+      this.#defaultProvider = this.#providerID;
+      this.#defaultModel = modelID;
+    } else {
+      this.#providerName = this.#providerID;
+      this.#modelID = modelID;
     }
-    this.#defaultProvider = this.#providerID;
-    this.#defaultModel = modelID;
     this.#host.applyModel(this.#providerID, modelID);
-    this.#dialog.close(
-      tr.text(
-        "dialog.default_model.saved",
-        this.#scope,
-        this.#providerID,
-        modelID,
-      ),
-    );
+    const model = this.#catalog
+      .find((entry) => entry.id === this.#providerID)
+      ?.models.find((entry) => entry.id === modelID);
+    const message = isDefault
+      ? tr.text(
+          "dialog.default_model.saved",
+          this.#providerID,
+          modelID,
+          this.#scope,
+        )
+      : tr.text("dialog.model.session_switched", this.#providerID, modelID);
+    if (model?.reasoning === true) {
+      this.#dialog.close(message, false, "think", isDefault ? this.#scope : "");
+    } else {
+      this.#dialog.close(message);
+    }
     this.#host.requestRender();
   }
 
@@ -248,6 +267,137 @@ export class DefaultModelDialog implements DialogController {
       this.#dialog.resetCursor();
       return;
     }
+    this.#dialog.close();
+  }
+}
+
+/** Backwards-compatible `/model` entry over the shared picker. */
+export class ModelDialog extends ModelPickerDialog {
+  constructor(host: DialogHost, dialog: Dialog, data?: ModelPickerDialogData) {
+    const fallback: ModelPickerDialogData = data ?? {
+      catalog: [
+        {
+          id: host.providerName,
+          configured: true,
+          isDefault: true,
+          api: "",
+          baseUrl: "",
+          modelCount: host.listModels(host.providerName).length,
+          models: host.listModels(host.providerName),
+        },
+      ],
+      providerName: host.providerName,
+      modelID: host.modelID,
+      defaultProvider: host.providerName,
+      defaultModel: host.modelID,
+    };
+    super(host, dialog, "session", fallback, "");
+  }
+}
+
+/** The Core-owned projections one default-model dialog renders. */
+export interface DefaultModelDialogData {
+  catalog: TUIProviderCatalogEntry[];
+  defaultProvider: string;
+  defaultModel: string;
+}
+
+/** Backwards-compatible `/defaultModel` entry over the shared picker. */
+export class DefaultModelDialog extends ModelPickerDialog {
+  constructor(
+    host: DialogHost,
+    dialog: Dialog,
+    scope: string,
+    data: DefaultModelDialogData,
+  ) {
+    super(
+      host,
+      dialog,
+      "default",
+      {
+        catalog: data.catalog,
+        providerName: data.defaultProvider,
+        modelID: data.defaultModel,
+        defaultProvider: data.defaultProvider,
+        defaultModel: data.defaultModel,
+      },
+      scope,
+    );
+  }
+}
+
+// --- /think -----------------------------------------------------------------
+
+/** The `/think` thinking-level selector, also chained after model changes. */
+export interface ThinkDialogData {
+  current: string;
+  /** Settings scope to persist into; empty keeps the level in-process. */
+  persistScope: "" | TUISettingsWriteScope;
+}
+
+export class ThinkDialog implements DialogController {
+  #host: DialogHost;
+  #dialog: Dialog;
+  #current: string;
+  #persistScope: "" | TUISettingsWriteScope;
+  #error = "";
+
+  constructor(host: DialogHost, dialog: Dialog, data: ThinkDialogData) {
+    this.#host = host;
+    this.#dialog = dialog;
+    this.#current = data.current;
+    this.#persistScope = data.persistScope;
+  }
+
+  page(): DialogPage {
+    const tr = this.#host.translator;
+    return {
+      title: tr.text("dialog.think.title"),
+      items: THINKING_LEVELS.map((level) => ({
+        label: level,
+        value: level,
+        current: level === this.#current,
+      })),
+      hint: tr.text("dialog.think.hint"),
+      error: this.#error,
+    };
+  }
+
+  select(value: string): void {
+    void this.#apply(value);
+  }
+
+  async #apply(level: string): Promise<void> {
+    const tr = this.#host.translator;
+    try {
+      validateThinkingLevel(level);
+      await this.#host.applyThinkingLevel(level);
+      if (this.#persistScope !== "") {
+        await this.#host.saveSettings(this.#persistScope, {
+          defaultThinkingLevel: level,
+        });
+      }
+    } catch (err) {
+      this.#error = tr.text(
+        "commands.thinking_level.failed",
+        (err as Error).message,
+      );
+      this.#host.requestRender();
+      return;
+    }
+    this.#current = level;
+    this.#dialog.close(
+      tr.text("commands.thinking_level.switched", level.toUpperCase()),
+    );
+    this.#host.requestRender();
+  }
+
+  submit(): void {}
+  key(): void {}
+
+  back(): void {
+    // Esc at the chained thinking step keeps the model change and skips the
+    // thinking-level change. Standalone /think likewise closes unchanged.
     this.#dialog.close();
   }
 }
@@ -394,6 +544,10 @@ export class SessionsDialog implements DialogController {
     this.#host = host;
     this.#dialog = dialog;
     this.#items = items;
+    const currentIndex = items.findIndex(
+      (entry) => entry.sessionId === host.currentSessionID(),
+    );
+    if (currentIndex >= 0) dialog.setCursor(currentIndex, items.length);
   }
 
   page(): DialogPage {
@@ -401,13 +555,16 @@ export class SessionsDialog implements DialogController {
     const currentID = this.#host.currentSessionID();
     const now = new Date();
     const items: DialogItem[] = this.#items.map((detail) => {
+      const title = (detail.title ?? "").trim().replace(/\s+/g, " ");
       const preview = detail.preview.trim().replace(/\s+/g, " ");
+      const label = title !== "" ? title : preview;
+      const badge = sessionExecutionBadge(detail.execution?.state, tr);
       return {
         label: `${detail.sessionId}  ${detail.messageCount} msgs  ${formatAge(
           detail.modTime,
           now,
           tr,
-        )}${preview === "" ? "" : `  ${preview}`}`,
+        )}${badge === "" ? "" : `  ${badge}`}${label === "" ? "" : `  ${label}`}`,
         value: `session:${detail.sessionId}`,
         current: detail.sessionId === currentID,
       };
@@ -438,11 +595,13 @@ export class SessionsDialog implements DialogController {
     }
     try {
       await this.#host.switchSession(detail);
+      const notice = sessionExecutionNotice(detail.execution, tr);
       this.#dialog.close(
-        tr.text("sessions.switched", detail.sessionId, detail.messageCount),
+        tr.text("sessions.switched", detail.sessionId, detail.messageCount) +
+          (notice === "" ? "" : `\n${notice}`),
       );
     } catch (err) {
-      this.#error = tr.text("sessions.error_listing", (err as Error).message);
+      this.#error = (err as Error).message;
     }
   }
 

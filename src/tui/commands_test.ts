@@ -46,12 +46,29 @@ function host(overrides: Partial<CommandHost> = {}): {
       calls.push(`activateSkill:${name}`);
       return Promise.resolve(`activated ${name}`);
     },
-    listMCPServers() {
-      return "mcps";
+    openMCPMgr(scope): Promise<CommandResult> {
+      calls.push(`openMCPMgr:${scope}`);
+      return Promise.resolve({});
     },
-    initMCPConfig(scope): CommandResult {
-      calls.push(`initMCP:${scope}`);
-      return { message: `mcp ${scope}` };
+    openPluginMgrDialog(): Promise<CommandResult> {
+      calls.push("openPluginMgrDialog");
+      return Promise.resolve({});
+    },
+    installPlugin(source): Promise<CommandResult> {
+      calls.push(`installPlugin:${source}`);
+      return Promise.resolve({ message: `installed ${source}` });
+    },
+    removePlugin(id): Promise<CommandResult> {
+      calls.push(`removePlugin:${id}`);
+      return Promise.resolve({ message: `removed ${id}` });
+    },
+    openThinkDialog(): Promise<CommandResult> {
+      calls.push("openThinkDialog");
+      return Promise.resolve({});
+    },
+    setThinkingLevel(level): Promise<CommandResult> {
+      calls.push(`setThinkingLevel:${level}`);
+      return Promise.resolve({ message: `think ${level}` });
     },
     listExperts() {
       return Promise.resolve("experts");
@@ -278,6 +295,37 @@ test("/model delegates to the host", async () => {
   assertEquals(calls, ["setModel:gpt"]);
 });
 
+test("/think opens the selector or applies an explicit level", async () => {
+  const { host: h, calls } = host();
+  await dispatchCommand("/think", h);
+  await dispatchCommand("/think xhigh", h);
+  assertEquals(calls, ["openThinkDialog", "setThinkingLevel:xhigh"]);
+  const busy = host({ running: true });
+  const refused = await dispatchCommand("/think", busy.host);
+  assertEquals(refused.error, true);
+  // The argument form still works while running.
+  const arg = host({ running: true });
+  await dispatchCommand("/think low", arg.host);
+  assertEquals(arg.calls, ["setThinkingLevel:low"]);
+});
+
+test("/mcpmgr opens the MCP manager for the requested scope", async () => {
+  const { host: h, calls } = host();
+  await dispatchCommand("/mcpmgr", h);
+  await dispatchCommand("/mcpmgr global", h);
+  await dispatchCommand("/mcpmgr project", h);
+  assertEquals(calls, [
+    "openMCPMgr:project",
+    "openMCPMgr:global",
+    "openMCPMgr:project",
+  ]);
+  const bad = await dispatchCommand("/mcpmgr nope", h);
+  assertEquals(bad.error, true);
+  // The old MCP commands are gone.
+  assertEquals((await dispatchCommand("/mcps", h)).error, true);
+  assertEquals((await dispatchCommand("/init_mcp", h)).error, true);
+});
+
 test("/clear and /compact route to the host", async () => {
   const { host: h, calls } = host();
   await dispatchCommand("/clear", h);
@@ -312,6 +360,30 @@ test("skill manager commands open the merged panel", async () => {
   const busy = host({ running: true });
   const result = await dispatchCommand("/skillmgr", busy.host);
   assertEquals(result.error, true);
+});
+
+test("/plugin opens the manager panel and installs/removes by subcommand", async () => {
+  const { host: h, calls } = host();
+  await dispatchCommand("/plugin", h);
+  await dispatchCommand("/plugin list", h);
+  await dispatchCommand("/plugins", h);
+  await dispatchCommand("/pluginmgr", h);
+  await dispatchCommand("/plugin install ./my plugin", h);
+  await dispatchCommand("/plugin remove acme.demo", h);
+  assertEquals(calls, [
+    "openPluginMgrDialog",
+    "openPluginMgrDialog",
+    "openPluginMgrDialog",
+    "openPluginMgrDialog",
+    "installPlugin:./my plugin",
+    "removePlugin:acme.demo",
+  ]);
+  assertEquals((await dispatchCommand("/plugin install", h)).error, true);
+  assertEquals((await dispatchCommand("/plugin remove", h)).error, true);
+  assertEquals((await dispatchCommand("/plugin bogus", h)).error, true);
+  // Opening the manager panel is refused while a run is active.
+  const busy = host({ running: true });
+  assertEquals((await dispatchCommand("/plugin", busy.host)).error, true);
 });
 
 test("expert and session subcommands route correctly", async () => {
@@ -394,6 +466,9 @@ test("dialog commands refuse to open while running", async () => {
 test("help text lists commands and shortcuts", () => {
   const text = helpText(new Translator("en"));
   assertStringIncludes(text, "/mode");
+  assertStringIncludes(text, "/think");
+  assertStringIncludes(text, "/mcpmgr");
+  assertStringIncludes(text, "/plugin");
   assertStringIncludes(text, "Keyboard shortcuts");
   assertStringIncludes(text, "Ctrl+O");
 });

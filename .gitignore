@@ -1,5 +1,8 @@
 coverage/
 
+# Local source-development profile fallback (no HOME/XDG state dir).
+.opensac-dev/
+
 # Leftover rule file from the Go source project this was ported from; it is
 # user-local context, not part of the OpenSAC tree.
 .mothx/

@@ -102,11 +102,7 @@ export class RecoveryDAO {
   listOpenTurns(executor: DB, sessionId: string): OpenTurnRecord[] {
     return queryAll<Record<string, unknown>>(
       executor,
-      `SELECT t.id AS id, t.intent_id AS intentId,
-        COALESCE((SELECT json_extract(e.data, '$.runId') FROM entries e
-          WHERE e.session_id = t.session_id AND e.type = 'turn_start'
-          AND json_extract(e.data, '$.turnId') = t.id
-          ORDER BY e.seq DESC LIMIT 1), '') AS runId
+      `SELECT t.id AS id, t.intent_id AS intentId, t.run_id AS runId
        FROM conversation_turns AS t
        WHERE t.session_id = ? AND t.status = ?
        ORDER BY t.start_seq`,

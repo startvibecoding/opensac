@@ -28,6 +28,9 @@ export interface Provider {
 
   /** Returns a model by ID, or undefined if not found. */
   getModel(id: string): ModelInfo | undefined;
+
+  /** Reports whether this provider supports native conversation titles. */
+  supportsNativeTitle?(): boolean;
 }
 
 /** ChatParams holds parameters for a chat request. */
@@ -40,6 +43,8 @@ export interface ChatParams {
   modelId: string;
   /** Aborted to cancel the request. */
   abort?: AbortSignal;
+  /** Requests an in-band conversation title from endpoints that support it. */
+  titleEnabled?: boolean;
 }
 
 /** ThinkingLevel represents the thinking/reasoning level. */
@@ -80,6 +85,8 @@ export interface StreamEvent {
   retryMaxAttempts?: number;
   retryAfterMs?: number;
   attachments?: Attachment[];
+  /** Provider-generated conversation title reported on streamDone. */
+  title?: string;
 }
 
 /**

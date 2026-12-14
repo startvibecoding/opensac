@@ -18,6 +18,7 @@ import {
   parseDelegateParams,
   parseEnvUpdateParams,
   parseEsmCommandParams,
+  parseMCPReloadParams,
   parseEventParams,
   parseExpertParams,
   parseForkParams,
@@ -196,6 +197,14 @@ export class CoreRuntimeDispatcher {
         const input = parseSessionIdParams(params);
         if (input === undefined) throw invalidParams();
         return await this.#host.sessionCapabilities(input);
+      }
+      case CORE_RUNTIME_METHODS.mcpReload: {
+        const input = parseMCPReloadParams(params);
+        if (input === undefined) throw invalidParams();
+        if (this.#host.reloadMCP === undefined) {
+          throw new Error("Core MCP reload is unavailable");
+        }
+        return await this.#host.reloadMCP(input);
       }
       case CORE_RUNTIME_METHODS.inputPrepare: {
         const input = parsePrepareParams(params);

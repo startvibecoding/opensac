@@ -23,6 +23,8 @@ import * as path from "../compat/path.ts";
 import {
   BindingDAO,
   type Database,
+  type SessionRecord,
+  SessionContentStateDAO,
   SessionDAO,
   StatsDAO,
   type Tx,
@@ -95,6 +97,15 @@ import {
   SessionModifiedError,
 } from "./session_errors.ts";
 import { currentVersion } from "./store.ts";
+import {
+  appendSessionContentTx,
+  currentSessionLeafTx,
+  readCommittedSessionContent,
+} from "./content_repository.ts";
+import {
+  readSessionContentFile,
+  removeSessionContent,
+} from "./content_store.ts";
 
 /** Current persisted session entry-format version (owned by `store.ts`). */
 export { currentVersion };
@@ -442,6 +453,15 @@ export class Manager {
     for (let i = this.entries.length - 1; i >= 0; i--) {
       const entry = this.entries[i];
       if (entry.type === entryModelChange) return entry as ModelChangeEntry;
+    }
+    return null;
+  }
+
+  /** Returns the newest session title entry, or null when untitled. */
+  getLatestSessionInfo(): SessionInfoEntry | null {
+    for (let i = this.entries.length - 1; i >= 0; i--) {
+      const entry = this.entries[i];
+      if (entry.type === entrySessionInfo) return entry as SessionInfoEntry;
     }
     return null;
   }
@@ -981,18 +1001,17 @@ export class Manager {
     const meta = getEntryMetadata(entry);
     const data = JSON.stringify(entry);
 
+    const mainSession = !this.subAgent;
+    const sessionDir = path.dirname(dbPath);
     this.withDB((db) => {
       db.runInTx((tx) => {
         const dao = new SessionDAO(null);
-        validateRuntimeLeaseTx(tx, path.dirname(dbPath), sessionID);
+        validateRuntimeLeaseTx(tx, sessionDir, sessionID);
 
         if (meta.type !== entrySession) {
-          const currentLeaf = dao.currentLeaf(
-            tx,
-            this.tableEntries(),
-            sessionID,
-            entrySession,
-          );
+          const currentLeaf = mainSession
+            ? currentSessionLeafTx(tx, sessionID)
+            : dao.currentLeaf(tx, this.tableEntries(), sessionID, entrySession);
           const expectedLeaf = meta.parentID ?? "";
           if (currentLeaf !== expectedLeaf) {
             throw new SessionModifiedError(
@@ -1031,16 +1050,28 @@ export class Manager {
           }
         }
 
-        dao.insertEntry(
-          tx,
-          this.tableEntries(),
-          sessionID,
-          meta.id,
-          meta.type,
-          meta.parentID,
-          meta.timestamp.toISOString(),
-          data,
-        );
+        if (mainSession) {
+          appendSessionContentTx(tx, sessionDir, sessionID, [
+            {
+              id: meta.id,
+              type: meta.type,
+              parentId: meta.parentID,
+              timestamp: meta.timestamp.toISOString(),
+              data,
+            },
+          ]);
+        } else {
+          dao.insertEntry(
+            tx,
+            this.tableEntries(),
+            sessionID,
+            meta.id,
+            meta.type,
+            meta.parentID,
+            meta.timestamp.toISOString(),
+            data,
+          );
+        }
       });
     });
   }
@@ -1054,17 +1085,16 @@ export class Manager {
     if (batch.length === 0) return;
     const { dbPath, sessionID } = this.resolveEntryWriteTarget();
     const rows = batch.map((entry) => JSON.stringify(entry));
+    const mainSession = !this.subAgent;
+    const sessionDir = path.dirname(dbPath);
 
     this.withDB((db) => {
       db.runInTx((tx) => {
         const dao = new SessionDAO(null);
-        validateRuntimeLeaseTx(tx, path.dirname(dbPath), sessionID);
-        const currentLeaf = dao.currentLeaf(
-          tx,
-          this.tableEntries(),
-          sessionID,
-          entrySession,
-        );
+        validateRuntimeLeaseTx(tx, sessionDir, sessionID);
+        const currentLeaf = mainSession
+          ? currentSessionLeafTx(tx, sessionID)
+          : dao.currentLeaf(tx, this.tableEntries(), sessionID, entrySession);
         const expectedLeaf = batch[0].parentId ?? "";
         if (currentLeaf !== expectedLeaf) {
           throw new SessionModifiedError(
@@ -1072,6 +1102,21 @@ export class Manager {
               currentLeaf,
             )}; reopen the session before writing`,
           );
+        }
+        if (mainSession) {
+          appendSessionContentTx(
+            tx,
+            sessionDir,
+            sessionID,
+            batch.map((entry, index) => ({
+              id: entry.id,
+              type: entryMessage,
+              parentId: entry.parentId,
+              timestamp: entry.timestamp.toISOString(),
+              data: rows[index],
+            })),
+          );
+          return;
         }
         for (let i = 0; i < batch.length; i++) {
           dao.insertEntry(
@@ -1129,7 +1174,13 @@ export class Manager {
       };
       this.cwd = record.cwd;
 
-      const records = dao.entries(this.tableEntries(), sessionID);
+      const records = this.subAgent
+        ? dao.entries(this.tableEntries(), sessionID)
+        : (readCommittedSessionContent(
+            db.db!,
+            path.dirname(resolveDBPath(this.file)),
+            sessionID,
+          ) ?? dao.entries(this.tableEntries(), sessionID));
       let corruptRows = 0;
       for (const row of records) {
         if (row.type === entrySession) continue;
@@ -1463,13 +1514,68 @@ export function listAll(
   const options = buildListOptions(opts);
   const db = openExistingSessionDB(dir);
   if (db === null) return [];
-  const records = new SessionDAO(db.db).list({
-    search: options.search,
-    messagesOnly: options.messagesOnly,
-    limit: options.limit,
-    offset: options.offset,
-  });
-  return records.map((record) => sessionInfoFromRecord(dir, record));
+  const dao = new SessionDAO(db.db);
+  if (options.search === "") {
+    const records = dao.list({
+      search: "",
+      messagesOnly: options.messagesOnly,
+      limit: options.limit,
+      offset: options.offset,
+    });
+    return records.map((record) => sessionInfoFromRecord(dir, record));
+  }
+  // Content search reads the canonical per-session JSONL logs, so SQLite only
+  // supplies the metadata candidates and pagination happens after matching.
+  const records = dao
+    .list({ search: "", messagesOnly: options.messagesOnly })
+    .filter((record) =>
+      sessionRecordMatchesSearch(db, dir, record, options.search),
+    );
+  const start = options.offset > 0 ? options.offset : 0;
+  const end = options.limit > 0 ? start + options.limit : records.length;
+  return records
+    .slice(start, end)
+    .map((record) => sessionInfoFromRecord(dir, record));
+}
+
+function sessionRecordMatchesSearch(
+  db: Database,
+  sessionDir: string,
+  record: SessionRecord,
+  search: string,
+): boolean {
+  const needle = search.toLowerCase();
+  for (const value of [
+    record.id,
+    record.cwd,
+    record.channelType,
+    record.channelId,
+  ]) {
+    if (value.toLowerCase().includes(needle)) return true;
+  }
+  const conn = db.db!;
+  const contentDao = new SessionContentStateDAO(conn);
+  const display = contentDao.display(conn, record.id);
+  if (
+    display !== undefined &&
+    (display.title.toLowerCase().includes(needle) ||
+      display.preview.toLowerCase().includes(needle))
+  ) {
+    return true;
+  }
+  const state = contentDao.state(conn, record.id);
+  if (state !== undefined) {
+    try {
+      return readSessionContentFile(sessionDir, record.id, state.byteSize).some(
+        (entry) => entry.data.toLowerCase().includes(needle),
+      );
+    } catch {
+      return false;
+    }
+  }
+  return new SessionDAO(conn)
+    .simpleEntries(record.id)
+    .some((entry) => entry.data.toLowerCase().includes(needle));
 }
 
 function sessionInfoFromRecord(
@@ -1516,10 +1622,18 @@ export function countWithMessages(
   options.messagesOnly = true;
   const db = openExistingSessionDB(dir);
   if (db === null) return 0;
-  return new SessionDAO(db.db).count({
-    search: options.search,
-    messagesOnly: options.messagesOnly,
-  });
+  const dao = new SessionDAO(db.db);
+  if (options.search === "") {
+    return dao.count({
+      search: "",
+      messagesOnly: options.messagesOnly,
+    });
+  }
+  return dao
+    .list({ search: "", messagesOnly: options.messagesOnly })
+    .filter((record) =>
+      sessionRecordMatchesSearch(db, dir, record, options.search),
+    ).length;
 }
 
 /** Returns the total number of sessions. */
@@ -1553,11 +1667,8 @@ function buildSessionDetails(sessions: SessionInfo[]): SessionDetail[] {
   const db = cachedDB(dbPath);
 
   const ids: string[] = [];
-  const idPos = new Map<string, number>();
-  sessions.forEach((session, index) => {
-    const id = sessionFileID(session.path);
-    ids.push(id);
-    idPos.set(id, index);
+  sessions.forEach((session) => {
+    ids.push(sessionFileID(session.path));
   });
 
   const details: SessionDetail[] = sessions.map((session) => ({
@@ -1567,12 +1678,49 @@ function buildSessionDetails(sessions: SessionInfo[]): SessionDetail[] {
     preview: "",
   }));
 
-  const aggregates = new SessionDAO(db.db).detailAggregates(ids);
+  const contentDao = new SessionContentStateDAO(db.db!);
+  const states = new Map(
+    contentDao.states(db.db!, ids).map((state) => [state.sessionId, state]),
+  );
+  const displays = new Map(
+    contentDao
+      .displays(db.db!, ids)
+      .map((display) => [display.sessionId, display]),
+  );
+  const legacyIds = ids.filter((id) => !states.has(id));
+  const aggregates =
+    legacyIds.length > 0
+      ? new SessionDAO(db.db).detailAggregates(legacyIds)
+      : {
+          messageCounts: new Map<string, number>(),
+          firstMessages: new Map<string, string>(),
+          latestInfos: new Map<string, string>(),
+          latestEntryTimestamps: new Map<string, string>(),
+        };
 
-  for (const [sessionID, count] of aggregates.messageCounts) {
-    const idx = idPos.get(sessionID);
-    if (idx === undefined) continue;
-    details[idx].messageCount = count;
+  for (const detail of details) {
+    const sessionID = detail.id;
+    const state = states.get(sessionID);
+    if (state !== undefined) {
+      detail.messageCount = state.messageCount;
+      const display = displays.get(sessionID);
+      if (display !== undefined) {
+        detail.preview = display.preview;
+        detail.name = display.title;
+      }
+      if (state.latestTimestamp !== "") {
+        const latest = parseSessionTimestamp(state.latestTimestamp);
+        if (
+          !isNaN(latest.getTime()) &&
+          latest.getTime() > detail.modTime.getTime()
+        ) {
+          detail.modTime = latest;
+        }
+      }
+      continue;
+    }
+    const count = aggregates.messageCounts.get(sessionID);
+    if (count !== undefined) detail.messageCount = count;
     const data = aggregates.firstMessages.get(sessionID);
     if (data !== undefined && data !== "") {
       try {
@@ -1592,38 +1740,31 @@ function buildSessionDetails(sessions: SessionInfo[]): SessionDetail[] {
             }
           }
           if (text !== "") {
-            details[idx].preview = truncateWithSuffix(text, 60, "...");
+            detail.preview = truncateWithSuffix(text, 60, "...");
           }
         }
       } catch {
         // ignore malformed first message
       }
     }
-  }
-
-  for (const [sessionID, data] of aggregates.latestInfos) {
-    const idx = idPos.get(sessionID);
-    if (idx === undefined) continue;
-    try {
-      const entry = JSON.parse(data) as SessionInfoEntry;
-      details[idx].name = entry.name;
-    } catch {
-      // ignore malformed session-info entry
+    const infoData = aggregates.latestInfos.get(sessionID);
+    if (infoData !== undefined) {
+      try {
+        const entry = JSON.parse(infoData) as SessionInfoEntry;
+        detail.name = entry.name;
+      } catch {
+        // ignore malformed session-info entry
+      }
     }
-  }
-
-  // A session's modification time is its newest entry, not its creation row:
-  // `-c` and every "most recent session" surface must pick the conversation
-  // last used, which a freshly created but abandoned session is not. The
-  // creation timestamp stays the floor (an empty session was modified when
-  // it was created) and the identity path keeps embedding it.
-  for (const [sessionID, ts] of aggregates.latestEntryTimestamps) {
-    const idx = idPos.get(sessionID);
-    if (idx === undefined) continue;
-    const latest = parseSessionTimestamp(ts);
-    if (isNaN(latest.getTime())) continue;
-    if (latest.getTime() > details[idx].modTime.getTime()) {
-      details[idx].modTime = latest;
+    const ts = aggregates.latestEntryTimestamps.get(sessionID);
+    if (ts !== undefined) {
+      const latest = parseSessionTimestamp(ts);
+      if (
+        !isNaN(latest.getTime()) &&
+        latest.getTime() > detail.modTime.getTime()
+      ) {
+        detail.modTime = latest;
+      }
     }
   }
 
@@ -1660,6 +1801,9 @@ const sessionChildTables: string[] = [
   "response_turns",
   "session_channel_tool_generations",
   "session_channel_tools",
+  "session_event_projections",
+  "session_display_projection",
+  "session_content_state",
   "entries",
 ];
 
@@ -1777,6 +1921,7 @@ function deleteSessionWithMutationTarget(
     validateRuntimeLeaseBindingTx(tx, sessionDir, sessionID, "", "mutation");
     deleteSessionDataTx(tx, sessionID);
   });
+  removeSessionContent(sessionDir, sessionID);
   removeSessionHandle(cleanPath);
 }
 

@@ -30,6 +30,11 @@ import {
   type GitAccessSandbox,
   Level,
 } from "../sandbox/mod.ts";
+import {
+  CORE_INTERNAL_ENV_KEYS,
+  CORE_PID_ENV,
+  CORE_TOOL_DROP_ENV_KEYS,
+} from "../core/process_guard.ts";
 import { truncateString } from "../util/truncate.ts";
 import type { JobManager } from "./jobmanager.ts";
 import { createJobManager } from "./jobmanager.ts";
@@ -206,6 +211,7 @@ export class BashTool implements Tool, ExecutionTimeoutProvider {
         workDir,
         timeoutMs,
         envVars: this.executionEnvVars(),
+        dropEnv: [...CORE_TOOL_DROP_ENV_KEYS],
       };
       if (sb.level() === Level.Strict) {
         opts.readOnlyPaths = additionalDirs;
@@ -273,12 +279,17 @@ export class BashTool implements Tool, ExecutionTimeoutProvider {
     for (const [k, v] of Object.entries(envList(loadEnv()))) {
       vars[k] = v;
     }
+    for (const key of CORE_INTERNAL_ENV_KEYS) delete vars[key];
+    // Name the Core hosting this tool process so a descendant command cannot
+    // accidentally stop the Core that is running the agent.
+    vars[CORE_PID_ENV] = String(nodeRuntime.pid);
     this.#executionEnvVarsCache = vars;
     return vars;
   }
 
   baseEnv(): string[] {
     const obj = nodeRuntime.env.toObject();
+    for (const key of CORE_TOOL_DROP_ENV_KEYS) delete obj[key];
     for (const [k, v] of Object.entries(this.executionEnvVars())) {
       obj[k] = v;
     }
@@ -534,6 +545,9 @@ function spawnChild(
     args: spec.args,
     cwd: spec.cwd,
     env: spec.env ? envRecord(spec.env) : undefined,
+    // A sandbox/command spec supplies the complete environment; merging the
+    // parent back would re-add keys the spec deliberately dropped.
+    clearEnv: spec.env !== undefined,
     stdin: "null",
     stdout: "piped",
     stderr: "piped",

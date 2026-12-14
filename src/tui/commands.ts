@@ -47,8 +47,18 @@ export interface CommandHost {
   /** Opens the framed /skillmgr panel (merged /skills listing + activation). */
   openSkillMgrDialog(): Promise<CommandResult>;
   activateSkill(name: string): Promise<string>;
-  listMCPServers(): string;
-  initMCPConfig(scope: string, full: boolean, force: boolean): CommandResult;
+  /** Opens the framed /mcpmgr panel for one scope. */
+  openMCPMgr(scope: string): Promise<CommandResult>;
+  /** Opens the framed /plugin manager panel. */
+  openPluginMgrDialog(): Promise<CommandResult>;
+  /** Installs one plugin package / npm spec through the Core. */
+  installPlugin(source: string): Promise<CommandResult>;
+  /** Removes one installed plugin package through the Core. */
+  removePlugin(id: string): Promise<CommandResult>;
+  /** Opens the /think thinking-level selector. */
+  openThinkDialog(): Promise<CommandResult>;
+  /** Applies one validated thinking level directly (/think <level>). */
+  setThinkingLevel(level: string): Promise<CommandResult>;
   listExperts(): Promise<string>;
   /** Shows one expert bundle's full details (/expert show <id>). */
   showExpert(id: string): Promise<string>;
@@ -151,9 +161,11 @@ export async function dispatchCommand(
 
   if (command.startsWith("/skill:")) {
     const name = command.slice("/skill:".length);
-    return name === ""
-      ? openSkillMgr(host)
-      : { message: await host.activateSkill(name) };
+    if (name === "") return openSkillMgr(host);
+    if (host.running) {
+      return { message: tr.text("skillmgr.busy"), error: true };
+    }
+    return { message: await host.activateSkill(name) };
   }
 
   switch (command) {
@@ -172,6 +184,15 @@ export async function dispatchCommand(
         };
       }
       return host.openModelDialog();
+    case "/think":
+      if (parts.length > 1) return await host.setThinkingLevel(parts[1]);
+      if (host.running) {
+        return {
+          message: tr.text("commands.running_cannot_open", "/think"),
+          error: true,
+        };
+      }
+      return await host.openThinkDialog();
     case "/clear":
       host.clearConversation();
       return { message: tr.text("conversation.cleared") };
@@ -184,13 +205,17 @@ export async function dispatchCommand(
     case "/skills":
       return openSkillMgr(host);
     case "/skill":
-      return parts.length > 1
-        ? { message: await host.activateSkill(parts[1]) }
-        : openSkillMgr(host);
-    case "/mcps":
-      return { message: host.listMCPServers() };
-    case "/init_mcp":
-      return cmdInitMCP(host, parts);
+      if (parts.length <= 1) return openSkillMgr(host);
+      if (host.running) {
+        return { message: tr.text("skillmgr.busy"), error: true };
+      }
+      return { message: await host.activateSkill(parts[1]) };
+    case "/mcpmgr":
+      return await cmdMcpMgr(host, parts);
+    case "/plugin":
+    case "/plugins":
+    case "/pluginmgr":
+      return await cmdPlugin(host, parts);
     case "/expert":
       return await cmdExpert(host, parts);
     case "/sessions":
@@ -241,7 +266,16 @@ export async function dispatchCommand(
         };
       }
       return host.openSettingsDialog(parts[1]);
-    case "/defaultModel":
+    case "/defaultModel": {
+      if (
+        parts.length > 2 ||
+        (parts.length === 2 && parts[1] !== "project" && parts[1] !== "global")
+      ) {
+        return {
+          message: tr.text("commands.usage", "/defaultModel [project|global]"),
+          error: true,
+        };
+      }
       if (host.running) {
         return {
           message: tr.text("commands.running_cannot_open", "/defaultModel"),
@@ -249,6 +283,7 @@ export async function dispatchCommand(
         };
       }
       return await host.setDefaultModel(parts);
+    }
     case "/tuilang":
       if (parts.length === 1) return host.openTuiLangDialog();
       return host.tuiLang(parts);
@@ -321,17 +356,55 @@ async function cmdModel(
   };
 }
 
-function cmdInitMCP(host: CommandHost, parts: string[]): CommandResult {
-  let scope = "project";
-  let full = false;
-  let force = false;
-  for (const p of parts.slice(1)) {
-    if (p === "global" || p === "project") scope = p;
-    else if (p === "full") full = true;
-    else if (p === "basic") full = false;
-    else if (p === "--force") force = true;
+async function cmdPlugin(
+  host: CommandHost,
+  parts: string[],
+): Promise<CommandResult> {
+  const tr = host.translator;
+  const usage = "/plugin [list|install <source>|remove <id>]";
+  const sub = parts[1] ?? "";
+  if (sub === "" || sub === "list") {
+    if (host.running) {
+      return {
+        message: tr.text("commands.running_cannot_open", "/plugin"),
+        error: true,
+      };
+    }
+    return await host.openPluginMgrDialog();
   }
-  return host.initMCPConfig(scope, full, force);
+  if (sub === "install") {
+    const source = parts.slice(2).join(" ").trim();
+    if (source === "") {
+      return { message: tr.text("commands.usage", usage), error: true };
+    }
+    return await host.installPlugin(source);
+  }
+  if (sub === "remove") {
+    if (parts.length < 3) {
+      return { message: tr.text("commands.usage", usage), error: true };
+    }
+    return await host.removePlugin(parts[2]);
+  }
+  return { message: tr.text("commands.usage", usage), error: true };
+}
+
+async function cmdMcpMgr(
+  host: CommandHost,
+  parts: string[],
+): Promise<CommandResult> {
+  const tr = host.translator;
+  let scope = "project";
+  if (
+    parts.length > 2 ||
+    (parts.length === 2 && parts[1] !== "project" && parts[1] !== "global")
+  ) {
+    return {
+      message: tr.text("commands.usage", "/mcpmgr [project|global]"),
+      error: true,
+    };
+  }
+  if (parts.length === 2) scope = parts[1];
+  return await host.openMCPMgr(scope);
 }
 
 async function cmdExpert(

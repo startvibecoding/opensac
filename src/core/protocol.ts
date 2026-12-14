@@ -74,6 +74,15 @@ export interface CoreShutdownResult {
   ok: true;
 }
 
+/** Options accepted by `core.shutdown` and `CoreClient.shutdown`. */
+export interface CoreShutdownOptions {
+  /** Stop even while active runs are executing (cancels them). */
+  force?: boolean;
+}
+
+/** JSON-RPC error code returned when shutdown would interrupt active runs. */
+export const CORE_ERROR_ACTIVE_WORK = -32010;
+
 /** Capability and version information returned by the Core info method. */
 export interface CoreInfo {
   version: string;

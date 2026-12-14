@@ -422,9 +422,11 @@ export class BwrapSandbox implements GitAccessSandbox {
       for (const name of explicit.split(",")) passVars.add(name.trim());
     }
 
+    const dropped = new Set(opts.dropEnv ?? []);
     const env: string[] = [];
     for (const [name, value] of Object.entries(nodeRuntime.env.toObject())) {
-      if (passVars.has(name)) env.push(`${name}=${value}`);
+      if (passVars.has(name) && !dropped.has(name))
+        env.push(`${name}=${value}`);
     }
 
     for (const [k, v] of Object.entries(opts.envVars ?? {})) {

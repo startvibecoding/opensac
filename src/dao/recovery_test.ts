@@ -123,14 +123,10 @@ test("recovery DAO lists open turns with the run that opened them", () => {
       "2026-01-01T00:00:01Z",
       null,
     );
-    forkDAO.insertRawEntry(
-      db,
-      SESSION,
-      "entry-turn-1",
-      "turn_start",
-      null,
-      "2026-01-01T00:00:01Z",
-      `{"turnId":"turn-1","runId":"run-opened"}`,
+    db.run(
+      `UPDATE conversation_turns SET run_id = ? WHERE id = ?`,
+      "run-opened",
+      "turn-1",
     );
     forkDAO.insertTurn(
       db,
@@ -168,7 +164,7 @@ test("recovery DAO lists open turns with the run that opened them", () => {
     assertEquals(
       openTurns[1].runId,
       "",
-      "a turn without a turn_start entry reports no run",
+      "a turn without a persisted run identity reports no run",
     );
     assertEquals(dao.listOpenTurns(db, "missing"), []);
   } finally {

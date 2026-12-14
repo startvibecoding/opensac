@@ -516,7 +516,7 @@ test("session manager: stale batch is rejected without persistence", () => {
     assertEquals(
       countRows(
         sessionDir,
-        "SELECT COUNT(*) AS n FROM entries WHERE session_id = ?",
+        "SELECT COUNT(*) AS n FROM session_event_projections WHERE session_id = ?",
         "batch-stale-session",
       ),
       2,

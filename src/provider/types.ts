@@ -578,6 +578,12 @@ export interface StreamEvent {
   usage?: Usage;
   /** for STREAM_ERROR */
   error?: Error;
+  /**
+   * Provider-generated conversation title when the request opted in via
+   * ChatParams.titleEnabled and the endpoint supports the extension. Reported
+   * on STREAM_DONE; providers without native-title support leave it absent.
+   */
+  title?: string;
   /** for STREAM_DONE: "stop", "length", "toolUse", "error", "aborted" */
   stopReason?: string;
   /** for StreamRetry: current retry attempt number */
@@ -737,5 +743,11 @@ export interface ChatParams {
   modelId: string;
   /** aborted to abort the request */
   abort?: AbortSignal;
+  /**
+   * Requests an in-band conversation title from endpoints that support native
+   * title generation. Providers without the extension ignore it, so callers
+   * may set it unconditionally.
+   */
+  titleEnabled?: boolean;
   responseOptions?: ResponseOptions;
 }

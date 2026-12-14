@@ -67,14 +67,37 @@ export function commandArgumentSuggestionItems(value: string): SuggestItem[] {
         return argumentItems(cmd, ["plan", "agent", "yolo", "os"]);
       }
       break;
+    case "/think":
+      if (argIndex === 1) {
+        return argumentItems(cmd, [
+          "off",
+          "minimal",
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max",
+        ]);
+      }
+      break;
     case "/defaultModel":
       if (argIndex === 1) {
         return argumentItems(cmd, ["project", "global"]);
       }
       break;
+    case "/mcpmgr":
+      if (argIndex === 1) {
+        return argumentItems(cmd, ["project", "global"]);
+      }
+      break;
+    case "/plugin":
+      if (argIndex === 1) {
+        return argumentItems(cmd, ["list", "install", "remove"]);
+      }
+      break;
     case "/sessions":
       if (argIndex === 1) {
-        return argumentItems(cmd, ["ls", "set", "clear", "del"]);
+        return argumentItems(cmd, ["ls", "set", "clear", "del", "fork"]);
       }
       break;
     case "/expert":

@@ -22,6 +22,7 @@ import {
   type DurableRun,
   ExecutionRuntime,
   inspectSessionExecution,
+  inspectSessionExecutions,
   RUN_STATE_COMPLETED,
   RUN_STATE_FAILED,
   RUN_STATE_RUNNING,
@@ -452,6 +453,55 @@ test("reattachDurableRunPromotesRecoveryLeaseAndRegistersLocal", () => {
       );
     } finally {
       lease.release();
+    }
+  } finally {
+    closeDatabases();
+  }
+});
+
+test("inspectSessionExecutionsProjectsBatchAndMatchesSingleProjection", () => {
+  const sessionDir = runtime.makeTempDirSync({ prefix: "opensac-snapshot-" });
+  try {
+    initSession(sessionDir, "batch-idle");
+    initSession(sessionDir, "batch-orphan");
+    const now = new Date();
+    saveSessionRun(
+      sessionDir,
+      baseSessionRun({
+        id: "batch-orphan-run",
+        sessionId: "batch-orphan",
+        status: "running",
+        startedAt: now,
+        updatedAt: now,
+      }),
+    );
+    const ids = [
+      "batch-idle",
+      "batch-orphan",
+      "batch-missing",
+      "batch-idle",
+      "",
+    ];
+    const batch = inspectSessionExecutions(sessionDir, ids);
+    assertEquals(batch.size, 3);
+    assertEquals(batch.get("batch-idle")?.state, SESSION_EXECUTION_IDLE);
+    assertEquals(batch.get("batch-orphan")?.state, SESSION_EXECUTION_ORPHANED);
+    const missing = batch.get("batch-missing");
+    assert(
+      missing !== undefined,
+      "missing sessions project unknown, not absent",
+    );
+    assertEquals(missing!.sessionExists, false);
+    assert(
+      missing!.state !== SESSION_EXECUTION_IDLE,
+      "missing session must never be reported idle",
+    );
+    for (const id of ["batch-idle", "batch-orphan", "batch-missing"]) {
+      assertEquals(
+        batch.get(id),
+        inspectSessionExecution(sessionDir, id),
+        `batch projection for ${id} must match the single projection`,
+      );
     }
   } finally {
     closeDatabases();

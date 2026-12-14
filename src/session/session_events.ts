@@ -23,6 +23,8 @@ import {
   type MessageEntry,
 } from "./entry.ts";
 import { openExistingSessionDB, parseSessionTimestamp } from "./root_db.ts";
+import { readCommittedSessionContent } from "./content_repository.ts";
+import type { EntryRecord } from "../dao/conversation_turn.ts";
 import {
   applySequencedCompactionEntry,
   cloneMessage,
@@ -110,6 +112,19 @@ function resolveSessionDir(sessionDir: string): string {
 function openExisting(sessionDir: string): Database | null {
   const db = openExistingSessionDB(sessionDir);
   return db;
+}
+
+/**
+ * Returns the canonical content entries for a session, or null when a legacy
+ * SQLite fixture has no content-state row (read fallback only).
+ */
+function committedEntries(
+  db: Database,
+  sessionDir: string,
+  sessionId: string,
+): EntryRecord[] | null {
+  if (db.db === null) return null;
+  return readCommittedSessionContent(db.db, sessionDir, sessionId);
 }
 
 /** Loads persisted capabilities for a session, or null when unavailable. */
@@ -323,9 +338,19 @@ export function listSessionMessagesWithSeq(
   sessionId: string,
 ): SequencedMessage[] {
   if (sessionId === "") return [];
-  const db = openExisting(sessionDir);
+  const dir = resolveSessionDir(sessionDir);
+  const db = openExisting(dir);
   if (db === null) return [];
-  const records = new SessionDAO(db.db).messages(sessionId);
+  const content = committedEntries(db, dir, sessionId);
+  const records =
+    content === null
+      ? new SessionDAO(db.db).messages(sessionId)
+      : content.filter(
+          (record) =>
+            record.type === entryMessage ||
+            record.type === entryCompaction ||
+            record.type === entryContentOverride,
+        );
   // Content overrides are appended after their target message, so resolve them
   // up front; a single forward pass cannot see the override in time.
   const overrides = new Map<string, MessageEntry["message"]>();
@@ -398,14 +423,20 @@ export function listSessionMessagesAfter(
 ): SequencedMessage[] {
   if (sessionId === "") return [];
   const capped = limit <= 0 || limit > 500 ? 500 : limit;
-  const db = openExisting(sessionDir);
+  const dir = resolveSessionDir(sessionDir);
+  const db = openExisting(dir);
   if (db === null) return [];
+  const content = committedEntries(db, dir, sessionId);
+  const records =
+    content === null
+      ? new SessionDAO(db.db).messagesAfter(sessionId, afterSeq, capped)
+      : content
+          .filter(
+            (record) => record.type === entryMessage && record.seq > afterSeq,
+          )
+          .slice(0, capped);
   const messages: SequencedMessage[] = [];
-  for (const record of new SessionDAO(db.db).messagesAfter(
-    sessionId,
-    afterSeq,
-    capped,
-  )) {
+  for (const record of records) {
     if (record.data === "") continue;
     try {
       messages.push(decodeMessage(record));
@@ -424,13 +455,19 @@ export function listSessionMessagesLatest(
 ): SequencedMessage[] {
   if (sessionId === "") return [];
   const capped = limit <= 0 || limit > 500 ? 50 : limit;
-  const db = openExisting(sessionDir);
+  const dir = resolveSessionDir(sessionDir);
+  const db = openExisting(dir);
   if (db === null) return [];
+  const content = committedEntries(db, dir, sessionId);
+  const records =
+    content === null
+      ? new SessionDAO(db.db).messagesLatest(sessionId, capped)
+      : content
+          .filter((record) => record.type === entryMessage)
+          .slice(-capped)
+          .reverse();
   const messages: SequencedMessage[] = [];
-  for (const record of new SessionDAO(db.db).messagesLatest(
-    sessionId,
-    capped,
-  )) {
+  for (const record of records) {
     if (record.data === "") continue;
     try {
       messages.push(decodeMessage(record));
@@ -451,14 +488,21 @@ export function listSessionMessagesBefore(
 ): SequencedMessage[] {
   if (sessionId === "") return [];
   const capped = limit <= 0 || limit > 500 ? 50 : limit;
-  const db = openExisting(sessionDir);
+  const dir = resolveSessionDir(sessionDir);
+  const db = openExisting(dir);
   if (db === null) return [];
+  const content = committedEntries(db, dir, sessionId);
+  const records =
+    content === null
+      ? new SessionDAO(db.db).messagesBefore(sessionId, beforeSeq, capped)
+      : content
+          .filter(
+            (record) => record.type === entryMessage && record.seq < beforeSeq,
+          )
+          .slice(-capped)
+          .reverse();
   const messages: SequencedMessage[] = [];
-  for (const record of new SessionDAO(db.db).messagesBefore(
-    sessionId,
-    beforeSeq,
-    capped,
-  )) {
+  for (const record of records) {
     if (record.data === "") continue;
     try {
       messages.push(decodeMessage(record));

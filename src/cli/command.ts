@@ -45,6 +45,7 @@ import {
   type StatsCommandOptions,
 } from "./stats.ts";
 import { executeSpeedtestCommand } from "./speedtest.ts";
+import { enterCoreHostEnvironment } from "../core/process_guard.ts";
 import { current as currentVersion } from "../version/version.ts";
 
 type ParsedFlags = Record<string, unknown>;
@@ -247,13 +248,19 @@ export interface CoreCommandRunners {
   /** Runs the long-lived Core host and returns its lifecycle exit code. */
   start?: (version: string) => Promise<number>;
   /** Stops a running Core and reports the outcome. */
-  stop?: (version: string) => Promise<CoreStopOutcome>;
+  stop?: (
+    version: string,
+    options?: { force?: boolean },
+  ) => Promise<CoreStopOutcome>;
   /** Reports the registered Core state without starting anything. */
   status?: (version: string) => Promise<CoreStatusOutcome>;
   /** Starts (or reuses) the shared Core as a background process. */
   launch?: (version: string) => Promise<CoreStartOutcome>;
   /** Stops the running Core and starts a replacement. */
-  restart?: (version: string) => Promise<CoreRestartOutcome>;
+  restart?: (
+    version: string,
+    options?: { force?: boolean },
+  ) => Promise<CoreRestartOutcome>;
   /** Verifies that a client can pair with the running Core. */
   pair?: (
     version: string,
@@ -272,16 +279,38 @@ export function createCoreCommand(
   // Programmatic callers still control `CoreCommandOptions.version`, while a
   // child launched by a client keeps the identity that client expects.
   const coreVersion = nodeRuntime.env.get("OPENSAC_CORE_VERSION") ?? version;
+  const protocolPin = nodeRuntime.env.get("OPENSAC_CORE_PROTOCOL_VERSION");
+  const protocolVersion =
+    protocolPin === undefined ? undefined : Number(protocolPin);
   const start =
-    runners.start ?? (() => runCoreCommand({ version: coreVersion }));
+    runners.start ??
+    (async () => {
+      // The Core host claims this process: inherited launcher pins and the
+      // parent Core marker must not leak into tool commands it will spawn.
+      enterCoreHostEnvironment();
+      return await runCoreCommand({
+        version: coreVersion,
+        ...(protocolVersion === undefined ? {} : { protocolVersion }),
+      });
+    });
   const stop =
-    runners.stop ?? (() => stopCoreCommand({ version: coreVersion }));
+    runners.stop ??
+    ((_version, options) =>
+      stopCoreCommand({
+        version: coreVersion,
+        ...(options?.force === true ? { force: true } : {}),
+      }));
   const status =
     runners.status ?? (() => statusCoreCommand({ version: coreVersion }));
   const launch =
     runners.launch ?? (() => launchCoreCommand({ version: coreVersion }));
   const restart =
-    runners.restart ?? (() => restartCoreCommand({ version: coreVersion }));
+    runners.restart ??
+    ((_version, options) =>
+      restartCoreCommand({
+        version: coreVersion,
+        ...(options?.force === true ? { force: true } : {}),
+      }));
   const pair =
     runners.pair ??
     ((_v: string, options: CorePairRunOptions) =>
@@ -352,17 +381,30 @@ function createCoreStartCommand(
 
 /** Builds the `core restart` lifecycle subcommand. */
 function createCoreRestartCommand(
-  restart: (version: string) => Promise<CoreRestartOutcome>,
+  restart: (
+    version: string,
+    options?: { force?: boolean },
+  ) => Promise<CoreRestartOutcome>,
   version: string,
 ): Command {
   return new Command()
     .description("Restart the shared OpenSAC Core")
     .noExit()
     .option("--json", "Print one machine-readable JSON result")
+    .option(
+      "--force",
+      "Restart even when the running Core has active runs (cancels them)",
+    )
     .action((flags: ParsedFlags) =>
       runAndPrint(async () => {
         console.log(
-          formatCoreRestart(await restart(version), flags.json === true),
+          formatCoreRestart(
+            await restart(
+              version,
+              flags.force === true ? { force: true } : undefined,
+            ),
+            flags.json === true,
+          ),
         );
         return 0;
       }, "opensac core restart"),
@@ -566,18 +608,32 @@ function formatUptime(milliseconds: number): string {
 
 /** Builds the `core stop` lifecycle subcommand. */
 function createCoreStopCommand(
-  stop: (version: string) => Promise<CoreStopOutcome>,
+  stop: (
+    version: string,
+    options?: { force?: boolean },
+  ) => Promise<CoreStopOutcome>,
   version = currentVersion(),
 ): Command {
   return new Command()
     .description("Stop the running shared OpenSAC Core")
     .noExit()
-    .action(async () => {
-      await runAndPrint(async () => {
-        console.log(formatCoreStop(await stop(version)));
+    .option(
+      "--force",
+      "Stop even when the running Core has active runs (cancels them)",
+    )
+    .action((flags: ParsedFlags) =>
+      runAndPrint(async () => {
+        console.log(
+          formatCoreStop(
+            await stop(
+              version,
+              flags.force === true ? { force: true } : undefined,
+            ),
+          ),
+        );
         return 0;
-      }, "opensac core stop");
-    }) as unknown as Command;
+      }, "opensac core stop"),
+    ) as unknown as Command;
 }
 
 /** Builds the `doctor` subcommand. */

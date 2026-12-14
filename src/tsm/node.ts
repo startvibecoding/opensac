@@ -63,10 +63,14 @@ export class Node {
   url = "";
   /** Link/image title. */
   title = "";
+  /** Unmatched but valid emphasis opener (used by the streaming rewriter). */
+  openDelimiter = false;
 
   // Table fields
   /** True for header cells/rows. */
   isTableHeader = false;
+  /** Per-column alignment: "left", "center", "right", or "". */
+  align: string[] = [];
 
   // List fields
   /** Task list checkbox state. */

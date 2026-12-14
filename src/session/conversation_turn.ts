@@ -8,12 +8,16 @@
 
 import { type Tx } from "../dao/mod.ts";
 import { ConversationTurnDAO } from "../dao/mod.ts";
-import { entrySession, entryTurnEnd, entryTurnStart } from "./entry.ts";
+import { entryTurnEnd, entryTurnStart } from "./entry.ts";
 import { type TurnEndEntry, type TurnStartEntry } from "./entry.ts";
 import { generateID } from "./entry.ts";
 import { openRootDB, parseSessionTimestamp } from "./root_db.ts";
 import { getEntryMetadata } from "./replay.ts";
 import { validateRuntimeLeaseTx } from "./runtime_lock.ts";
+import {
+  appendSessionEntryTx,
+  currentSessionLeafTx,
+} from "./content_repository.ts";
 
 /** Raised when a turn cannot be closed because it is not open. */
 export class ConversationTurnNotOpenError extends Error {
@@ -60,22 +64,12 @@ export function appendTurnEntryTx(
   if (meta.id === "" || meta.type === "") {
     throw new Error("turn entry identity is required");
   }
-  const data = JSON.stringify(entry);
-  const parentPtr = parentId === "" ? null : parentId;
-  return new ConversationTurnDAO(null).appendEntry(tx, {
-    seq: 0,
-    sessionId,
-    id: meta.id,
-    type: meta.type,
-    parentId: parentPtr,
-    timestamp: meta.timestamp.toISOString(),
-    data,
-  });
+  return appendSessionEntryTx(tx, sessionId, entry, parentId);
 }
 
 /** Returns the current branch leaf, excluding the session header entry. */
 export function currentLeafTx(tx: Tx, sessionId: string): string {
-  return new ConversationTurnDAO(null).currentLeaf(tx, sessionId, entrySession);
+  return currentSessionLeafTx(tx, sessionId);
 }
 
 /** Atomically writes turn/start and its boundary row. */
@@ -149,6 +143,7 @@ export function startConversationTurnTx(tx: Tx, turn: ConversationTurn): void {
       id: turn.id,
       sessionId: turn.sessionId,
       intentId: turn.intentId,
+      runId: turn.runId,
       kind: "",
       status: "",
       startSeq: 0,
@@ -161,6 +156,7 @@ export function startConversationTurnTx(tx: Tx, turn: ConversationTurn): void {
       id: turn.id,
       sessionId: turn.sessionId,
       intentId: turn.intentId,
+      runId: turn.runId,
       kind,
       status: "open",
       startSeq,
@@ -228,6 +224,7 @@ export function scanConversationTurnRecord(record: {
   id: string;
   sessionId: string;
   intentId: string;
+  runId?: string;
   kind: string;
   status: string;
   startSeq: number;
@@ -239,7 +236,7 @@ export function scanConversationTurnRecord(record: {
     id: record.id,
     sessionId: record.sessionId,
     intentId: record.intentId,
-    runId: "",
+    runId: record.runId ?? "",
     attempt: 0,
     kind: record.kind,
     status: record.status,

@@ -1089,3 +1089,78 @@ test("core TUIService projects session.transcript and rejects a broken role", as
     "invalid transcript message role",
   );
 });
+
+test("core TUIService maps MCP reload onto the Core method", async () => {
+  const client = fakeClient({
+    "mcp.reload": {
+      reloadedSessions: ["session-1"],
+      failures: ["session-2: boom"],
+    },
+  });
+  const service = createCoreClientTUIService(client);
+  const result = await service.reloadMcp({
+    scope: "project",
+    sessionId: "session-1",
+    workDir: "/workspace/project",
+  });
+  assertEquals(result, {
+    reloadedSessions: ["session-1"],
+    failures: ["session-2: boom"],
+  });
+  assertEquals(client.calls, [
+    {
+      method: "mcp.reload",
+      params: {
+        scope: "project",
+        sessionId: "session-1",
+        workDir: "/workspace/project",
+      },
+    },
+  ]);
+});
+
+test("core TUIService maps plugin management onto the Core methods", async () => {
+  const row = {
+    id: "acme.demo",
+    source: "global",
+    path: "/plugins/acme.demo",
+    apiVersion: 1,
+    contributes: ["tools"],
+    hooks: [],
+    trusted: true,
+    enabled: true,
+    loaded: false,
+    reason: "",
+  };
+  const client = fakeClient({
+    "manage.plugins.list": { available: true, plugins: [row], issues: [] },
+    "manage.plugins.set": {
+      available: true,
+      plugins: [{ ...row, enabled: false }],
+      issues: [],
+    },
+    "manage.plugins.install": { installed: "acme.demo" },
+    "manage.plugins.remove": { removed: "acme.demo" },
+  });
+  const service = createCoreClientTUIService(client);
+  assertEquals(await service.listPlugins(), [row]);
+  assertEquals(
+    await service.setPluginEnabled({ id: "acme.demo", enabled: false }),
+    [{ ...row, enabled: false }],
+  );
+  assertEquals(await service.installPlugin({ source: "./acme.demo" }), {
+    installed: "acme.demo",
+  });
+  assertEquals(await service.removePlugin({ id: "acme.demo" }), {
+    removed: "acme.demo",
+  });
+  assertEquals(
+    client.calls.map((call) => call.method),
+    [
+      "manage.plugins.list",
+      "manage.plugins.set",
+      "manage.plugins.install",
+      "manage.plugins.remove",
+    ],
+  );
+});

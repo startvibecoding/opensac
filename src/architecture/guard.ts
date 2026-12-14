@@ -51,6 +51,8 @@ export const coreBoundaryAllowlist: Record<string, string> = {
   "src/core/static_assets.ts":
     "Static asset serving injected by the opensac web entry (no protocol semantics)",
   "src/core/main.ts": "Dedicated Core process entrypoint",
+  "src/core/process_guard.ts":
+    "Core self-protection, process ancestry guard, and tool environment sanitization",
   "src/core/node_entry.ts":
     "Node child re-entry script and loader-flag resolution",
 };
@@ -102,6 +104,9 @@ const CORE_ALLOWED_LOCAL_FILES = new Set([
   "src/stats/stats.ts",
   // The shared Node runtime helpers (fs/env/process/net) every module uses.
   "src/platform/runtime.ts",
+  // The process entrypoint resolves its build/launcher identity from the one
+  // product-version owner before claiming the Core environment.
+  "src/version/version.ts",
 ]);
 // Node builtins are the external dependencies a reviewed Core file may carry.
 // The project-owned compat shims under `src/compat/` are a local dependency

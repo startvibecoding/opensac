@@ -16,6 +16,10 @@ import {
   currentLeafTx,
   stringPtr,
 } from "./conversation_turn.ts";
+import {
+  findCommittedContentEntry,
+  sessionDirFromDB,
+} from "./content_repository.ts";
 import { type SessionRun } from "./run_store.ts";
 
 /**
@@ -151,7 +155,10 @@ export function appendRunAssistantMessageTx(tx: Tx, run: SessionRun): void {
   let entryId = run.assistantEntryId;
   if (entryId === "") entryId = runAssistantEntryID(run.id);
   const dao = new ConversationTurnDAO(null);
-  const existingRecord = dao.entry(tx, entryId);
+  const sessionDir = sessionDirFromDB(tx);
+  const existingRecord =
+    findCommittedContentEntry(tx, sessionDir, run.sessionId, entryId) ??
+    dao.entry(tx, entryId);
   if (existingRecord !== undefined) {
     if (
       existingRecord.sessionId !== run.sessionId ||

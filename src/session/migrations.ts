@@ -4,11 +4,17 @@
 // a fresh, monotonically increasing version at the end.
 
 import type { SQLInputValue } from "node:sqlite";
+import * as path from "../compat/path.ts";
 import { type DB, runInTx } from "../db/mod.ts";
 import { knowledgeFTSIndexText } from "../dao/knowledge_bases.ts";
+import {
+  replaceSessionContentFile,
+  summarizeSessionContent,
+  type ContentEntryInput,
+} from "./content_store.ts";
 import { nonTerminalSessionRunStatusSQL } from "./run_status.ts";
 
-export const CURRENT_SCHEMA_VERSION = 43;
+export const CURRENT_SCHEMA_VERSION = 44;
 
 interface SchemaMigration {
   version: number;
@@ -638,6 +644,253 @@ const schemaMigrations: SchemaMigration[] = [
         "retry_window_started_at",
         "TEXT",
       );
+    },
+  },
+  {
+    version: 44,
+    name: "split_session_content_to_jsonl",
+    apply: (conn) => {
+      if (tableExists(conn, "sessions")) {
+        addColumnIfMissing(
+          conn,
+          "sessions",
+          "content_store",
+          "TEXT NOT NULL DEFAULT 'event_store'",
+        );
+      }
+      if (tableExists(conn, "sub_session")) {
+        addColumnIfMissing(
+          conn,
+          "sub_session",
+          "content_store",
+          "TEXT NOT NULL DEFAULT 'sqlite'",
+        );
+      }
+      if (tableExists(conn, "conversation_turns")) {
+        addColumnIfMissing(
+          conn,
+          "conversation_turns",
+          "run_id",
+          "TEXT NOT NULL DEFAULT ''",
+        );
+      }
+      conn.exec(`CREATE TABLE IF NOT EXISTS session_content_state (
+        session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+        seq INTEGER NOT NULL DEFAULT 0,
+        byte_size INTEGER NOT NULL DEFAULT 0,
+        leaf_id TEXT NOT NULL DEFAULT '',
+        message_count INTEGER NOT NULL DEFAULT 0,
+        latest_timestamp TEXT NOT NULL DEFAULT ''
+      )`);
+      conn.exec(`CREATE TABLE IF NOT EXISTS session_event_projections (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+        seq INTEGER NOT NULL,
+        type TEXT NOT NULL,
+        parent_id TEXT,
+        run_id TEXT NOT NULL DEFAULT '',
+        turn_id TEXT NOT NULL DEFAULT '',
+        timestamp TEXT NOT NULL,
+        UNIQUE(session_id, seq)
+      )`);
+      conn.exec(
+        `CREATE INDEX IF NOT EXISTS idx_session_event_projections_session_seq
+          ON session_event_projections(session_id, seq)`,
+      );
+      conn.exec(
+        `CREATE INDEX IF NOT EXISTS idx_session_event_projections_session_type
+          ON session_event_projections(session_id, type)`,
+      );
+      conn.exec(`CREATE TABLE IF NOT EXISTS session_display_projection (
+        session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+        preview TEXT NOT NULL DEFAULT '',
+        preview_seen INTEGER NOT NULL DEFAULT 0,
+        title TEXT NOT NULL DEFAULT '',
+        title_source TEXT NOT NULL DEFAULT '',
+        updated_at TEXT NOT NULL DEFAULT ''
+      )`);
+
+      // Carry the legacy turn marker's run identity into the turn row before
+      // the payload rows leave SQLite.
+      if (
+        tableExists(conn, "entries") &&
+        tableExists(conn, "conversation_turns")
+      ) {
+        conn.exec(`UPDATE conversation_turns
+          SET run_id = COALESCE((
+            SELECT json_extract(e.data, '$.runId') FROM entries e
+            WHERE e.session_id = conversation_turns.session_id
+              AND e.type = 'turn_start'
+              AND json_extract(e.data, '$.turnId') = conversation_turns.id
+            ORDER BY e.seq DESC LIMIT 1), '')
+          WHERE run_id = ''`);
+      }
+
+      const sessionDir = path.dirname(conn.path);
+      const sessions = tableExists(conn, "sessions")
+        ? conn.query<{
+            id: string;
+            parent_session: string | null;
+            fork_boundary_seq: number;
+          }>(
+            `SELECT id, parent_session, fork_boundary_seq FROM sessions ORDER BY timestamp ASC`,
+          )
+        : [];
+      const seqMaps = new Map<string, Map<number, number>>();
+      for (const session of sessions) {
+        const sessionId = String(session.id);
+        const rows = tableExists(conn, "entries")
+          ? conn.query<{
+              seq: number;
+              id: string;
+              type: string;
+              parent_id: string | null;
+              timestamp: string;
+              data: string;
+            }>(
+              `SELECT seq, id, type, parent_id, timestamp, data
+               FROM entries WHERE session_id = ? ORDER BY seq ASC`,
+              sessionId,
+            )
+          : [];
+        const inputs: ContentEntryInput[] = rows.map((row) => ({
+          id: String(row.id),
+          type: String(row.type),
+          parentId:
+            row.parent_id === null || row.parent_id === undefined
+              ? null
+              : String(row.parent_id),
+          timestamp: String(row.timestamp),
+          data: String(row.data),
+        }));
+        const replaced = replaceSessionContentFile(
+          sessionDir,
+          sessionId,
+          inputs,
+        );
+        const summary = summarizeSessionContent(
+          sessionId,
+          inputs,
+          replaced.byteSize,
+        );
+        conn.run(
+          `INSERT INTO session_content_state
+            (session_id, seq, byte_size, leaf_id, message_count, latest_timestamp)
+           VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT(session_id) DO UPDATE SET
+             seq = excluded.seq,
+             byte_size = excluded.byte_size,
+             leaf_id = excluded.leaf_id,
+             message_count = excluded.message_count,
+             latest_timestamp = excluded.latest_timestamp`,
+          sessionId,
+          summary.seq,
+          summary.byteSize,
+          summary.leafId,
+          summary.messageCount,
+          summary.latestTimestamp,
+        );
+        conn.run(
+          `INSERT INTO session_display_projection
+            (session_id, preview, preview_seen, title, title_source, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT(session_id) DO UPDATE SET
+             preview = excluded.preview,
+             preview_seen = excluded.preview_seen,
+             title = excluded.title,
+             title_source = excluded.title_source,
+             updated_at = excluded.updated_at`,
+          sessionId,
+          summary.display.preview,
+          summary.display.previewSeen ? 1 : 0,
+          summary.display.title,
+          summary.display.titleSource,
+          summary.display.updatedAt,
+        );
+        const seqMap = new Map<number, number>();
+        for (let i = 0; i < inputs.length; i++) {
+          const input = inputs[i];
+          seqMap.set(Number(rows[i].seq), i + 1);
+          let runId = "";
+          let turnId = "";
+          if (input.type === "turn_start" || input.type === "turn_end") {
+            try {
+              const parsed = JSON.parse(input.data) as {
+                runId?: unknown;
+                turnId?: unknown;
+              };
+              if (typeof parsed.runId === "string") runId = parsed.runId;
+              if (typeof parsed.turnId === "string") turnId = parsed.turnId;
+            } catch {
+              // Keep empty control-plane projections for malformed markers.
+            }
+          }
+          conn.run(
+            `INSERT OR REPLACE INTO session_event_projections
+              (id, session_id, seq, type, parent_id, run_id, turn_id, timestamp)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+            input.id,
+            sessionId,
+            i + 1,
+            input.type,
+            input.parentId,
+            runId,
+            turnId,
+            input.timestamp,
+          );
+        }
+        seqMaps.set(sessionId, seqMap);
+        if (tableExists(conn, "conversation_turns")) {
+          const turns = conn.query<{
+            id: string;
+            start_seq: number;
+            end_seq: number | null;
+          }>(
+            `SELECT id, start_seq, end_seq FROM conversation_turns WHERE session_id = ?`,
+            sessionId,
+          );
+          for (const turn of turns) {
+            const startSeq =
+              seqMap.get(Number(turn.start_seq)) ?? turn.start_seq;
+            const endSeq =
+              turn.end_seq === null
+                ? null
+                : (seqMap.get(Number(turn.end_seq)) ?? turn.end_seq);
+            conn.run(
+              `UPDATE conversation_turns SET start_seq = ?, end_seq = ?
+               WHERE id = ? AND session_id = ?`,
+              startSeq,
+              endSeq,
+              String(turn.id),
+              sessionId,
+            );
+          }
+        }
+        if (rows.length > 0 && tableExists(conn, "entries")) {
+          conn.run(`DELETE FROM entries WHERE session_id = ?`, sessionId);
+        }
+      }
+
+      // Fork boundaries reference a sequence in the parent transcript; remap
+      // them into the parent's per-session JSONL sequence space.
+      for (const session of sessions) {
+        const parent = session.parent_session;
+        const oldBoundary = Number(session.fork_boundary_seq ?? 0);
+        if (!parent || oldBoundary <= 0) continue;
+        const parentMap = seqMaps.get(String(parent));
+        if (parentMap === undefined) continue;
+        const mapped = parentMap.get(oldBoundary);
+        if (mapped === undefined) continue;
+        conn.run(
+          `UPDATE sessions SET fork_boundary_seq = ? WHERE id = ?`,
+          mapped,
+          String(session.id),
+        );
+      }
+      if (tableExists(conn, "entries")) conn.exec(`DELETE FROM entries`);
+      if (tableExists(conn, "sessions")) {
+        conn.exec(`UPDATE sessions SET content_store = 'event_store'`);
+      }
     },
   },
 ];

@@ -21,7 +21,14 @@ import {
   processLiveness,
   waitForRegistrationExit,
 } from "../core/client.ts";
-import { type CoreShutdownResult } from "../core/protocol.ts";
+import {
+  assertIsolatedTestStateDir,
+  isAncestorProcess,
+} from "../core/process_guard.ts";
+import {
+  type CoreShutdownOptions,
+  type CoreShutdownResult,
+} from "../core/protocol.ts";
 import {
   formatCoreHostForUrl,
   registrationConnectHost,
@@ -454,6 +461,15 @@ function createLazyProductionRuntimeHost(
         await runtime.resolveQuestion(input);
       }),
     listSessions: () => load().then((runtime) => runtime.listSessions()),
+    reloadMCP: (input) =>
+      load().then((runtime) =>
+        runtime.reloadMCP === undefined
+          ? Promise.resolve({ reloadedSessions: [], failures: [] })
+          : runtime.reloadMCP(input),
+      ),
+    // Synchronous on purpose so `core.shutdown` can refuse a busy Core before
+    // scheduling teardown. Before the lazy host loads there are no runs yet.
+    hasActiveWork: () => runtimeHost?.hasActiveWork?.() === true,
     listPersistedSessions: (input) =>
       load().then((runtime) => runtime.listPersistedSessions(input)),
     setSessionConfig: (input) =>
@@ -813,6 +829,11 @@ export interface CoreStopOptions {
   signal?: AbortSignal;
   /** Bounded wait for the stopped Core to exit; defaults to 15 seconds. */
   stopTimeoutMs?: number;
+  /**
+   * Stop even when the Core reports active runs (which are cancelled).
+   * Without it, a busy Core refuses shutdown instead of losing live work.
+   */
+  force?: boolean;
 }
 
 /** Result of an `opensac core stop` run. */
@@ -828,7 +849,10 @@ export interface CoreStopOutcome {
 /** The client surface `core stop` needs from `CoreClient`. */
 export interface CoreStopClient {
   discover(signal?: AbortSignal): Promise<CoreDiscoveryResult>;
-  shutdown(signal?: AbortSignal): Promise<CoreShutdownResult>;
+  shutdown(
+    signal?: AbortSignal,
+    options?: CoreShutdownOptions,
+  ): Promise<CoreShutdownResult>;
   close(): Promise<void>;
 }
 
@@ -870,6 +894,11 @@ export interface CoreStopDependencies {
   ) => MaybePromise<CoreStopClient>;
   /** Sends a termination signal to a verified local Core process. */
   kill?: (pid: number, signal: "SIGTERM") => void;
+  /**
+   * Reports whether stopping `pid` would terminate this process's Core host.
+   * Defaults to the real ancestor + environment marker guard.
+   */
+  wouldStopAncestor?: (pid: number) => MaybePromise<boolean>;
   /** Bounded wait used while observing a stopped Core's exit. */
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
   /** Signal used when options.signal is absent. */
@@ -951,10 +980,20 @@ export async function stopCoreCommand(
       throw new Error("Registered Core has no registration identity");
     }
 
+    const wouldStopAncestor = deps.wouldStopAncestor ?? isAncestorProcess;
+    if (await wouldStopAncestor(registration.pid)) {
+      throw new Error(
+        `Refusing to stop OpenSAC Core (PID ${registration.pid}) because it is hosting this process; run development and tests in an isolated profile instead (npm run dev)`,
+      );
+    }
+
     // ready | incompatible: discovery reached the registered endpoint.
     let signalled = false;
     try {
-      await client.shutdown(signal);
+      await client.shutdown(
+        signal,
+        options.force === true ? { force: true } : undefined,
+      );
     } catch (error) {
       const replaceable =
         isMethodNotFound(error) &&
@@ -1151,6 +1190,8 @@ export interface CoreStartOutcome {
 export interface CoreRestartOptions extends CoreLifecycleOptions {
   /** Bounded wait for the stopped Core to exit; defaults to 15 seconds. */
   stopTimeoutMs?: number;
+  /** Stop even when the running Core has active runs (cancels them). */
+  force?: boolean;
 }
 
 /** Result of `opensac core restart`. */
@@ -1777,10 +1818,13 @@ function resolveStateDir(
   options: CoreCommandOptions,
   deps: CoreCommandDependencies,
 ): string {
-  if (options.stateDir !== undefined) return options.stateDir;
-  if (typeof deps.stateDir === "string") return deps.stateDir;
-  if (typeof deps.stateDir === "function") return deps.stateDir();
-  return configDir();
+  let stateDir: string;
+  if (options.stateDir !== undefined) stateDir = options.stateDir;
+  else if (typeof deps.stateDir === "string") stateDir = deps.stateDir;
+  else if (typeof deps.stateDir === "function") stateDir = deps.stateDir();
+  else stateDir = configDir();
+  assertIsolatedTestStateDir(stateDir);
+  return stateDir;
 }
 
 function resolveVersion(

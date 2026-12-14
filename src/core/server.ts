@@ -14,6 +14,7 @@ import {
   localCoreConnectHost,
 } from "./endpoint.ts";
 import {
+  CORE_ERROR_ACTIVE_WORK,
   CORE_METHODS,
   coreError,
   type CoreHealth,
@@ -453,6 +454,14 @@ export class CoreServer {
         if (onShutdown === undefined) {
           return coreError(id, -32601, "Method not found");
         }
+        const force = shutdownForce(message.params);
+        if (!force && this.#options.runtime?.hasActiveWork?.() === true) {
+          return coreError(
+            id,
+            CORE_ERROR_ACTIVE_WORK,
+            "OpenSAC Core has active work; finish or cancel active runs before stopping it, or stop with force",
+          );
+        }
         // Schedule the stop after the response is handed back so the caller
         // observes the acknowledgement before the listener starts closing.
         setTimeout(() => onShutdown(), 0);
@@ -629,6 +638,18 @@ function ticketClientId(params: CoreRpcParams | undefined): string | undefined {
   if (typeof value !== "string") return undefined;
   const trimmed = value.trim();
   return trimmed === "" ? undefined : trimmed;
+}
+
+function shutdownForce(params: CoreRpcParams | undefined): boolean {
+  if (
+    params === undefined ||
+    Array.isArray(params) ||
+    params === null ||
+    typeof params !== "object"
+  ) {
+    return false;
+  }
+  return params.force === true;
 }
 
 function asNetAddress(address: Addr): NetAddr {

@@ -298,7 +298,7 @@ test("finish session run and conversation turn commits assistant idempotently", 
     }
     const assistantCount = count(
       sessionDir,
-      `SELECT COUNT(*) AS n FROM entries WHERE session_id = ? AND id = ? AND type = 'message'`,
+      `SELECT COUNT(*) AS n FROM session_event_projections WHERE session_id = ? AND id = ? AND type = 'message'`,
       ["assistant-terminal", runAssistantEntryID("run-assistant")],
     );
     const terminalEventCount = count(
@@ -308,7 +308,7 @@ test("finish session run and conversation turn commits assistant idempotently", 
     );
     const turnEndCount = count(
       sessionDir,
-      `SELECT COUNT(*) AS n FROM entries WHERE session_id = ? AND type = 'turn_end'`,
+      `SELECT COUNT(*) AS n FROM session_event_projections WHERE session_id = ? AND type = 'turn_end'`,
       ["assistant-terminal"],
     );
     const intentCount = count(
@@ -432,9 +432,11 @@ test("finish session run commits when turn already closed", () => {
       "completed",
     );
     assertEquals(
-      count(sessionDir, `SELECT COUNT(*) AS n FROM entries WHERE id = ?`, [
-        runAssistantEntryID("run-closed-turn"),
-      ]),
+      count(
+        sessionDir,
+        `SELECT COUNT(*) AS n FROM session_event_projections WHERE id = ?`,
+        [runAssistantEntryID("run-closed-turn")],
+      ),
       1,
     );
     assertEquals(
@@ -578,9 +580,11 @@ test("finish session run rolls back invalid delivery plan", () => {
       "open",
     );
     assertEquals(
-      count(sessionDir, `SELECT COUNT(*) AS n FROM entries WHERE id = ?`, [
-        runAssistantEntryID("run-rollback"),
-      ]),
+      count(
+        sessionDir,
+        `SELECT COUNT(*) AS n FROM session_event_projections WHERE id = ?`,
+        [runAssistantEntryID("run-rollback")],
+      ),
       0,
     );
     assertEquals(

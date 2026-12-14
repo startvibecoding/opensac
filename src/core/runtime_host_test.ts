@@ -10,6 +10,7 @@ import { join } from "../compat/path.ts";
 import {
   defaultSettings,
   getSessionDir,
+  loadGlobalSettingsSparse,
   type Settings,
 } from "../config/settings.ts";
 import { CoreSessionNotResidentError } from "./runtime_protocol.ts";
@@ -3443,6 +3444,121 @@ test("Core plugin projection reports discovery, trust, and loaded state", async 
       }
     } finally {
       await nodeRuntime.remove(workDir, { recursive: true });
+    }
+  });
+});
+
+test("Core plugin management toggles, installs, and removes plugins", async () => {
+  await withIsolatedConfig(async () => {
+    const workDir = await nodeRuntime.makeTempDir({
+      prefix: "opensac-core-plugin-manage-",
+    });
+    const sourceDir = await nodeRuntime.makeTempDir({
+      prefix: "opensac-core-plugin-source-",
+    });
+    try {
+      const configDir = nodeRuntime.env.get("OPENSAC_DIR") ?? "";
+      writePluginPackage(
+        join(configDir, "plugins", "acme.search"),
+        "acme.search",
+        ["tools"],
+        undefined,
+      );
+      trustPlugin("acme.search", "global");
+      const settings = defaultSettings();
+      settings.sessionDir = join(configDir, "sessions");
+      const host = await createCoreRuntimeHost({
+        source: SOURCE_TUI,
+        workDir,
+        settings,
+        providerName: "",
+        modelID: "",
+        dependencies: createProductionCoreRuntimeDependencies(settings),
+      });
+      try {
+        const handler = createProductionCoreExtensionHandler(settings, {
+          pluginProjection: async () => (await host.plugins?.()) ?? [],
+        });
+        const signal = new AbortController().signal;
+
+        const disabled = (await handler(
+          "manage.plugins.set",
+          { id: "acme.search", enabled: false },
+          signal,
+        )) as {
+          plugins: Array<{ id: string; enabled: boolean; trusted: boolean }>;
+        };
+        const disabledRow = disabled.plugins.find(
+          (entry) => entry.id === "acme.search",
+        );
+        assertEquals(disabledRow?.enabled, false);
+        assertEquals(disabledRow?.trusted, true);
+        assertEquals(loadGlobalSettingsSparse().plugins, [
+          { id: "acme.search", enabled: false },
+        ]);
+
+        // Re-enabling removes the bare disable declaration and restores the row.
+        const enabled = (await handler(
+          "manage.plugins.set",
+          { id: "acme.search", enabled: true },
+          signal,
+        )) as { plugins: Array<{ id: string; enabled: boolean }> };
+        assertEquals(
+          enabled.plugins.find((entry) => entry.id === "acme.search")?.enabled,
+          true,
+        );
+        assertEquals(loadGlobalSettingsSparse().plugins, undefined);
+        // Built-in capabilities are not toggleable through declarations.
+        await assertRejects(
+          () =>
+            handler(
+              "manage.plugins.set",
+              { id: "builtin:core-tools", enabled: false },
+              signal,
+            ),
+          Error,
+          "built-in capability",
+        );
+
+        writePluginPackage(
+          join(sourceDir, "acme.extra"),
+          "acme.extra",
+          ["tools", "hooks"],
+          ["beforeToolCall"],
+        );
+        const installed = (await handler(
+          "manage.plugins.install",
+          { source: join(sourceDir, "acme.extra") },
+          signal,
+        )) as { installed: string; source: string; contributes: string[] };
+        assertEquals(installed.installed, "acme.extra");
+        assertEquals(installed.source, "directory");
+        assertEquals(installed.contributes, ["tools", "hooks"]);
+        assert(
+          (await host.plugins?.())?.some(
+            (entry) => entry.id === "acme.extra" && entry.trusted === true,
+          ),
+        );
+
+        const removed = (await handler(
+          "manage.plugins.remove",
+          { id: "acme.extra" },
+          signal,
+        )) as { removed: string; removedPackage: boolean; wasTrusted: boolean };
+        assertEquals(removed.removed, "acme.extra");
+        assertEquals(removed.removedPackage, true);
+        assertEquals(removed.wasTrusted, true);
+        assert(
+          !(await host.plugins?.())?.some(
+            (entry) => entry.id === "acme.extra" && entry.enabled,
+          ),
+        );
+      } finally {
+        await host.close();
+      }
+    } finally {
+      await nodeRuntime.remove(workDir, { recursive: true });
+      await nodeRuntime.remove(sourceDir, { recursive: true });
     }
   });
 });

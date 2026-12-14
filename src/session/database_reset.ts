@@ -9,6 +9,7 @@ import * as path from "../compat/path.ts";
 import { closeAll } from "../db/mod.ts";
 import { sessionDir as platformSessionDir } from "../platform/platform.ts";
 import { closeDatabases, openRootDB, rootDBPath } from "./root_db.ts";
+import { sessionContentDirectoryName } from "./content_store.ts";
 
 /**
  * Lists the SQLite sidecar files that belong to a sessions.db. They are moved
@@ -70,12 +71,31 @@ export function resetDatabase(sessionDir?: string): ResetReport {
   }
 
   const sources = existingDatabaseFiles(dbPath);
-  if (sources.length > 0) {
+  const eventStorePath = path.join(dir, sessionContentDirectoryName);
+  const eventStoreExists = directoryExists(eventStorePath);
+  if (sources.length > 0 || eventStoreExists) {
     const backup = resetBackupPath(dbPath);
     const archived = moveDatabaseFiles(dbPath, sources, backup);
     report.archived = archived;
     if (sources[0] === dbPath) {
       report.databaseBackup = backup;
+    }
+    if (eventStoreExists) {
+      const eventStoreBackup = backup + ".event-store";
+      try {
+        runtime.renameSync(eventStorePath, eventStoreBackup);
+      } catch (err) {
+        rollbackDatabaseMove(
+          dbPath,
+          sources,
+          archived,
+          new Error(`move ${eventStorePath}: ${err}`),
+        );
+      }
+      report.archived.push({
+        from: eventStorePath,
+        to: eventStoreBackup,
+      });
     }
   }
 
@@ -274,6 +294,7 @@ export function resetBackupPath(dbPath: string): string {
 export function backupPathAvailable(candidate: string): boolean {
   const names = [candidate];
   for (const suffix of databaseSidecarSuffixes) names.push(candidate + suffix);
+  names.push(candidate + ".event-store");
   for (const name of names) {
     if (pathExists(name)) return false;
   }
@@ -288,6 +309,16 @@ function utcStamp(): string {
   )}T${pad(now.getUTCHours())}${pad(now.getUTCMinutes())}${pad(
     now.getUTCSeconds(),
   )}Z`;
+}
+
+function directoryExists(p: string): boolean {
+  try {
+    const stat = runtime.statSync(p);
+    return stat.isDirectory;
+  } catch (err) {
+    if (err instanceof runtime.errors.NotFound) return false;
+    throw new Error(`inspect ${p}: ${err}`);
+  }
 }
 
 function fileExists(p: string): boolean {

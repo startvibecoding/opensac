@@ -133,6 +133,83 @@ export function readSessionExecutionFacts(
   });
 }
 
+/**
+ * Reads execution facts for a bounded batch of Sessions through one read-only
+ * transaction. Adapter list/page views use this so N rows cost one database
+ * snapshot rather than N transactions, and unreadable sessions stay absent.
+ */
+export function readSessionExecutionFactsBatch(
+  sessionDir: string,
+  sessionIds: string[],
+): Map<string, SessionExecutionFacts> {
+  const result = new Map<string, SessionExecutionFacts>();
+  const ids: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of sessionIds) {
+    const id = raw.trim();
+    if (id === "" || seen.has(id)) continue;
+    seen.add(id);
+    ids.push(id);
+  }
+  if (ids.length === 0) return result;
+  const db = openRootDB(sessionDir);
+  return db.runInTx((tx) => {
+    const leaseDAO = new RuntimeLeaseDAO(null);
+    const now = leaseDAO.now(tx);
+    const databaseIdentity = runtimeDatabaseIdentityFor(sessionDir);
+    const databaseNow = new Date(now * 1000);
+    const runsBySession = new Map<string, SessionRun[]>();
+    for (const record of new RunDAO(null).orphanedFrom(
+      tx,
+      nonTerminalSessionRunStatuses(),
+    )) {
+      const list = runsBySession.get(record.sessionId) ?? [];
+      list.push(sessionRunFromRecord(record));
+      runsBySession.set(record.sessionId, list);
+    }
+    for (const id of ids) {
+      const facts: SessionExecutionFacts = {
+        databaseIdentity,
+        sessionId: id,
+        sessionExists: leaseDAO.sessionExists(tx, id),
+        databaseNow,
+        activeRuns: runsBySession.get(id) ?? [],
+        lease: null,
+        recovery: null,
+        remoteRun: null,
+      };
+      if (facts.activeRuns.length === 1) {
+        const activeRunId = facts.activeRuns[0].id;
+        facts.recovery = readSessionRunRecoveryTx(tx, activeRunId) ?? null;
+        facts.remoteRun = readLinkedResponseRunTx(tx, id, activeRunId) ?? null;
+      }
+      const record = leaseDAO.find(tx, id);
+      if (record !== undefined) {
+        facts.lease = {
+          sessionId: record.sessionId,
+          ownerInstanceId: record.ownerId,
+          ownerPid: record.ownerPid,
+          ownerKind: record.ownerKind,
+          tokenHash: record.tokenHash,
+          epoch: record.epoch,
+          runId: record.runId,
+          purpose: record.purpose as RuntimeLeasePurpose,
+          state: record.state,
+          acquiredAt: new Date(record.acquiredAt * 1000),
+          heartbeatAt: new Date(record.heartbeatAt * 1000),
+          expiresAt: new Date(record.expiresAt * 1000),
+          updatedAt: new Date(record.updatedAt * 1000),
+          valid:
+            record.state === "active" &&
+            (record.expiresAt > now || record.ownerId === runtimeOwnerID()),
+        };
+      }
+      result.set(id, facts);
+    }
+    return result;
+  });
+}
+
 function readLinkedResponseRunTx(
   tx: Tx,
   sessionId: string,

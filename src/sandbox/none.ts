@@ -21,10 +21,12 @@ export class NoneSandbox implements Sandbox {
     };
     if (opts.workDir) spec.cwd = opts.workDir;
 
-    // Inherit full parent environment, then overlay opts.envVars.
-    const env = Object.entries(runtime.env.toObject()).map(
-      ([k, v]) => `${k}=${v}`,
-    );
+    // Inherit full parent environment (minus explicitly dropped keys), then
+    // overlay opts.envVars.
+    const dropped = new Set(opts.dropEnv ?? []);
+    const env = Object.entries(runtime.env.toObject())
+      .filter(([k]) => !dropped.has(k))
+      .map(([k, v]) => `${k}=${v}`);
     for (const [k, v] of Object.entries(opts.envVars ?? {})) {
       const prefix = `${k}=`;
       const idx = env.findIndex((e) => e.startsWith(prefix));

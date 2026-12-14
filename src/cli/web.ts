@@ -15,6 +15,8 @@ import { execFileSync } from "node:child_process";
 import { fromFileUrl, join, resolve } from "../compat/path.ts";
 import { runtime as nodeRuntime } from "../platform/runtime.ts";
 import { type CoreCommandOptions, startCoreCommand } from "./core.ts";
+import { enterCoreHostEnvironment } from "../core/process_guard.ts";
+import { current as currentVersion } from "../version/version.ts";
 import { createStaticAssetHandler } from "../core/static_assets.ts";
 import type { CoreStaticAssetHandler } from "../core/static_assets.ts";
 
@@ -228,7 +230,15 @@ export async function executeWebCommand(
   let handle: Awaited<ReturnType<typeof startCoreCommand>>;
   let stopOnAbort: (() => void) | undefined;
   try {
+    const versionPin = nodeRuntime.env.get("OPENSAC_CORE_VERSION");
+    const protocolPin = nodeRuntime.env.get("OPENSAC_CORE_PROTOCOL_VERSION");
+    const version = versionPin ?? currentVersion();
+    const protocolVersion =
+      protocolPin === undefined ? undefined : Number(protocolPin);
+    if (options.startCore === undefined) enterCoreHostEnvironment();
     handle = await start({
+      version,
+      ...(protocolVersion === undefined ? {} : { protocolVersion }),
       ...(options.stateDir === undefined ? {} : { stateDir: options.stateDir }),
       ...(options.config === undefined ? {} : { config: options.config }),
       staticAssets: assets,

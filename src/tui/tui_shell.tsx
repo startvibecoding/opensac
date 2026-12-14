@@ -26,6 +26,13 @@ export interface TuiShellProps {
   /** Forces a rerender after store mutations from outside React. */
   version: number;
   width: number;
+  /**
+   * Externally driven spinner frame. When supplied, the shell's host owns the
+   * single repaint clock for streaming updates and this component does not
+   * schedule its own animation timer (two clocks made the managed region —
+   * including the input box — flash between frames).
+   */
+  spin?: number;
   onSubmit: (text: string) => void;
   onExit: () => void;
 }
@@ -38,6 +45,7 @@ export function TuiShell({
   controller,
   version,
   width,
+  spin,
   onSubmit,
   onExit,
 }: TuiShellProps): ReactElement {
@@ -45,8 +53,12 @@ export function TuiShell({
   const { setRawMode, internal_eventEmitter } = useStdin();
   const input: InputState = session.input;
   const [, forceRender] = useState(0);
-  // Rotating-dots spinner tick; only advances while a run is active.
-  const [spin, setSpin] = useState(0);
+  // Rotating-dots spinner tick; the host normally owns this clock. The local
+  // state is the standalone fallback for tests and embedders that mount the
+  // shell without a host refresh loop.
+  const [localSpin, setLocalSpin] = useState(0);
+  const externalSpin = spin !== undefined;
+  const frame = spin ?? localSpin;
 
   const queueRef = useRef<KeyEvent[]>([]);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -54,13 +66,18 @@ export function TuiShell({
 
   handlersRef.current = { session, controller, exit, onExit, onSubmit };
 
-  // Advance the spinner one frame per interval while a run is active so the
-  // busy footer and running tool rows animate.
+  // Standalone fallback: advance the spinner while a run is active only when
+  // the host is not already driving the frame. A host-driven shell keeps one
+  // repaint clock for the spinner and streamed store mutations, avoiding the
+  // interleaved erase/repaint frames that flickered the input area.
   useEffect(() => {
-    if (!session.busy) return;
-    const id = setInterval(() => setSpin((n) => n + 1), SPINNER_INTERVAL_MS);
+    if (externalSpin || !session.busy) return;
+    const id = setInterval(
+      () => setLocalSpin((n) => n + 1),
+      SPINNER_INTERVAL_MS,
+    );
     return () => clearInterval(id);
-  }, [session.busy]);
+  }, [session.busy, externalSpin]);
 
   useEffect(() => {
     const onSignal = () => {
@@ -179,7 +196,15 @@ export function TuiShell({
     session.esmPanelOpen ||
     session.skillHubPanelOpen ||
     session.skillMgrPanelOpen ||
+    session.mcpMgrPanelOpen ||
+    session.pluginMgrPanelOpen ||
     session.dialogOpen;
+  // A framed panel owns the managed region and the keyboard. Animation is
+  // frozen while one is open: the host repaint clock still batches streamed
+  // content updates, but an unchanged modal frame produces identical output
+  // and Ink skips the erase/rewrite instead of flashing the whole panel every
+  // spinner tick.
+  const spinFrame = spinnerFrame(overlayOpen ? 0 : frame);
 
   return (
     <Box flexDirection="column">
@@ -193,7 +218,7 @@ export function TuiShell({
         }) as ReactElement
       }
       {session.toolModalOpen && (
-        <Panel text={session.toolModalView(spinnerFrame(spin))} />
+        <Panel text={session.toolModalView(spinFrame)} />
       )}
       {session.planModalOpen && <Panel text={session.planModalView()} />}
       {session.esmPanelOpen && <Panel text={session.esmPanelView()} />}
@@ -203,26 +228,34 @@ export function TuiShell({
       {session.skillMgrPanelOpen && (
         <Panel text={session.skillMgrPanelView()} />
       )}
+      {session.mcpMgrPanelOpen && <Panel text={session.mcpMgrPanelView()} />}
+      {session.pluginMgrPanelOpen && (
+        <Panel text={session.pluginMgrPanelView()} />
+      )}
       {session.dialogOpen && <Panel text={session.dialogView(width)} />}
-      {!session.dialogOpen && (
+      {!overlayOpen && (
         <Box borderStyle="round" flexDirection="column">
           <Text>{input.editor.view()}</Text>
         </Box>
       )}
-      {!session.dialogOpen && input.suggest.visible && (
+      {!overlayOpen && input.suggest.visible && (
         <Text>{input.suggest.view()}</Text>
       )}
       <Text dimColor>
         {session.busy
-          ? `${spinnerFrame(spin)} ${session.translator.text("shell.busy")}${tokenSpeedSuffix(
-              controller,
-            )}`
+          ? overlayOpen
+            ? session.translator.text("shell.busy")
+            : `${spinnerFrame(frame)} ${session.translator.text("shell.busy")}${tokenSpeedSuffix(
+                controller,
+              )}`
           : session.translator.text("shell.hint")}
       </Text>
       <Text dimColor>
-        {`${session.header.providerName}/${session.header.modelName} · mode: ${session.mode}${statusSuffix(
-          controller,
-        )}`}
+        {`${session.header.providerName}/${session.header.modelName} · mode: ${session.mode}${
+          session.sessionTitle === undefined || session.sessionTitle === ""
+            ? ""
+            : ` · ${session.sessionTitle}`
+        }${statusSuffix(controller)}`}
       </Text>
     </Box>
   );
@@ -311,6 +344,16 @@ function processEvent(
     session.handleSkillMgrKey(ev);
     return;
   }
+  // The framed /mcpmgr popup owns the keyboard the same way.
+  if (session.mcpMgrPanelOpen) {
+    session.handleMcpMgrKey(ev);
+    return;
+  }
+  // The framed /plugin manager popup owns the keyboard the same way.
+  if (session.pluginMgrPanelOpen) {
+    session.handlePluginMgrKey(ev);
+    return;
+  }
   // Approval panel: y/n plus Enter/Escape.
   if (controller.shownApproval) {
     if (ev.type === "text") {
@@ -341,10 +384,21 @@ function processEvent(
     }
     return;
   }
-  // Modal overlays consume their navigation keys first.
-  if (session.toolModalOpen && handleToolModalKey(ev, session)) return;
-  if (session.planModalOpen && handlePlanModalKey(ev, session)) return;
-  if (session.esmPanelOpen && handleESMPanelKey(ev, session)) return;
+  // Modal overlays consume their navigation keys first. Text keys that are not
+  // modal shortcuts are dropped too: an open panel hides the editor and owns
+  // the keyboard, so stray typing must not mutate an invisible draft.
+  if (session.toolModalOpen) {
+    if (handleToolModalKey(ev, session)) return;
+    if (ev.type === "text") return;
+  }
+  if (session.planModalOpen) {
+    if (handlePlanModalKey(ev, session)) return;
+    if (ev.type === "text") return;
+  }
+  if (session.esmPanelOpen) {
+    if (handleESMPanelKey(ev, session)) return;
+    if (ev.type === "text") return;
+  }
 
   if (ev.type === "text") {
     if (ev.paste) session.input.insertPaste(ev.text);

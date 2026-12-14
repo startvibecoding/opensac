@@ -50,7 +50,12 @@ import { buildContextContributions } from "../contextfiles/contribution.ts";
 import { CONTEXT_FILES_CONTRIBUTION } from "../contextfiles/plugin.ts";
 import { Center } from "../expert/center.ts";
 import { type Bundle, type Summary } from "../expert/expert.ts";
-import { type Client, closeClients, connectServers } from "../mcp/mcp.ts";
+import {
+  type Client,
+  closeClients,
+  connectServers,
+  prepareMCPServerClient,
+} from "../mcp/mcp.ts";
 import { loadConfiguredServers } from "../mcp/config.ts";
 import { type Model, type ThinkingLevel } from "../provider/types.ts";
 import {
@@ -91,7 +96,7 @@ import {
 } from "../skills/mod.ts";
 import { createImageGenerationContribution } from "../tools/image_generation.ts";
 import { createSkillRefContribution } from "../tools/skill_ref.ts";
-import { createRegistry, type Registry } from "../tools/tool.ts";
+import { createRegistry, type Registry, type Tool } from "../tools/tool.ts";
 import {
   ensureProjectSkill,
   skillName as WorkflowSkillName,
@@ -172,6 +177,10 @@ import { installRegistryContributions } from "../tools/contribution.ts";
 import type { PluginLoader } from "./plugin/plugin_loader.ts";
 import type { RuntimeEventHub } from "./event_hub.ts";
 import { type SessionCapabilities } from "../session/session_events.ts";
+import {
+  generateSessionTitle as generateSessionTitleImpl,
+  type SessionTitleOptions,
+} from "./session_title.ts";
 
 /** The front-end-neutral state required to construct and run a session. */
 export interface SessionRuntimeInit {
@@ -240,6 +249,13 @@ export class SessionRuntime {
   resourceWorkflows: boolean;
   resourceBrowser: boolean;
   closed: boolean;
+  /**
+   * Serializes one optional transient title subagent per session. Closing the
+   * Runtime aborts an in-flight attempt so it cannot persist a late title
+   * after resources were released.
+   */
+  titleGenerating = false;
+  titleAbort: AbortController | null = null;
 
   constructor(init: SessionRuntimeInit = {}) {
     this.id = init.id ?? "";
@@ -342,6 +358,9 @@ export class SessionRuntime {
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    const cancelTitle = this.titleAbort;
+    this.titleAbort = null;
+    cancelTitle?.abort();
     const clients = this.mcpClients;
     this.mcpClients = [];
     closeClients(clients);
@@ -1570,6 +1589,109 @@ export class SessionRuntime {
     await this.connectMCP(signal, policy);
   }
 
+  /**
+   * Reconnects the configured MCP servers and replaces their tools on this
+   * Runtime's registry without restarting the process. A server that fails to
+   * reconnect under an optional policy keeps its previous client and tools; a
+   * failed strict reload leaves the previous configuration untouched.
+   */
+  async reloadConfiguredMCP(
+    signal: AbortSignal | undefined,
+    policy: MCPPolicy,
+  ): Promise<void> {
+    this.ensureOpen();
+    const registry = this.registry;
+    if (registry === null) {
+      throw new Error("runtime registry is required");
+    }
+    let configured;
+    try {
+      configured = loadConfiguredServers(this.workDir);
+    } catch (err) {
+      if (policy.optional) {
+        if (policy.onError !== undefined) policy.onError(err);
+        return;
+      }
+      throw err;
+    }
+    const servers = [...configured, ...policy.servers].filter((server) =>
+      isMCPServerEnabled(server),
+    );
+    const seenNames = new Set<string>();
+    for (const server of servers) {
+      const name = (server.name ?? "").trim();
+      if (seenNames.has(name)) {
+        const error = new Error(
+          `duplicate MCP server name ${JSON.stringify(server.name)}`,
+        );
+        if (policy.optional) {
+          if (policy.onError !== undefined) policy.onError(error);
+          return;
+        }
+        throw error;
+      }
+      seenNames.add(name);
+    }
+    const ctx = signal ?? new AbortController().signal;
+    const oldClients = this.mcpClients;
+    const oldByName = new Map(
+      oldClients.map((client) => [(client.name ?? "").trim(), client]),
+    );
+    const oldToolNames = new Set<string>();
+    for (const client of oldClients) {
+      for (const name of client.toolNames ?? []) oldToolNames.add(name);
+    }
+    const reserved = new Set<string>();
+    for (const tool of registry.all()) {
+      if (!oldToolNames.has(tool.name())) reserved.add(tool.name());
+    }
+    const prepared = new Map<string, { client: Client; tools: Tool[] }>();
+    const failedNames = new Set<string>();
+    try {
+      for (const server of servers) {
+        const name = (server.name ?? "").trim();
+        try {
+          const result = await prepareMCPServerClient(
+            ctx,
+            server,
+            registry,
+            policy.callbacks ?? {},
+            reserved,
+          );
+          prepared.set(name, result);
+        } catch (err) {
+          if (!policy.optional) throw err;
+          if (oldByName.has(name)) failedNames.add(name);
+          if (policy.onError !== undefined) policy.onError(err);
+        }
+      }
+    } catch (err) {
+      for (const entry of prepared.values()) closeClients([entry.client]);
+      throw err;
+    }
+    const keptOld = new Set<Client>();
+    for (const name of failedNames) {
+      const client = oldByName.get(name);
+      if (client !== undefined) keptOld.add(client);
+    }
+    const closeAfter: Client[] = [];
+    for (const client of oldClients) {
+      if (keptOld.has(client)) continue;
+      for (const toolName of client.toolNames ?? []) registry.remove(toolName);
+      closeAfter.push(client);
+    }
+    for (const entry of prepared.values()) {
+      for (const tool of entry.tools) registry.register(tool);
+    }
+    const nextClients: Client[] = [];
+    for (const client of oldClients) {
+      if (keptOld.has(client)) nextClients.push(client);
+    }
+    for (const entry of prepared.values()) nextClients.push(entry.client);
+    this.mcpClients = nextClients;
+    closeClients(closeAfter);
+  }
+
   // --- Agent construction ---------------------------------------------------
 
   /** Builds the Agent using this runtime's shared resources. */
@@ -1594,6 +1716,17 @@ export class SessionRuntime {
       opts.iterationBudget = policyBudget;
     }
     return this.doBuildAgent(registry, manager, opts, true);
+  }
+
+  /**
+   * Creates and persists one automatic title for a titleless session through a
+   * transient, non-persisted Agent. Safe to call after every completed Run.
+   */
+  async generateSessionTitle(
+    signal?: AbortSignal,
+    opts: SessionTitleOptions = {},
+  ): Promise<string> {
+    return await generateSessionTitleImpl(this, signal, opts);
   }
 
   /**
@@ -1636,8 +1769,16 @@ export class SessionRuntime {
     if (opts.sandboxEnabled === false) sandboxMgr = undefined;
     let extraContext = this.extraContext;
     let ruleContent = this.ruleContent;
-    const expertBinding = this.expert;
+    let expertBinding = this.expert;
     const mailbox = this.mailbox;
+    if (opts.minimalContext === true) {
+      // A minimal transient role must not inherit the session's project rules,
+      // active-skill context, or expert identity. Its own extraContext is the
+      // complete role instruction supplied by the Runtime owner.
+      extraContext = "";
+      ruleContent = "";
+      expertBinding = null;
+    }
     const projected = projectExpertBuild(expertBinding, {
       multiAgent: opts.multiAgent ?? false,
     });
@@ -1719,6 +1860,41 @@ export class SessionRuntime {
         registry.register(createExtendBudgetTool());
       }
     }
+    // Conversation-title generation is Runtime-owned because only this
+    // boundary knows both the resolved provider and the durable session.
+    // DeepSeek endpoints can return a title inside the first model response;
+    // when one is persisted, the adapter callback is merely a projection hook.
+    let requestTitle = false;
+    let persistTitle: ((title: string) => void) | undefined;
+    if (
+      manager !== undefined &&
+      (opts.parentId ?? "") === "" &&
+      opts.auxiliaryRole !== true &&
+      opts.provider?.supportsNativeTitle?.() === true
+    ) {
+      const info = manager.getLatestSessionInfo();
+      if (info === null || info.name.trim() === "") {
+        requestTitle = true;
+        persistTitle = (title: string) => {
+          const trimmed = title.trim();
+          if (trimmed === "") return;
+          try {
+            if (manager.getHeader() !== null && manager.getFile() !== "") {
+              manager.reload();
+            }
+            const existing = manager.getLatestSessionInfo();
+            if (existing !== null && existing.name.trim() !== "") return;
+            manager.appendSessionTitle(trimmed, "auto");
+          } catch {
+            // Title generation is best-effort. Shared Runtime code may run
+            // behind a terminal UI, so persistence diagnostics must not be
+            // written to the process log and corrupt managed output.
+            return;
+          }
+          opts.onTitle?.(trimmed);
+        };
+      }
+    }
     const cfg: AgentLoopConfig = {
       id: opts.id,
       parentId: opts.parentId,
@@ -1756,6 +1932,9 @@ export class SessionRuntime {
       runtimeOwnsTurnEnd: opts.runtimeOwnsTurnEnd,
       runtimeOwnsUserEntry: opts.runtimeOwnsUserEntry,
       userEntryId: opts.userEntryId,
+      requestTitle,
+      onTitle: persistTitle,
+      minimalTools: opts.minimalContext === true,
       toolExecutionMode,
       maxToolConcurrency,
       maxIterations: opts.maxIterations,
@@ -1861,6 +2040,18 @@ export interface AgentBuildOptions {
   userEntryId?: string;
   auxiliaryRole?: boolean;
   /**
+   * Omits Runtime-owned project context, rules, and expert identity for a
+   * narrowly-scoped transient role (the title subagent). Its own extraContext
+   * is the complete role instruction.
+   */
+  minimalContext?: boolean;
+  /**
+   * Invoked after the Runtime persists an automatically generated session
+   * title. The title is already durable when the hook runs; adapters use it
+   * only to project (for example publish a title-updated notification).
+   */
+  onTitle?: (title: string) => void;
+  /**
    * Hydrates the built Agent with the replayed session history (messages and
    * entry IDs) from the bound manager. Adapters that replay history
    * themselves after the build must keep this off to avoid double loading.
@@ -1898,6 +2089,7 @@ export function agentBuildOptionsFromConfig(
     userEntryId: cfg.userEntryId,
     approvalHandler: cfg.approvalHandler,
     approvalDecisionLookup: cfg.approvalDecisionLookup,
+    onTitle: cfg.onTitle,
   };
 }
 

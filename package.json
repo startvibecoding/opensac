@@ -12,7 +12,8 @@
     "#testing/*": "./src/testing/*.ts"
   },
   "scripts": {
-    "start": "node --import ./scripts/test/preload.mjs src/main.ts",
+    "start": "node scripts/dev.ts",
+    "dev": "node scripts/dev.ts",
     "run": "npm run start",
     "version": "node scripts/version.ts",
     "gen:worker-sources": "node scripts/gen_worker_sources.ts",

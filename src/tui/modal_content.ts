@@ -307,16 +307,11 @@ export class ModalContentCache implements ModalContentView {
  */
 export function wrapBlockLines(text: string, width: number): string[] {
   if (text === "") return [""];
-  if (!text.includes("\n")) return splitWrapped(wrapANSI(text, width));
-  const out: string[] = [];
-  for (const line of text.split("\n")) {
-    out.push(...splitWrapped(wrapANSI(line, width)));
-  }
-  return out.length > 0 ? out : [""];
-}
-
-function splitWrapped(wrapped: string): string[] {
-  return wrapped.includes("\n") ? wrapped.split("\n") : [wrapped];
+  // wrapANSI already splits the source into lines and preserves blank lines,
+  // so wrapping the whole block once avoids re-splitting/re-joining every line
+  // of a large tool output (the Ctrl+O cold-open hot path).
+  const wrapped = wrapANSI(text, width);
+  return wrapped === "" ? [""] : wrapped.split("\n");
 }
 
 function charTotal(lines: string[]): number {

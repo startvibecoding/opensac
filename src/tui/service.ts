@@ -16,6 +16,7 @@ import {
   type CoreExpertBundleView,
   type CoreExpertStateView,
   type CoreExpertSummaryView,
+  type CorePluginView,
   type CorePreparedInput,
   type CorePromptAccepted,
   type CorePromptInput,
@@ -111,6 +112,9 @@ export interface TUISkillView {
   active: boolean;
 }
 
+/** The neutral projection of one plugin (built-in or discovered package). */
+export type TUIPluginView = CorePluginView;
+
 /** Scope of a settings document read (effective merge or global sparse). */
 export type TUISettingsReadScope = "effective" | "global";
 
@@ -174,6 +178,12 @@ export interface TUICompactAccepted {
   sessionId: string;
   runId: string;
   status: "running";
+}
+
+/** Result of reconnecting affected sessions' configured MCP servers. */
+export interface TUIMcpReloadResult {
+  reloadedSessions: string[];
+  failures: string[];
 }
 
 /** One provider entry of the secret-safe settings view. */
@@ -378,6 +388,17 @@ export interface TUIService {
   setSkillActive(input: TUISkillInput): Promise<TUISessionView>;
   /** Projects the discovered skill index for one session. */
   listSkills(input: { sessionId: string }): Promise<TUISkillView[]>;
+  /** Projects the plugin inventory (built-ins plus discovered packages). */
+  listPlugins(): Promise<TUIPluginView[]>;
+  /** Enables/disables one plugin declaration and returns the fresh inventory. */
+  setPluginEnabled(input: {
+    id: string;
+    enabled: boolean;
+  }): Promise<TUIPluginView[]>;
+  /** Installs one local package directory or npm spec and grants trust. */
+  installPlugin(input: { source: string }): Promise<{ installed: string }>;
+  /** Removes one installed plugin package and revokes trust. */
+  removePlugin(input: { id: string }): Promise<{ removed: string }>;
   addAttachment(input: TUIAttachmentInput): Promise<TUIAttachmentView>;
   /** Lists the session's stored attachments (Core-owned projections). */
   listAttachments(input: { sessionId: string }): Promise<TUIAttachmentView[]>;
@@ -413,6 +434,12 @@ export interface TUIService {
   updateEnv(input: {
     vars: Record<string, string>;
   }): Promise<Record<string, string>>;
+  /** Reconnects configured MCP servers in affected sessions. */
+  reloadMcp(input: {
+    scope: TUISettingsWriteScope;
+    sessionId?: string;
+    workDir?: string;
+  }): Promise<TUIMcpReloadResult>;
   /** Projects one session's rule/extra system-prompt context. */
   getSessionContext(input: {
     sessionId: string;
@@ -533,6 +560,18 @@ export interface FakeTUIService extends TUIService {
    * path can be exercised without a real Core restart.
    */
   seedTranscript(sessionId: string, messages: TUITranscriptMessage[]): void;
+  /** Test-only: records each plugin enable/disable request. */
+  pluginEnableChanges: Array<{ id: string; enabled: boolean }>;
+  /** Test-only: records each plugin install source. */
+  pluginInstalls: string[];
+  /** Test-only: records each plugin removal id. */
+  pluginRemoves: string[];
+  /** Test-only: records each MCP reload request. */
+  mcpReloads: Array<{
+    scope: TUISettingsWriteScope;
+    sessionId?: string;
+    workDir?: string;
+  }>;
   /** Test-only: the answer returned by `askTransient`. */
   transientAnswer: string;
   /**
@@ -559,6 +598,7 @@ interface FakeSession {
   esmActiveAgentId: string;
   messageCount: number;
   preview: string;
+  title: string;
   /** The fake's durable conversation, replayed on resume. */
   transcript: TUITranscriptMessage[];
 }
@@ -580,7 +620,12 @@ interface FakeRun {
  * runs, and events live in memory with stable IDs (`session-1`, `run-1`) and
  * stable timestamps.
  */
-export function createFakeTUIService(): FakeTUIService {
+export function createFakeTUIService(
+  options: {
+    providerCatalog?: TUIProviderCatalogEntry[];
+    plugins?: TUIPluginView[];
+  } = {},
+): FakeTUIService {
   const sessions = new Map<string, FakeSession>();
   const runs = new Map<string, FakeRun>();
   const decisions = new Map<string, TUIDecisionRequest>();
@@ -606,17 +651,58 @@ export function createFakeTUIService(): FakeTUIService {
     providers: {},
   };
   let envVars: Record<string, string> = {};
-  const providerCatalog: TUIProviderCatalogEntry[] = [
-    {
-      id: "test-provider",
-      configured: true,
-      isDefault: true,
-      api: "openai-chat",
-      baseUrl: "https://example.invalid",
-      modelCount: 1,
-      models: [{ id: "test-model", name: "Test Model" }],
-    },
-  ];
+  const mcpReloads: FakeTUIService["mcpReloads"] = [];
+  const pluginEnableChanges: FakeTUIService["pluginEnableChanges"] = [];
+  const pluginInstalls: string[] = [];
+  const pluginRemoves: string[] = [];
+  let pluginCatalog: TUIPluginView[] = options.plugins
+    ? options.plugins.map((entry) => ({
+        ...entry,
+        contributes: [...entry.contributes],
+        hooks: [...entry.hooks],
+      }))
+    : [
+        {
+          id: "builtin:core-tools",
+          source: "builtin",
+          path: "",
+          apiVersion: 1,
+          contributes: ["tools"],
+          hooks: [],
+          trusted: true,
+          enabled: true,
+          loaded: true,
+          reason: "always installed",
+        },
+        {
+          id: "demo.plugin",
+          source: "project",
+          path: "/workspace/project/.opensac/plugins/demo.plugin",
+          apiVersion: 1,
+          contributes: ["tools"],
+          hooks: [],
+          trusted: true,
+          enabled: true,
+          loaded: true,
+          reason: "",
+        },
+      ];
+  const providerCatalog: TUIProviderCatalogEntry[] = options.providerCatalog
+    ? options.providerCatalog.map((entry) => ({
+        ...entry,
+        models: entry.models.map((model) => ({ ...model })),
+      }))
+    : [
+        {
+          id: "test-provider",
+          configured: true,
+          isDefault: true,
+          api: "openai-chat",
+          baseUrl: "https://example.invalid",
+          modelCount: 1,
+          models: [{ id: "test-model", name: "Test Model" }],
+        },
+      ];
   let transientAnswerValue = "stub answer";
   const expertCatalog: TUIExpertSummaryView[] = [
     {
@@ -822,6 +908,7 @@ export function createFakeTUIService(): FakeTUIService {
         esmActiveAgentId: "",
         messageCount: 0,
         preview: "",
+        title: "",
         transcript: [],
       });
       return Promise.resolve(view);
@@ -887,6 +974,7 @@ export function createFakeTUIService(): FakeTUIService {
           modTime: session.view.updatedAt,
           messageCount: session.messageCount,
           preview: session.preview,
+          title: session.title,
         }));
       return Promise.resolve(entries);
     },
@@ -999,6 +1087,44 @@ export function createFakeTUIService(): FakeTUIService {
       });
     },
 
+    listPlugins(): Promise<TUIPluginView[]> {
+      return Promise.resolve(
+        pluginCatalog.map((entry) => ({
+          ...entry,
+          contributes: [...entry.contributes],
+          hooks: [...entry.hooks],
+        })),
+      );
+    },
+
+    setPluginEnabled(input): Promise<TUIPluginView[]> {
+      if (input.id.startsWith("builtin:")) {
+        return Promise.reject(
+          new TUIServiceError("built-in plugins cannot be toggled"),
+        );
+      }
+      const row = pluginCatalog.find((entry) => entry.id === input.id);
+      if (row === undefined) {
+        return Promise.reject(
+          new TUIServiceError(`plugin not found: ${input.id}`),
+        );
+      }
+      pluginEnableChanges.push({ id: input.id, enabled: input.enabled });
+      row.enabled = input.enabled;
+      return this.listPlugins();
+    },
+
+    installPlugin(input): Promise<{ installed: string }> {
+      pluginInstalls.push(input.source);
+      return Promise.resolve({ installed: input.source.trim() });
+    },
+
+    removePlugin(input): Promise<{ removed: string }> {
+      pluginRemoves.push(input.id);
+      pluginCatalog = pluginCatalog.filter((entry) => entry.id !== input.id);
+      return Promise.resolve({ removed: input.id });
+    },
+
     settings(): Promise<TUISettingsView> {
       return Promise.resolve({
         defaultProvider: "test-provider",
@@ -1082,6 +1208,32 @@ export function createFakeTUIService(): FakeTUIService {
 
     listEnv(): Promise<Record<string, string>> {
       return Promise.resolve({ ...envVars });
+    },
+    reloadMcp(input): Promise<TUIMcpReloadResult> {
+      mcpReloads.push({
+        scope: input.scope,
+        ...(input.sessionId === undefined
+          ? {}
+          : { sessionId: input.sessionId }),
+        ...(input.workDir === undefined ? {} : { workDir: input.workDir }),
+      });
+      return Promise.resolve({
+        reloadedSessions:
+          input.sessionId === undefined ? [] : [input.sessionId],
+        failures: [],
+      });
+    },
+    get mcpReloads() {
+      return mcpReloads;
+    },
+    get pluginEnableChanges() {
+      return pluginEnableChanges;
+    },
+    get pluginInstalls() {
+      return pluginInstalls;
+    },
+    get pluginRemoves() {
+      return pluginRemoves;
     },
 
     updateEnv(input: {
@@ -1202,6 +1354,7 @@ export function createFakeTUIService(): FakeTUIService {
           esmActiveAgentId: "",
           messageCount: session.messageCount,
           preview: session.preview,
+          title: session.title,
           // A fork branches the same conversation, so it carries the source's
           // durable turns.
           transcript: session.transcript.map((message) => ({ ...message })),

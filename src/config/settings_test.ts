@@ -230,7 +230,10 @@ test("default skillHub settings", () => {
 
 test("getProviderConfig and getModelConfig", () => {
   const s = defaultSettings();
-  assertEquals(getProviderConfig(s, "deepseek-openai")!.api, "openai-chat");
+  assertEquals(
+    getProviderConfig(s, "deepseek-openai")!.api,
+    "openai-responses",
+  );
   assertEquals(getProviderConfig(s, "nonexistent"), undefined);
   const mc = getModelConfig(s, "deepseek-openai", "deepseek-v4-flash");
   assertEquals(mc!.name, "DeepSeek V4 Flash");
@@ -238,44 +241,54 @@ test("getProviderConfig and getModelConfig", () => {
   assertEquals(getModelConfig(s, "nonexistent", "model"), undefined);
 });
 
-test("moark/gitee model maxTokens table", () => {
+test("moark model maxTokens table", () => {
   const s = defaultSettings();
   const want: Record<string, number> = {
+    "deepseek-v4.1-flash-1017": 0,
+    "deepseek-v4.1-flash": 0,
+    "hy4-flash": 0,
+    hy4: 0,
+    "Qwen4-Max": 0,
+    "qwen4-35b-a3b": 65536,
+    "qwen3.8-flash": 0,
+    "qwen3.8-max": 0,
+    "glm-5.3-flash": 131072,
+    "glm-5.3": 131072,
+    "glm-5.4": 131072,
+    "MiniMax-M4": 262144,
+    "MiniMax-M3.1-Flash": 0,
+    "step-3.7-flash": 16384,
+    "step-5": 65536,
     auto: 0,
-    "glm-5.1": 131072,
-    "qwen3.5-flash": 65536,
-    "qwen3.6-flash": 65536,
-    "qwen3.6-plus": 65536,
+    "deepseek-v4-flash": 384000,
+    "deepseek-v4-flash-0731": 0,
     "deepseek-v4-pro": 384000,
     "deepseek-v4-pro-0813": 0,
-    "qwen3.7-max": 65536,
-    "qwen3.8-max": 0,
-    "qwen3.8-max-0902": 131072,
-    "qwen3.8-27b": 0,
-    "qwen3.8-omni-flash": 131072,
-    "glm-5.3": 131072,
-    "glm-5.3-flash": 131072,
     "ernie-5.0-thinking": 65536,
+    "gemma-4-26b-a4b-it": 32768,
+    "glm-5": 32768,
+    "glm-5.1": 131072,
     "kimi-k2.5": 262144,
     "kimi-k2.6": 262144,
     "kimi-k2.7-code": 262144,
     "kimi-k3": 262144,
-    "glm-5": 32768,
-    "qwen3.7-plus": 65536,
+    "kimi-k3.1-pro": 262144,
+    "kimi-k3.1-pro-highspeed": 262144,
+    "mimo-v2.5-pro": 131072,
+    "mimo-v2.6-pro-ultraspeed": 131072,
     "minimax-m2.7": 131072,
     "minimax-m3": 128000,
-    "MiniMax-M4": 262144,
-    "mimo-v2.5-pro": 131072,
-    "gemma-4-26b-a4b-it": 32768,
-    "deepseek-v4-flash": 384000,
-    "deepseek-v4-flash-0731": 0,
-    "deepseek-v4.1-flash": 0,
-    "step-3.7-flash": 16384,
-    "qwen3.8-flash": 0,
+    "qwen3.5-flash": 65536,
+    "qwen3.6-flash": 65536,
+    "qwen3.6-plus": 65536,
+    "qwen3.7-max": 65536,
+    "qwen3.7-plus": 65536,
+    "qwen3.8-27b": 0,
+    "qwen3.8-max-0902": 131072,
+    "qwen3.8-omni-flash": 131072,
   };
   const moark = s.providers!["moark"];
   assertEquals(moark.maxImagesPerRequest, 5);
-  assertEquals(s.providers!["gitee"].maxImagesPerRequest, 5);
   assertEquals(moark.models.length, Object.keys(want).length);
   for (const model of moark.models) {
     assert(model.id in want, `unexpected moark model ${model.id}`);
@@ -283,40 +296,30 @@ test("moark/gitee model maxTokens table", () => {
   }
 });
 
-test("gitee/moark qwen3.8-27b defaults", () => {
+test("moark qwen3.8-27b defaults", () => {
   const s = defaultSettings();
-  for (const providerName of ["gitee", "moark"]) {
-    const model = getModelConfig(s, providerName, "qwen3.8-27b");
-    assert(model, `${providerName} missing qwen3.8-27b`);
-    assert(model.reasoning && model.contextWindow === 1000000);
-    assertEquals(model.input, ["text", "image", "video"]);
-    assertEquals(model.maxTokens, undefined);
-    assert(!modelMaxTokensWasSet(model));
-  }
+  const model = getModelConfig(s, "moark", "qwen3.8-27b");
+  assert(model, `moark missing qwen3.8-27b`);
+  assert(model.reasoning && model.contextWindow === 1000000);
+  assertEquals(model.input, ["text", "image", "video"]);
+  assertEquals(model.maxTokens, undefined);
+  assert(!modelMaxTokensWasSet(model));
 });
 
-test("gitee/moark qwen3.8-omni-flash defaults", () => {
+test("moark qwen3.8-omni-flash defaults", () => {
   const s = defaultSettings();
-  for (const providerName of ["gitee", "moark"]) {
-    const model = getModelConfig(s, providerName, "qwen3.8-omni-flash");
-    assert(model, `${providerName} missing qwen3.8-omni-flash`);
-    assert(model.reasoning && model.contextWindow === 1000000);
-    assertEquals(model.input, ["text", "image", "audio", "video"]);
-    assertEquals(model.maxTokens, 131072);
-  }
+  const model = getModelConfig(s, "moark", "qwen3.8-omni-flash");
+  assert(model, `moark missing qwen3.8-omni-flash`);
+  assert(model.reasoning && model.contextWindow === 1000000);
+  assertEquals(model.input, ["text", "image", "audio", "video"]);
+  assertEquals(model.maxTokens, 131072);
 });
 
 test("xiaomi mimo-v2.6, bai channel, and model ordering", () => {
   const s = defaultSettings();
   assertEquals(
     s.providers!["xiaomi"].models.map((m) => m.id),
-    [
-      "mimo-v2.5",
-      "mimo-v2.5-pro",
-      "mimo-v2.5-pro-ultraspeed",
-      "mimo-v2.6-pro",
-      "mimo-v2.6-flash",
-    ],
+    ["mimo-v2.6-flash", "mimo-v2.6-pro"],
   );
   for (const id of ["mimo-v2.6-pro", "mimo-v2.6-flash"]) {
     const model = getModelConfig(s, "xiaomi", id);
@@ -351,7 +354,11 @@ test("volcengine plan models use shared maxTokens", () => {
     const p = s.providers![providerName];
     assert(p, `missing ${providerName}`);
     for (const model of p.models) {
-      if (model.id === "glm-5.3" || model.id === "glm-5.3-flash") {
+      if (
+        model.id === "glm-5.3" ||
+        model.id === "glm-5.3-flash" ||
+        model.id === "glm-5.4"
+      ) {
         assertEquals(model.maxTokens ?? 0, 0, `${providerName} ${model.id}`);
         continue;
       }
@@ -731,12 +738,12 @@ test("saveGlobalSettingsPatch rejects invalid existing json", () => {
 
 test("recordModelCompatFallback persists compat and keeps siblings sparse", () => {
   withConfigDir(() => {
-    recordModelCompatFallback("gitee", "glm-5", {
+    recordModelCompatFallback("moark", "glm-5", {
       thinkingFormat: "thinking-only",
       supportsReasoningEffort: false,
     });
     const loaded = loadGlobalSettingsOrDefault();
-    const model = getModelConfig(loaded, "gitee", "glm-5");
+    const model = getModelConfig(loaded, "moark", "glm-5");
     assertEquals(model?.compat?.thinkingFormat, "thinking-only");
     assertEquals(model?.compat?.supportsReasoningEffort, false);
     // The built-in metadata survives the write.
@@ -748,10 +755,10 @@ test("recordModelCompatFallback persists compat and keeps siblings sparse", () =
       string,
       Record<string, unknown>
     >;
-    assertEquals(Object.keys(providers), ["gitee"]);
+    assertEquals(Object.keys(providers), ["moark"]);
     // Existing sibling provider fields are preserved and unrelated providers
     // are not materialized into settings.json.
-    const entry = providers["gitee"];
+    const entry = providers["moark"];
     assert(!("api" in entry));
     assert(!("openai" in providers));
   });

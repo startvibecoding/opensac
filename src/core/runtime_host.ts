@@ -176,6 +176,7 @@ import {
   type RuntimeLeaseGuard,
 } from "../session/mod.ts";
 import { acquireExecutionAdmission } from "../agentruntime/execution_admission.ts";
+import { inspectSessionExecutions } from "../agentruntime/execution.ts";
 import { RecoveryCoordinator } from "../agentruntime/recovery_coordinator.ts";
 import { deliveryFailureRetryable } from "../agentruntime/delivery_coordinator.ts";
 import { knowledgeBaseCronJobID } from "../agentruntime/knowledge_cron.ts";
@@ -244,8 +245,15 @@ import {
 } from "../agentruntime/plugin/builtin.ts";
 import {
   discoverPlugins,
+  readPackage,
   type PluginDiscoveryResult,
 } from "../agentruntime/plugin/discovery.ts";
+import {
+  installPluginPackage,
+  removeInstalledPlugin,
+  setPluginEnabledEntries,
+  type PluginEnabledUpdate,
+} from "../agentruntime/plugin/management.ts";
 import { isPluginTrusted } from "../agentruntime/plugin/trust.ts";
 import {
   AgentManagerESMAdapter,
@@ -476,6 +484,40 @@ export function createProductionCoreExtensionHandler(
     options.getSessionSkillState ??
     ((sessionId: string) =>
       Promise.resolve({ sessionId, workDir: "", activeSkills: [] }));
+  const pluginListView = async (): Promise<Record<string, unknown>> => {
+    // The management surface projects the Runtime's own plugin door
+    // (proposal §12.2.6): discovery, trust, and what a resident session
+    // loaded. It never imports a package, so listing is safe even when a
+    // package on disk is broken or hostile — the same contract
+    // `opensac plugin list` has.
+    const project = options.pluginProjection;
+    if (project === undefined) {
+      return { plugins: [], issues: [], available: false };
+    }
+    const views = await project();
+    return {
+      available: true,
+      plugins: views,
+      // An issue is a package the host skipped; the reason is why, which is
+      // what a user needs to fix it.
+      issues: views
+        .filter((view) => view.reason !== "" && !view.enabled)
+        .map((view) => ({
+          id: view.id,
+          source: view.source,
+          reason: view.reason,
+        })),
+    };
+  };
+  const refreshPluginSettings = (): void => {
+    const fresh = loadSettingsFor(nodeRuntime.cwd());
+    for (const key of Object.keys(settings)) {
+      if (!Object.prototype.hasOwnProperty.call(fresh, key)) {
+        delete (settings as Record<string, unknown>)[key];
+      }
+    }
+    Object.assign(settings, fresh);
+  };
   const getSkillHubService = (
     input: Record<string, unknown>,
   ): SkillHubService => {
@@ -859,30 +901,28 @@ export function createProductionCoreExtensionHandler(
       }
       case "manage.providers.list":
         return { providers: providerViews(settings) };
-      case "manage.plugins.list": {
-        // The management surface projects the Runtime's own plugin door
-        // (proposal §12.2.6): discovery, trust, and what a resident session
-        // loaded. It never imports a package, so listing is safe even when a
-        // package on disk is broken or hostile — the same contract
-        // `opensac plugin list` has.
-        const project = options.pluginProjection;
-        if (project === undefined) {
-          return { plugins: [], issues: [], available: false };
-        }
-        const views = await project();
-        return {
-          available: true,
-          plugins: views,
-          // An issue is a package the host skipped; the reason is why, which is
-          // what a user needs to fix it.
-          issues: views
-            .filter((view) => view.reason !== "" && !view.enabled)
-            .map((view) => ({
-              id: view.id,
-              source: view.source,
-              reason: view.reason,
-            })),
-        };
+      case "manage.plugins.list":
+        return await pluginListView();
+      case "manage.plugins.set": {
+        const updates = pluginEnabledUpdates(input);
+        setPluginEnabledEntries(updates);
+        refreshPluginSettings();
+        return await pluginListView();
+      }
+      case "manage.plugins.install": {
+        const sourceValue = input.source ?? input.spec;
+        const source =
+          typeof sourceValue === "string" ? sourceValue.trim() : "";
+        if (source === "") throw new Error("source is required");
+        const result = installPluginPackage(source);
+        refreshPluginSettings();
+        return result;
+      }
+      case "manage.plugins.remove": {
+        const id = requiredString(input, "id");
+        const result = removeInstalledPlugin(id);
+        refreshPluginSettings();
+        return result;
       }
       case "manage.settings.get":
         return settingsView(settings);
@@ -1031,6 +1071,31 @@ function requiredString(params: Record<string, unknown>, key: string): string {
     throw new Error(`${key} is required`);
   }
   return value.trim();
+}
+
+function pluginEnabledUpdates(
+  input: Record<string, unknown>,
+): PluginEnabledUpdate[] {
+  const raw = input.updates;
+  if (Array.isArray(raw)) {
+    if (raw.length === 0) {
+      throw new Error("plugin updates must contain at least one entry");
+    }
+    return raw.map((entry) => {
+      const object = requireObject(entry, "plugin update");
+      const id = typeof object.id === "string" ? object.id.trim() : "";
+      if (id === "") throw new Error("plugin id is required");
+      if (typeof object.enabled !== "boolean") {
+        throw new Error("plugin enabled must be boolean");
+      }
+      return { id, enabled: object.enabled };
+    });
+  }
+  const id = typeof input.id === "string" ? input.id.trim() : "";
+  if (id === "" || typeof input.enabled !== "boolean") {
+    throw new Error("plugin id and enabled are required");
+  }
+  return [{ id, enabled: input.enabled }];
 }
 
 function optionalStatus(value: unknown): string {
@@ -2767,6 +2832,7 @@ function providerCatalogView(settings: Settings): CoreProviderCatalogView[] {
       models: resolvedModels(settings, id).map((model) => ({
         id: model.id,
         name: model.name,
+        ...(model.reasoning === true ? { reasoning: true } : {}),
       })),
     };
   });
@@ -3373,6 +3439,9 @@ class ProductionCoreSessionRuntime implements CoreSessionRuntime {
   /** The running ESM continuation worker, if any. */
   #esmWorker:
     { runId: string; cancel: () => void; done: Promise<void> } | undefined;
+  /** Deferred best-effort title attempt for the latest successful Run. */
+  #titleTimer: ReturnType<typeof setTimeout> | undefined;
+  #titleListener: ((title: string) => void) | undefined;
   /** The ESM role agent currently executing, if any. */
   #esmActiveAgentId = "";
   /**
@@ -3450,13 +3519,19 @@ class ProductionCoreSessionRuntime implements CoreSessionRuntime {
    * the summary also creates the persisted row of a fresh session, so its
    * identity is Core-owned and visible to session listings immediately.
    */
-  persistedSummary(): { workDir?: string; mode?: string } {
+  setTitleListener(listener: (title: string) => void): void {
+    this.#titleListener = listener;
+  }
+
+  persistedSummary(): { workDir?: string; mode?: string; title?: string } {
     const manager = this.#ensureManager();
     const header = manager.getHeader();
     const mode = manager.getLatestModeChange()?.mode ?? "";
+    const title = manager.getLatestSessionInfo()?.name.trim() ?? "";
     return {
       workDir: header?.cwd ?? this.#workDir,
       ...(mode.trim() === "" ? {} : { mode }),
+      ...(title === "" ? {} : { title }),
     };
   }
 
@@ -3648,6 +3723,21 @@ class ProductionCoreSessionRuntime implements CoreSessionRuntime {
       ruleContent: runtime.ruleContent,
       extraContext: runtime.extraContext,
     };
+  }
+
+  async reloadMCP(): Promise<void> {
+    // A runtime that has not been built yet will load the new configuration
+    // when it is built; only an already-live session needs reconnecting.
+    if (this.#runtime === undefined) return;
+    const failures: string[] = [];
+    await this.#runtime.reloadConfiguredMCP(undefined, {
+      servers: [],
+      optional: true,
+      onError: (err) => {
+        failures.push(err instanceof Error ? err.message : String(err));
+      },
+    });
+    if (failures.length > 0) throw new Error(failures.join("; "));
   }
 
   async setContext(input: {
@@ -4220,6 +4310,7 @@ class ProductionCoreSessionRuntime implements CoreSessionRuntime {
       extraContext: runtime.extraContext,
       ruleContent: runtime.ruleContent,
       hydrateHistory: true,
+      onTitle: this.#titleListener,
       conversationTurnId: descriptor.turnId,
       intentId: descriptor.intent.id,
       runId,
@@ -4454,6 +4545,18 @@ class ProductionCoreSessionRuntime implements CoreSessionRuntime {
             // event, the run view, and the durable row agree.
             payload.status = terminalState;
             terminal = true;
+            if (terminalState === "completed") {
+              const generation = agent.generationSettings();
+              self.#scheduleTitleAfterRun({
+                provider: created.provider,
+                providerName: input.providerName ?? self.#providerName,
+                model: created.model,
+                thinkingLevel: normalizeThinkingLevel(thinkingLevel),
+                maxTokens: generation.maxTokens,
+                maxTokensSet: true,
+                onTitle: (title) => self.#titleListener?.(title),
+              });
+            }
           }
           yield {
             sessionId,
@@ -4494,6 +4597,45 @@ class ProductionCoreSessionRuntime implements CoreSessionRuntime {
       }
     })();
     return { runId, agentId: agent.id(), events };
+  }
+
+  /**
+   * Defers one detached, best-effort title attempt until after the terminal
+   * event has reached consumers. It never delays the next prompt, and closing
+   * the runtime cancels a pending or in-flight attempt.
+   */
+  #scheduleTitleAfterRun(
+    opts: Parameters<SessionRuntime["generateSessionTitle"]>[1],
+  ): void {
+    if (this.#titleTimer !== undefined) clearTimeout(this.#titleTimer);
+    const timer = setTimeout(() => {
+      if (this.#titleTimer === timer) this.#titleTimer = undefined;
+      void this.#generateTitleAfterRun(opts);
+    }, 0);
+    timer.unref?.();
+    this.#titleTimer = timer;
+  }
+
+  /**
+   * Starts one detached, best-effort title attempt after a successful Run has
+   * terminalized. Title failures stay invisible because the session can retry
+   * on a later Run.
+   */
+  async #generateTitleAfterRun(
+    opts: Parameters<SessionRuntime["generateSessionTitle"]>[1],
+  ): Promise<void> {
+    const runtime = this.#runtime;
+    if (runtime === undefined || runtime.closed) return;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 20_000);
+    timer.unref?.();
+    try {
+      await runtime.generateSessionTitle(controller.signal, opts);
+    } catch {
+      // Best-effort; a failed/tool-less attempt leaves the session untitled.
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /**
@@ -4698,6 +4840,10 @@ class ProductionCoreSessionRuntime implements CoreSessionRuntime {
   }
 
   async close(): Promise<void> {
+    if (this.#titleTimer !== undefined) {
+      clearTimeout(this.#titleTimer);
+      this.#titleTimer = undefined;
+    }
     const worker = this.#esmWorker;
     if (worker !== undefined) {
       this.#esmWorker = undefined;
@@ -4881,6 +5027,9 @@ export async function createCoreRuntimeHost(
     ) {
       view.mode = persisted.mode;
     }
+    if (persisted?.title !== undefined && persisted.title.trim() !== "") {
+      view.title = persisted.title;
+    }
     const record: SessionRecord = {
       view,
       runtime,
@@ -4890,6 +5039,9 @@ export async function createCoreRuntimeHost(
       eventWaiters: new Set(),
       streamingRuns: new Set(),
     };
+    runtime.setTitleListener?.((title) => {
+      record.view.title = title;
+    });
     sessions.set(resolvedId, record);
     return record;
   };
@@ -5124,21 +5276,81 @@ export async function createCoreRuntimeHost(
       return [...sessions.values()].map((record) => cloneSession(record.view));
     },
 
+    hasActiveWork() {
+      for (const record of sessions.values()) {
+        if (record.streamingRuns.size > 0) return true;
+        if ((record.runtime.activeRunId?.() ?? "") !== "") return true;
+        for (const run of record.runs.values()) {
+          if (run.status === "running") return true;
+        }
+      }
+      return false;
+    },
+
+    async reloadMCP(input) {
+      await Promise.resolve();
+      ensureOpen();
+      const scope = input.scope === "project" ? "project" : "global";
+      const sessionId = (input.sessionId ?? "").trim();
+      const workDir = (input.workDir ?? "").trim();
+      if (scope === "project" && sessionId === "" && workDir === "") {
+        throw new Error("project MCP reload requires sessionId or workDir");
+      }
+      const reloadedSessions: string[] = [];
+      const failures: string[] = [];
+      for (const record of sessions.values()) {
+        const matches =
+          scope === "global" ||
+          (sessionId !== "" && record.view.sessionId === sessionId) ||
+          (workDir !== "" && record.view.workDir === workDir);
+        if (!matches) continue;
+        if (record.runtime.reloadMCP === undefined) continue;
+        try {
+          await record.runtime.reloadMCP();
+          reloadedSessions.push(record.view.sessionId);
+        } catch (err) {
+          failures.push(
+            `${record.view.sessionId}: ${
+              err instanceof Error ? err.message : String(err)
+            }`,
+          );
+        }
+      }
+      return { reloadedSessions, failures };
+    },
+
     async listPersistedSessions(input) {
       await Promise.resolve();
       ensureOpen();
       const workDir =
         (input.workDir ?? "").trim() !== "" ? input.workDir! : options.workDir;
-      return listPersistedSessionInfos(
-        workDir,
-        getSessionDir(options.settings),
-      ).map((info) => ({
-        sessionId: info.id,
-        workDir: info.workDir,
-        modTime: info.modTime,
-        messageCount: info.messageCount,
-        preview: info.preview,
-      }));
+      const sessionDir = getSessionDir(options.settings);
+      const infos = listPersistedSessionInfos(workDir, sessionDir);
+      const executions = inspectSessionExecutions(
+        sessionDir,
+        infos.map((info) => info.id),
+      );
+      return infos.map((info) => {
+        const snapshot = executions.get(info.id);
+        return {
+          sessionId: info.id,
+          workDir: info.workDir,
+          modTime: info.modTime,
+          messageCount: info.messageCount,
+          preview: info.preview,
+          title: info.title,
+          ...(snapshot === undefined
+            ? {}
+            : {
+                execution: {
+                  state: snapshot.state,
+                  running: snapshot.running,
+                  busy: snapshot.busy,
+                  ownerPid: snapshot.leaseOwnerPid,
+                },
+              }),
+        };
+      });
     },
 
     async setSessionConfig(input) {
@@ -5254,6 +5466,80 @@ export async function createCoreRuntimeHost(
           loaded: active.has(plugin.id),
           reason: rejected.get(plugin.id) ?? "",
         });
+      }
+      // A settings declaration can disable a discovered package; discovery
+      // removes it from the enabled set, so project the disabled row from the
+      // declaration plus the unoverlaid discovery result. Without this the
+      // management panel could never re-enable a plugin it switched off.
+      const disabledEntries = (options.settings.plugins ?? []).filter(
+        (entry) => entry.enabled === false,
+      );
+      if (disabledEntries.length > 0) {
+        const allDiscovered = discoverPlugins({ workDir: options.workDir });
+        const existing = new Set(views.map((view) => view.id));
+        for (const entry of disabledEntries) {
+          const id = (entry.id ?? "").trim();
+          if (id === "" || existing.has(id)) continue;
+          existing.add(id);
+          const plugin = allDiscovered.plugins.find(
+            (candidate) => candidate.id === id,
+          );
+          let declaredPath = "";
+          if ((entry.path ?? "").trim() !== "") {
+            declaredPath = entry.path!.trim();
+          }
+          if (plugin !== undefined) {
+            views.push({
+              id,
+              source: plugin.source,
+              path: plugin.dir,
+              apiVersion: plugin.manifest.apiVersion,
+              contributes: [...plugin.manifest.contributes],
+              hooks: [...(plugin.manifest.hooks ?? [])],
+              trusted: isPluginTrusted(id),
+              enabled: false,
+              loaded: active.has(id),
+              reason: rejected.get(id) ?? "",
+            });
+            continue;
+          }
+          let reason = "disabled by settings declaration";
+          if (declaredPath !== "") {
+            try {
+              const declared = readPackage(declaredPath, "declared");
+              if (declared !== undefined) {
+                views.push({
+                  id,
+                  source: declared.source,
+                  path: declared.dir,
+                  apiVersion: declared.manifest.apiVersion,
+                  contributes: [...declared.manifest.contributes],
+                  hooks: [...(declared.manifest.hooks ?? [])],
+                  trusted: isPluginTrusted(id),
+                  enabled: false,
+                  loaded: active.has(id),
+                  reason: rejected.get(id) ?? "",
+                });
+                continue;
+              }
+              reason = `declared path has no readable plugin manifest: ${declaredPath}`;
+            } catch (err) {
+              reason = err instanceof Error ? err.message : String(err);
+            }
+          }
+          views.push({
+            id,
+            source: "declared",
+            path: declaredPath,
+            apiVersion: 0,
+            contributes: [],
+            hooks: [],
+            trusted: isPluginTrusted(id),
+            enabled: false,
+            loaded: false,
+            reason,
+          });
+        }
       }
       for (const issue of discovery.issues) {
         views.push({

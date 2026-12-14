@@ -95,6 +95,7 @@ import {
   unsupportedImageToolResultMessage,
 } from "./agent_context.ts";
 import { createHash } from "node:crypto";
+import { normalizeTitle } from "../ai/title/title.ts";
 import {
   type Event,
   EVENT_AGENT_END,
@@ -434,6 +435,21 @@ export interface Config {
   runtimeOwnsTurnEnd?: boolean;
   runtimeOwnsUserEntry?: boolean;
   userEntryId?: string;
+  /**
+   * Requests an in-band conversation title while the session has no title.
+   * OnTitle receives the normalized provider-native title once per run. When
+   * the provider omits it, Agent Core leaves the session untitled so the
+   * Runtime can request a strict AI title after the Run instead of persisting
+   * the first user message as a fallback.
+   */
+  requestTitle?: boolean;
+  onTitle?: (title: string) => void;
+  /**
+   * Restricts the frozen tool list to the registry's own tools, suppressing
+   * settings/provider-hosted tools such as web search. Used by narrowly scoped
+   * transient roles (the title subagent).
+   */
+  minimalTools?: boolean;
 }
 
 /** AgentLoopConfig extends Config with loop-specific settings. */
@@ -670,6 +686,12 @@ export class Agent {
   runCtx: RunContext | undefined;
   /** Counts events skipped because the run context finished. */
   droppedEvents = 0;
+  /**
+   * Guards one native-title request per run. The Runtime only enables
+   * requestTitle while the session has no title, so a later run of a reused
+   * Agent retries when an earlier run could not produce one.
+   */
+  #titleRequested = false;
 
   /**
    * Prefer `createAgent`/`createAgentWithLoopConfig`, which build the frozen prompt.
@@ -727,6 +749,53 @@ export class Agent {
     this.#lastAssistantMessage = emptyMessage();
   }
 
+  /** Re-arms the one-per-run native title request for a reused Agent. */
+  #beginTitleRequestForRun(): void {
+    this.#titleRequested = false;
+  }
+
+  /**
+   * Reserves the single native-title request for this Run. It returns true
+   * only for the first model iteration while the session is still titleless;
+   * providers without the extension simply ignore the flag, and the
+   * post-completion Runtime path can then run the transient title subagent.
+   */
+  #claimTitleRequest(iteration: number): boolean {
+    if (iteration !== 0 || this.config.requestTitle !== true) return false;
+    if (this.config.session !== undefined) {
+      const info = this.config.session.getLatestSessionInfo();
+      if (info !== null && info.name.trim() !== "") return false;
+    }
+    if (this.#titleRequested) return false;
+    this.#titleRequested = true;
+    return true;
+  }
+
+  /**
+   * Hands one normalized provider-native title to the Runtime hook. An
+   * endpoint may omit the title even after opting in; Agent Core deliberately
+   * does not substitute the first user message, so the post-completion Runtime
+   * path can make a strict AI title request instead.
+   */
+  #deliverTitle(raw: string): void {
+    if (this.config.onTitle === undefined) return;
+    const name = normalizeTitle(raw);
+    if (name === "") return;
+    this.config.onTitle(name);
+  }
+
+  /**
+   * Returns the effective generation settings a transient role must inherit
+   * from this main Agent: the current thinking level and resolved output-token
+   * limit.
+   */
+  generationSettings(): { thinkingLevel: ThinkingLevel; maxTokens: number } {
+    return {
+      thinkingLevel: this.config.thinkingLevel ?? "",
+      maxTokens: this.config.maxTokens ?? 0,
+    };
+  }
+
   /**
    * buildFrozenPrompt builds the system prompt and tools once at construction
    * time, frozen for the session lifetime to maximize prompt cache hits (R2.1
@@ -741,13 +810,15 @@ export class Agent {
       return;
     }
     let toolDefs = registry.modeTools(this.config.mode ?? "");
-    const webSearch = configuredWebSearchToolDefinition(this.config.settings);
-    if (webSearch !== undefined) toolDefs = [...toolDefs, webSearch];
-    const responsesSearch = openAIResponsesWebSearchToolDefinition(
-      this.config.provider,
-    );
-    if (responsesSearch !== undefined) {
-      toolDefs = [...toolDefs, responsesSearch];
+    if (this.config.minimalTools !== true) {
+      const webSearch = configuredWebSearchToolDefinition(this.config.settings);
+      if (webSearch !== undefined) toolDefs = [...toolDefs, webSearch];
+      const responsesSearch = openAIResponsesWebSearchToolDefinition(
+        this.config.provider,
+      );
+      if (responsesSearch !== undefined) {
+        toolDefs = [...toolDefs, responsesSearch];
+      }
     }
 
     const toolNames: string[] = [];
@@ -1548,6 +1619,7 @@ export class Agent {
     try {
       this.setRunContext(ctx);
       try {
+        this.#beginTitleRequestForRun();
         this.#lastAssistantEntryId = "";
         this.#lastAssistantMessage = emptyMessage();
         if (
@@ -1656,6 +1728,7 @@ export class Agent {
   ): Promise<void> {
     const sink: EventSink = (ev) => channel.push(ev);
     try {
+      this.#beginTitleRequestForRun();
       const normalized = messages.map((m) => normalizeMessage(m)[0]);
       this.#messages = normalized;
       this.#messageIds = normalized.map(() => "");
@@ -1673,6 +1746,7 @@ export class Agent {
   ): Promise<void> {
     const sink: EventSink = (ev) => channel.push(ev);
     try {
+      this.#beginTitleRequestForRun();
       if (!this.#beginConversationTurnForRun()) {
         this.#emitRunFinished(
           sink,
@@ -3659,6 +3733,7 @@ export class Agent {
 
         const markers = selectCacheMarkers(allMessages);
         const messagesWithMarkers = applyCacheMarkers(allMessages, markers);
+        const titleEnabled = this.#claimTitleRequest(i);
         const params: ChatParams = {
           messages: messagesWithMarkers,
           tools: this.#frozenToolDefs,
@@ -3671,6 +3746,7 @@ export class Agent {
           topP: this.config.model?.topP,
           modelId: this.config.model?.id ?? "",
           abort: runAbort.signal,
+          ...(titleEnabled ? { titleEnabled: true } : {}),
         };
         const imgErr = this.validateImageRequestBudget(allMessages);
         if (imgErr !== undefined) {
@@ -3747,6 +3823,7 @@ export class Agent {
         let usage: Usage | undefined;
         let attachments: Attachment[] | undefined;
         let stopReason = "";
+        let nativeTitle = "";
         let streamErr: Error | undefined;
 
         try {
@@ -3840,6 +3917,9 @@ export class Agent {
                 stopReason = event.stopReason ?? "";
                 attachments =
                   event.attachments === undefined ? [] : [...event.attachments];
+                if (event.title !== undefined && event.title !== "") {
+                  nativeTitle = event.title;
+                }
                 break;
               case streamError:
                 streamErr = event.error;
@@ -3877,6 +3957,10 @@ export class Agent {
         } catch (thrown) {
           streamErr =
             thrown instanceof Error ? thrown : new Error(String(thrown));
+        }
+
+        if (titleEnabled) {
+          this.#deliverTitle(nativeTitle);
         }
 
         if (streamErr !== undefined) {

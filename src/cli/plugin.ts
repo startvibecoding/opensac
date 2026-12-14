@@ -9,29 +9,21 @@
 // `list` never imports a plugin: it projects discovery plus trust state, so
 // listing is safe even when a package on disk is broken or malicious.
 
-import { join } from "../compat/path.ts";
 import { runtime as nodeRuntime } from "../platform/runtime.ts";
 import { loadSettingsFor } from "../config/settings.ts";
-import {
-  discoverPlugins,
-  globalPluginDir,
-  type DiscoveredPlugin,
-  readPackage,
-} from "../agentruntime/plugin/discovery.ts";
+import { discoverPlugins } from "../agentruntime/plugin/discovery.ts";
 import {
   builtinPlugins,
   BUILTIN_PLUGIN_API_VERSION,
 } from "../agentruntime/plugin/builtin.ts";
+import { type StagedPluginPackage } from "../agentruntime/plugin/npm_source.ts";
 import {
-  looksLikeNpmSpec,
-  stagePackageFromNpm,
-  type StagedPluginPackage,
-} from "../agentruntime/plugin/npm_source.ts";
+  installPluginPackage,
+  removeInstalledPlugin,
+} from "../agentruntime/plugin/management.ts";
 import {
   isPluginTrusted,
   pluginTrustPath,
-  trustPlugin,
-  untrustPlugin,
 } from "../agentruntime/plugin/trust.ts";
 
 /** The subcommands `opensac plugin` accepts. */
@@ -89,105 +81,25 @@ function installPlugin(
     write("  usage: opensac plugin install <package-directory|npm-spec>");
     return { exitCode: 2, payload: { error: "package path is required" } };
   }
-  // A path that exists on disk is a local package; anything else is offered to
-  // npm, so one command covers both distribution channels (proposal §8).
-  if (looksLikeNpmSpec(source, pathExists, isDirectory)) {
-    return installFromNpm(opts, write, source);
-  }
-  return installFromDirectory(opts, write, source);
-}
-
-/** Installs one local plugin package and grants it trust. */
-function installFromDirectory(
-  opts: PluginCommandOptions,
-  write: (line: string) => void,
-  source: string,
-): PluginCommandResult {
-  let discovered: DiscoveredPlugin | undefined;
   try {
-    discovered = readPackage(source, "declared");
-  } catch (err) {
-    write(`  ${err instanceof Error ? err.message : String(err)}`);
-    return { exitCode: 1, payload: { error: "unreadable package" } };
-  }
-  if (discovered === undefined) {
-    write(`  ${source} is not an OpenSAC plugin package (no opensac manifest)`);
-    return { exitCode: 1, payload: { error: "not a plugin package" } };
-  }
-  const target = join(globalPluginDir(), discovered.id);
-  try {
-    copyDirectory(source, target);
-    trustPlugin(discovered.id, "global", source);
-  } catch (err) {
-    write(
-      `  install failed: ${err instanceof Error ? err.message : String(err)}`,
-    );
-    return { exitCode: 1, payload: { error: "install failed" } };
-  }
-  return reportInstall(opts, write, {
-    installed: discovered.id,
-    path: target,
-    entry: discovered.entry,
-    apiVersion: discovered.manifest.apiVersion,
-    contributes: discovered.manifest.contributes,
-    source: "directory",
-    origin: source,
-  });
-}
-
-/**
- * Installs one npm spec through the user's package manager.
- *
- * The package is staged in a private prefix, validated against the plugin
- * manifest, and only then copied into the global plugin directory and trusted.
- * Install scripts never run, so installing a plugin cannot execute code.
- */
-function installFromNpm(
-  opts: PluginCommandOptions,
-  write: (line: string) => void,
-  spec: string,
-): PluginCommandResult {
-  const stage = nodeRuntime.makeTempDirSync({ prefix: "opensac-plugin-npm-" });
-  try {
-    const staged = (opts.stagePackage ?? stagePackageFromNpm)(spec, stage);
-    let discovered: DiscoveredPlugin | undefined;
-    try {
-      discovered = readPackage(staged.dir, "global");
-    } catch (err) {
-      write(`  ${err instanceof Error ? err.message : String(err)}`);
-      return { exitCode: 1, payload: { error: "unreadable package" } };
-    }
-    if (discovered === undefined) {
-      write(`  ${spec} is not an OpenSAC plugin package (no opensac manifest)`);
-      return { exitCode: 1, payload: { error: "not a plugin package" } };
-    }
-    const target = join(globalPluginDir(), discovered.id);
-    try {
-      // The copy happens while the staging directory still exists; it is
-      // removed as soon as this block leaves, successfully or not.
-      copyDirectory(staged.dir, target);
-      trustPlugin(discovered.id, "global", spec);
-    } catch (err) {
-      write(
-        `  install failed: ${err instanceof Error ? err.message : String(err)}`,
-      );
-      return { exitCode: 1, payload: { error: "install failed" } };
-    }
+    const outcome = installPluginPackage(source, {
+      ...(opts.stagePackage === undefined
+        ? {}
+        : { stagePackage: opts.stagePackage }),
+    });
     return reportInstall(opts, write, {
-      installed: discovered.id,
-      path: target,
-      entry: discovered.entry,
-      apiVersion: discovered.manifest.apiVersion,
-      contributes: discovered.manifest.contributes,
-      source: "npm",
-      origin: spec,
-      package: staged.packageName,
+      installed: outcome.installed,
+      path: outcome.path,
+      entry: outcome.entry,
+      apiVersion: outcome.apiVersion,
+      contributes: outcome.contributes,
+      source: outcome.source,
+      origin: outcome.origin,
+      ...(outcome.package === undefined ? {} : { package: outcome.package }),
     });
   } catch (err) {
     write(`  ${err instanceof Error ? err.message : String(err)}`);
-    return { exitCode: 1, payload: { error: "npm install failed" } };
-  } finally {
-    nodeRuntime.removeSync(stage, { recursive: true });
+    return { exitCode: 1, payload: { error: "install failed" } };
   }
 }
 
@@ -213,25 +125,6 @@ function reportInstall(
   write(`    trust:       granted (${pluginTrustPath()})`);
   write("");
   return { exitCode: 0, payload };
-}
-
-/** Reports whether one path exists on disk. */
-function pathExists(path: string): boolean {
-  try {
-    nodeRuntime.statSync(path);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/** Reports whether one existing path is a directory (a local package). */
-function isDirectory(path: string): boolean {
-  try {
-    return nodeRuntime.statSync(path).isDirectory;
-  } catch {
-    return false;
-  }
 }
 
 /** Projects the discovered plugins, their trust state, and their enablement. */
@@ -321,50 +214,31 @@ function removePlugin(
     write("  usage: opensac plugin remove <plugin-id>");
     return { exitCode: 2, payload: { error: "plugin id is required" } };
   }
-  // Only the global install directory is removable: a project or declared
-  // package belongs to the user's tree and is never deleted for them.
-  const target = join(globalPluginDir(), id);
-  let removedPackage = false;
   try {
-    nodeRuntime.removeSync(target, { recursive: true });
-    removedPackage = true;
-  } catch (err) {
-    if (!(err instanceof nodeRuntime.errors.NotFound)) {
-      const reason = err instanceof Error ? err.message : String(err);
-      write(`  remove failed: ${reason}`);
-      return { exitCode: 1, payload: { error: "remove failed" } };
+    const outcome = removeInstalledPlugin(id);
+    const payload = {
+      removed: outcome.removed,
+      removedPackage: outcome.removedPackage,
+      wasTrusted: outcome.wasTrusted,
+    };
+    if (opts.json === true) {
+      write(JSON.stringify(payload));
+      return { exitCode: 0, payload };
     }
-  }
-  const wasTrusted = isPluginTrusted(id);
-  untrustPlugin(id);
-  const payload = { removed: id, removedPackage, wasTrusted };
-  if (opts.json === true) {
-    write(JSON.stringify(payload));
+    write("");
+    write(`  Removed plugin ${id}`);
+    write(
+      `    package: ${
+        outcome.removedPackage ? outcome.path : "(not installed globally)"
+      }`,
+    );
+    write(
+      `    trust:   ${outcome.wasTrusted ? "revoked" : "(was not trusted)"}`,
+    );
+    write("");
     return { exitCode: 0, payload };
-  }
-  write("");
-  write(`  Removed plugin ${id}`);
-  write(`    package: ${removedPackage ? target : "(not installed globally)"}`);
-  write(`    trust:   ${wasTrusted ? "revoked" : "(was not trusted)"}`);
-  write("");
-  return { exitCode: 0, payload };
-}
-
-/** Recursively copies one directory tree, creating parents as needed. */
-function copyDirectory(from: string, to: string): void {
-  const info = nodeRuntime.statSync(from);
-  if (!info.isDirectory) {
-    throw new Error(`${from} is not a directory`);
-  }
-  nodeRuntime.mkdirSync(to, { recursive: true });
-  for (const entry of nodeRuntime.readDirSync(from)) {
-    const source = join(from, entry.name);
-    const target = join(to, entry.name);
-    const stat = nodeRuntime.statSync(source);
-    if (stat.isDirectory) {
-      copyDirectory(source, target);
-      continue;
-    }
-    nodeRuntime.copyFileSync(source, target);
+  } catch (err) {
+    write(`  ${err instanceof Error ? err.message : String(err)}`);
+    return { exitCode: 1, payload: { error: "remove failed" } };
   }
 }

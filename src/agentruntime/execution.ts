@@ -34,7 +34,11 @@ import {
   taskStatusIsSuccessful,
   TOOL_EXECUTION_INTERRUPTED,
 } from "../agent/events.ts";
-import { readSessionExecutionFacts } from "../session/execution_facts.ts";
+import {
+  readSessionExecutionFacts,
+  readSessionExecutionFactsBatch,
+  type SessionExecutionFacts,
+} from "../session/execution_facts.ts";
 import { RuntimeEventHub } from "./event_hub.ts";
 import {
   currentRuntimeLeaseBinding,
@@ -2254,6 +2258,15 @@ export function inspectSessionExecution(
   sessionDir: string,
   sessionId: string,
 ): SessionExecutionSnapshot {
+  const facts = readSessionExecutionFacts(sessionDir, sessionId);
+  return projectSessionExecutionFromFacts(sessionDir, sessionId, facts);
+}
+
+function projectSessionExecutionFromFacts(
+  sessionDir: string,
+  sessionId: string,
+  facts: SessionExecutionFacts,
+): SessionExecutionSnapshot {
   const snapshot: SessionExecutionSnapshot = {
     sessionId,
     sessionExists: false,
@@ -2278,7 +2291,6 @@ export function inspectSessionExecution(
     remoteProvider: "",
     remoteState: "",
   };
-  const facts = readSessionExecutionFacts(sessionDir, sessionId);
   snapshot.sessionExists = facts.sessionExists;
   if (!facts.sessionExists) {
     snapshot.phase = "missing";
@@ -2429,6 +2441,44 @@ export function inspectSessionExecution(
   snapshot.state = SESSION_EXECUTION_EXTERNAL;
   snapshot.running = true;
   return snapshot;
+}
+
+/**
+ * Projects the canonical execution state for a bounded batch of sessions for
+ * adapter list views. Unreadable sessions are omitted so one bad row degrades
+ * to "no badge" instead of failing the whole listing; callers treat a missing
+ * entry as unknown, never idle.
+ */
+export function inspectSessionExecutions(
+  sessionDir: string,
+  sessionIds: string[],
+): Map<string, SessionExecutionSnapshot> {
+  const results = new Map<string, SessionExecutionSnapshot>();
+  const ids: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of sessionIds) {
+    const id = raw.trim();
+    if (id === "" || seen.has(id)) continue;
+    seen.add(id);
+    ids.push(id);
+  }
+  if (ids.length === 0) return results;
+  let factsById: Map<string, SessionExecutionFacts>;
+  try {
+    factsById = readSessionExecutionFactsBatch(sessionDir, ids);
+  } catch {
+    return results;
+  }
+  for (const id of ids) {
+    const facts = factsById.get(id);
+    if (facts === undefined) continue;
+    try {
+      results.set(id, projectSessionExecutionFromFacts(sessionDir, id, facts));
+    } catch {
+      // Omit unreadable sessions; absence means unknown, never idle.
+    }
+  }
+  return results;
 }
 
 export function registeredLocalExecution(

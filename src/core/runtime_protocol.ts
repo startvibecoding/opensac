@@ -43,6 +43,7 @@ export const CORE_RUNTIME_METHODS = {
   modelValidate: "model.validate",
   envList: "env.list",
   envUpdate: "env.update",
+  mcpReload: "mcp.reload",
   runStatus: "run.status",
   runCancel: "run.cancel",
   runEventsSubscribe: "run.events.subscribe",
@@ -68,6 +69,35 @@ const ACP_ONLY_KEYS = new Set([
   "tool_call",
   "permissionOptions",
 ]);
+
+export interface MCPReloadParams {
+  scope: "global" | "project";
+  sessionId?: string;
+  workDir?: string;
+}
+
+export function parseMCPReloadParams(
+  params: CoreRpcParams | undefined,
+): MCPReloadParams | undefined {
+  const object = runtimeParamsObject(params);
+  if (object === undefined) {
+    if (params === undefined) return { scope: "global" };
+    return undefined;
+  }
+  const scopeRaw =
+    typeof object.scope === "string" ? object.scope.trim() : "global";
+  const scope = scopeRaw === "" ? "global" : scopeRaw;
+  if (scope !== "global" && scope !== "project") return undefined;
+  const sessionId =
+    typeof object.sessionId === "string" ? object.sessionId.trim() : undefined;
+  const workDir =
+    typeof object.workDir === "string" ? object.workDir.trim() : undefined;
+  return {
+    scope,
+    ...(sessionId === undefined || sessionId === "" ? {} : { sessionId }),
+    ...(workDir === undefined || workDir === "" ? {} : { workDir }),
+  };
+}
 
 export function runtimeParamsObject(
   params: CoreRpcParams | undefined,

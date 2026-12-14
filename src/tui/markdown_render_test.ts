@@ -63,6 +63,39 @@ test("markdown helpers delegate to tsm", () => {
   assertEquals(streaming.includes("Hel"), true);
 });
 
+test("wrapped Markdown lines stay contiguous without blank rows", () => {
+  const cases: Record<string, string> = {
+    paragraph: "Some **bold** text " + "lorem ipsum dolor sit amet ".repeat(12),
+    heading:
+      "# A very long heading that must wrap without blank rows " +
+      "lorem ipsum dolor sit amet",
+    list: "- item " + "lorem ipsum dolor sit amet ".repeat(12),
+    quote: "> quote " + "lorem ipsum dolor sit amet ".repeat(12),
+    cjk: "这是一段很长的中文文本" + "用来测试换行".repeat(20),
+  };
+  for (const width of [20, 40, 60]) {
+    for (const [name, raw] of Object.entries(cases)) {
+      for (const renderMarkdownBlock of [
+        renderMarkdown,
+        renderStreamingMarkdown,
+      ]) {
+        const rendered = stripANSI(renderMarkdownBlock(raw, width));
+        const rows = rendered.replace(/\n+$/, "").split("\n");
+        assertEquals(
+          rows.length > 1,
+          true,
+          `${name} should wrap at width ${width}: ${JSON.stringify(rendered)}`,
+        );
+        assertEquals(
+          rows.some((row) => row.trim() === ""),
+          false,
+          `${name} width ${width} inserted a blank row: ${JSON.stringify(rendered)}`,
+        );
+      }
+    }
+  }
+});
+
 test("assistant markdown rows stay within the TUI width", async () => {
   const controller = new AppController(new Translator("en"), {
     onMessage: () => {},

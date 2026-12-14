@@ -74,11 +74,13 @@ test("tool modal scroll rebuilds no transcript block", () => {
   session.scrollToolModal(-1);
   session.scrollToolModal(4);
   session.toolModalView();
+  const scrolled = session.toolModalCacheStatsForTest();
   assertEquals(
-    session.toolModalCacheStatsForTest().rebuiltBlocks,
+    scrolled.rebuiltBlocks,
     0,
     "a scroll must not re-format or re-wrap any row",
   );
+  assertEquals(scrolled.rowsBuilt, 0, "a scroll rebuilds no row descriptor");
 });
 
 test("tool modal streams one row without re-wrapping the transcript", () => {
@@ -93,15 +95,22 @@ test("tool modal streams one row without re-wrapping the transcript", () => {
   session.toolModalView();
   const afterDelta = session.toolModalCacheStatsForTest();
   assertEquals(afterDelta.blocks, blocks + 1, "the new row joins the body");
+  assertEquals(afterDelta.rebuiltBlocks, 1);
   assertEquals(
-    afterDelta.rebuiltBlocks,
+    afterDelta.rowsBuilt,
     1,
-    "only the streaming row is formatted and wrapped again",
+    "only the streaming row descriptor is rebuilt",
   );
 
   session.controller.store.appendAssistantDelta("more text");
   session.toolModalView();
-  assertEquals(session.toolModalCacheStatsForTest().rebuiltBlocks, 1);
+  const nextDelta = session.toolModalCacheStatsForTest();
+  assertEquals(nextDelta.rebuiltBlocks, 1);
+  assertEquals(
+    nextDelta.rowsBuilt,
+    1,
+    "an append reuses every stable row descriptor",
+  );
 });
 
 test("tool modal spinner tick touches only running rows", () => {
@@ -116,11 +125,13 @@ test("tool modal spinner tick touches only running rows", () => {
 
   // The next frame animates the spinner: only the live row re-formats.
   session.toolModalView("⠙");
+  const spinTick = session.toolModalCacheStatsForTest();
   assertEquals(
-    session.toolModalCacheStatsForTest().rebuiltBlocks,
+    spinTick.rebuiltBlocks,
     1,
     "a spinner tick re-formats the running row only",
   );
+  assertEquals(spinTick.rowsBuilt, 0, "a spinner tick rebuilds no descriptors");
 
   // Settling the row rebuilds that one row and nothing else.
   store.appendToolResult({
@@ -130,6 +141,19 @@ test("tool modal spinner tick touches only running rows", () => {
   });
   session.toolModalView("⠙");
   assertEquals(session.toolModalCacheStatsForTest().rebuiltBlocks, 1);
+});
+
+test("tool modal spinner tick is free with no running rows", () => {
+  const { session } = makeSession();
+  session.setTerminalSize(100, 30);
+  fillTranscript(session, 5);
+  session.openToolModal();
+  session.toolModalView("⠋");
+  const first = session.toolModalView("⠙");
+  const stats = session.toolModalCacheStatsForTest();
+  assertEquals(stats.rebuiltBlocks, 0, "no live row means no block rebuild");
+  assertEquals(stats.rowsBuilt, 0, "the transcript block list stays cached");
+  assert(first.includes("assistant reply 4"));
 });
 
 test("sub-agent tab follows its activity stream", () => {

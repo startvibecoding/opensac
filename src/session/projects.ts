@@ -4,7 +4,11 @@
 // SQLite transactions for correctness, so they stay usable while a Run lease is
 // held.
 
-import { ProjectDAO, type SessionMetadataRecord } from "../dao/mod.ts";
+import {
+  ProjectDAO,
+  SessionContentStateDAO,
+  type SessionMetadataRecord,
+} from "../dao/mod.ts";
 import { generateID } from "./entry.ts";
 import { openExistingSessionDB, openRootDB } from "./root_db.ts";
 
@@ -137,6 +141,10 @@ export function latestSessionTitle(
 ): { name: string; source: string } {
   const db = openExistingSessionDB(sessionDir);
   if (db === null) return { name: "", source: "" };
+  const display = new SessionContentStateDAO(db.db).display(db.db!, sessionId);
+  if (display !== undefined) {
+    return { name: display.title, source: display.titleSource };
+  }
   const data = new ProjectDAO(db.db).latestSessionInfoData(sessionId);
   if (data === undefined) return { name: "", source: "" };
   const entry = JSON.parse(data) as { name?: string; source?: string };

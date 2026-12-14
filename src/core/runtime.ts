@@ -115,7 +115,7 @@ export interface CoreProviderCatalogView {
   baseUrl: string;
   modelCount: number;
   /** Preset-filled model listing (the Core-owned model catalog). */
-  models: Array<{ id: string; name: string }>;
+  models: Array<{ id: string; name: string; reasoning?: boolean }>;
 }
 
 /** The session-owned rule/extra system-prompt context. */
@@ -254,6 +254,8 @@ export interface CoreSessionView {
   approvalPolicy: string;
   /** Run-record question policy resolved for this session's runs. */
   questionPolicy: string;
+  /** Latest persisted display title, if one exists. */
+  title?: string;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -275,6 +277,14 @@ export interface CoreTranscriptMessage {
   text: string;
 }
 
+/** The canonical cross-process execution state projected for a session row. */
+export interface CoreSessionExecutionView {
+  state: string;
+  running: boolean;
+  busy: boolean;
+  ownerPid: number;
+}
+
 /** The adapter-neutral summary of one persisted session row. */
 export interface CoreSessionListEntry {
   sessionId: string;
@@ -282,6 +292,10 @@ export interface CoreSessionListEntry {
   modTime: Date;
   messageCount: number;
   preview: string;
+  /** Latest persisted display title (empty while untitled). */
+  title?: string;
+  /** Canonical Runtime execution state; absent when unknown/unreadable. */
+  execution?: CoreSessionExecutionView;
 }
 
 /** A prompt accepted by the Core Runtime Host. */
@@ -344,6 +358,8 @@ export interface CoreSessionRuntime {
   close(): Promise<void>;
   /** The run currently executing in this session, when one is active. */
   activeRunId?(): string;
+  /** Reconnects configured MCP servers and swaps their tools in place. */
+  reloadMCP?(): Promise<void>;
   /** Projects this session's decisions that are still waiting on a human. */
   pendingDecisions(input: {
     sessionId: string;
@@ -406,7 +422,13 @@ export interface CoreSessionRuntime {
    * mode) so the host session view reflects one canonical binding. Calling it
    * also establishes the persisted session identity for a fresh session.
    */
-  persistedSummary?(): { workDir?: string; mode?: string };
+  persistedSummary?(): {
+    workDir?: string;
+    mode?: string;
+    title?: string;
+  };
+  /** Projects a newly persisted automatic title onto the live view. */
+  setTitleListener?(listener: (title: string) => void): void;
   /** Projects the ESM supervisor state. */
   esmState?(): Promise<CoreEsmView>;
   /** Applies one ESM supervisor mutation and re-projects the state. */
@@ -534,6 +556,12 @@ export interface CoreRuntimeHostOptions {
    * tick, so a report is diagnostic only and never fails startup.
    */
   onRecoveryError?: (error: Error) => void;
+}
+
+/** Result of reconnecting resident sessions' configured MCP servers. */
+export interface CoreMCPReloadResult {
+  reloadedSessions: string[];
+  failures: string[];
 }
 
 /** The shared Core-owned runtime facade. */
@@ -734,5 +762,13 @@ export interface CoreRuntimeHost {
     cursor?: number,
   ): AsyncIterableIterator<CoreRuntimeEvent>;
   close(): Promise<void>;
+  /** Reconnects configured MCP servers for affected resident sessions. */
+  reloadMCP?(input: {
+    scope: "global" | "project";
+    sessionId?: string;
+    workDir?: string;
+  }): Promise<CoreMCPReloadResult>;
+  /** Whether any resident session currently has an active or streaming run. */
+  hasActiveWork?(): boolean;
   extension?: CoreExtensionHandler;
 }

@@ -16,6 +16,7 @@ import {
   ModelDialog,
   SessionsDialog,
   SettingsDialog,
+  ThinkDialog,
 } from "./dialogs.ts";
 import { defaultSettings } from "../config/settings.ts";
 import { resolvedModels } from "../provider/factory/factory.ts";
@@ -30,6 +31,7 @@ import { test } from "#testing";
 
 interface Recorder {
   applied: Array<[string, string]>;
+  thinking: string[];
   reloads: number;
   switched: string[];
   created: number;
@@ -56,6 +58,7 @@ function host(overrides: Partial<DialogHost> = {}): {
   const settings = defaultSettings();
   const rec: Recorder = {
     applied: [],
+    thinking: [],
     reloads: 0,
     switched: [],
     created: 0,
@@ -70,11 +73,20 @@ function host(overrides: Partial<DialogHost> = {}): {
     workDir: runtime.cwd(),
     providerName: settings.defaultProvider ?? "",
     modelID: settings.defaultModel ?? "",
+    thinkingLevel: settings.defaultThinkingLevel ?? "medium",
     allow: {},
     currentSessionID: () => "s1",
     listModels: (p) =>
-      resolvedModels(settings, p).map((m) => ({ id: m.id, name: m.name })),
+      resolvedModels(settings, p).map((m) => ({
+        id: m.id,
+        name: m.name,
+        ...(m.reasoning === true ? { reasoning: true } : {}),
+      })),
     applyModel: (p, m) => void rec.applied.push([p, m]),
+    applyThinkingLevel: (level) => {
+      rec.thinking.push(level);
+      return Promise.resolve();
+    },
     loadSettings: () => Promise.resolve({ ...settings }),
     saveSettings: (scope, updates) => {
       rec.saved.push({ scope, updates });
@@ -124,6 +136,7 @@ function providerCatalog(
       models: resolvedModels(settings, id).map((m) => ({
         id: m.id,
         name: m.name,
+        ...(m.reasoning === true ? { reasoning: true } : {}),
       })),
     },
   ];
@@ -195,18 +208,28 @@ test("search selection picks the filtered row, not the unfiltered index", () => 
   assertEquals(chosen, ["zeta"]);
 });
 
-test("model dialog applies the selected model", () => {
+test("model dialog walks provider then model and applies the session choice", async () => {
   const { host: h, rec } = host();
   const dialog = new Dialog((d) => new ModelDialog(h, d));
+  // The shared picker starts with the provider step.
+  assertStringIncludes(dialog.view(100), "Switch Model");
   feed(dialog, "\r");
+  assert(!dialog.closed);
+  feed(dialog, "\r");
+  await settle();
   assertEquals(dialog.closed, true);
   assertEquals(rec.applied.length, 1);
+  assertEquals(rec.saved.length, 0, "session choice must not persist");
   assertStringIncludes(dialog.outcome.message ?? "", "Model switched");
+  assertStringIncludes(dialog.outcome.message ?? "", "this run only");
+  // deepseek-v4-flash is a reasoning model, so the flow chains into /think.
+  assertEquals(dialog.outcome.handoff, "think");
 });
 
-test("model dialog filters by typed query", () => {
+test("model dialog filters by typed query on the model step", () => {
   const { host: h } = host();
   const dialog = new Dialog((d) => new ModelDialog(h, d));
+  feed(dialog, "\r"); // provider deepseek-openai
   feed(dialog, "v4-pro");
   const view = dialog.view(100);
   assertStringIncludes(view, "deepseek-v4-pro");
@@ -242,6 +265,51 @@ test("default-model dialog steps provider then model and persists", async () => 
   assertEquals(rec.saved.length, 1);
   assertEquals(rec.saved[0].scope, "global");
   assertStringIncludes(dialog.outcome.message ?? "", "Default model set");
+  assertEquals(dialog.outcome.handoff, "think");
+  assertEquals(dialog.outcome.handoffScope, "global");
+});
+
+test("think dialog applies a level and persists only when scoped", async () => {
+  const { host: h, rec } = host();
+  const dialog = new Dialog(
+    (d) => new ThinkDialog(h, d, { current: "medium", persistScope: "" }),
+  );
+  assertStringIncludes(dialog.view(100), "Thinking Level");
+  dialog.setCursor(3, 7); // medium
+  feed(dialog, "\x1b[B"); // high
+  feed(dialog, "\r");
+  await settle();
+  assertEquals(dialog.closed, true);
+  assertEquals(rec.thinking, ["high"]);
+  assertEquals(rec.saved.length, 0, "standalone /think is in-process only");
+  assertStringIncludes(dialog.outcome.message ?? "", "Thinking level set");
+
+  const scoped = host();
+  const chained = new Dialog(
+    (d) =>
+      new ThinkDialog(scoped.host, d, {
+        current: "medium",
+        persistScope: "project",
+      }),
+  );
+  chained.setCursor(3, 7); // medium
+  feed(chained, "\r"); // medium
+  await settle();
+  assertEquals(scoped.rec.saved, [
+    { scope: "project", updates: { defaultThinkingLevel: "medium" } },
+  ]);
+});
+
+test("think dialog escape skips the level change and keeps the model change", () => {
+  const { host: h, rec } = host();
+  const dialog = new Dialog(
+    (d) => new ThinkDialog(h, d, { current: "medium", persistScope: "global" }),
+  );
+  feed(dialog, "\x1b");
+  assertEquals(dialog.closed, true);
+  assertEquals(rec.thinking, []);
+  assertEquals(rec.saved.length, 0);
+  assertEquals(dialog.outcome.message, undefined);
 });
 
 test("default-model dialog escape steps back from the model view", () => {
@@ -348,6 +416,40 @@ test("sessions dialog lists, switches, and deletes", async () => {
   await settle();
   assertEquals(rec.switched, ["s2"]);
   assertEquals(dialog.closed, true);
+});
+
+test("sessions dialog renders titles and execution badges", () => {
+  const row = (
+    id: string,
+    extra: Partial<TUISessionListEntry>,
+  ): TUISessionListEntry => ({
+    sessionId: id,
+    workDir: runtime.cwd(),
+    modTime: new Date(),
+    messageCount: 2,
+    preview: "",
+    ...extra,
+  });
+  const { host: h } = host();
+  const dialog = new Dialog(
+    (d) =>
+      new SessionsDialog(h, d, [
+        row("s1", { title: "Generated title" }),
+        row("s2", {
+          title: "Running elsewhere",
+          execution: {
+            state: "external",
+            running: true,
+            busy: true,
+            ownerPid: 7,
+          },
+        }),
+      ]),
+  );
+  const view = dialog.view(100);
+  assertStringIncludes(view, "Generated title");
+  assertStringIncludes(view, "Running elsewhere");
+  assertStringIncludes(view, "▶ running elsewhere");
 });
 
 test("settings dialog walks the category tree and cycles fields", async () => {

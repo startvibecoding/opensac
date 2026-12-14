@@ -227,7 +227,7 @@ test("suggest view renders dropdown with border and scroll indicator", () => {
 
 test("commandSuggestionItems carries localized descriptions", () => {
   const en = commandSuggestionItems();
-  assertEquals(en.length, 33);
+  assertEquals(en.length, 34);
   assertEquals(en[0].label, "/auth");
   assertEquals(
     en[0].description,
@@ -243,7 +243,7 @@ test("commandSuggestionItemsForInput gates on slash and newline", () => {
   const names = commandSuggestionItemsForInput("/mo");
   assertEquals(names?.query, "/mo");
   // The full spec table + query; prefix filtering happens in Suggest.filter
-  assertEquals(names?.items.length, 33);
+  assertEquals(names?.items.length, 34);
   const s = new Suggest(60).setItems(names!.items).update(names!.query);
   assertEquals(
     s.filtered.map((i) => i.label),

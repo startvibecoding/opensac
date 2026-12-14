@@ -1122,8 +1122,10 @@ test("Core command defaults use the process version source", () => {
 // ---------------------------------------------------------------------------
 
 function stopOptions(
-  overrides: Partial<CoreCommandOptions & { stopTimeoutMs: number }> = {},
-): CoreCommandOptions & { stopTimeoutMs?: number } {
+  overrides: Partial<
+    CoreCommandOptions & { stopTimeoutMs: number; force?: boolean }
+  > = {},
+): CoreCommandOptions & { stopTimeoutMs?: number; force?: boolean } {
   return {
     config: config(),
     stateDir: "core-stop-test",
@@ -1135,9 +1137,13 @@ function stopOptions(
 
 function stopDeps(init: {
   discovery: CoreDiscoveryResult;
-  shutdown?: () => Promise<CoreShutdownResult>;
+  shutdown?: (
+    signal?: AbortSignal,
+    options?: { force?: boolean },
+  ) => Promise<CoreShutdownResult>;
   registry?: CoreStopRegistryLike;
   kills?: Array<[number, string]>;
+  wouldStopAncestor?: (pid: number) => boolean;
 }): CoreStopDependencies {
   const kills = init.kills ?? [];
   return {
@@ -1154,6 +1160,9 @@ function stopDeps(init: {
       kills.push([pid, signalName]);
     },
     sleep: () => Promise.resolve(),
+    ...(init.wouldStopAncestor === undefined
+      ? {}
+      : { wouldStopAncestor: init.wouldStopAncestor }),
   };
 }
 
@@ -1287,11 +1296,56 @@ test("stopCoreCommand stops a ready Core through core.shutdown", async () => {
         return Promise.resolve({ ok: true });
       },
       kills,
+      wouldStopAncestor: () => false,
     }),
   );
   assertEquals(outcome, { status: "stopped", exited: true, signalled: false });
   assertEquals(shutdownCalls, 1);
   assertEquals(kills, []);
+});
+
+test("stopCoreCommand refuses to stop the Core hosting this process", async () => {
+  const kills: Array<[number, string]> = [];
+  let shutdownCalls = 0;
+  const reg = registration(4096, { pid: 4242 });
+  const error = await assertRejects(
+    () =>
+      stopCoreCommand(
+        stopOptions(),
+        stopDeps({
+          discovery: readyDiscovery(reg),
+          shutdown: () => {
+            shutdownCalls++;
+            return Promise.resolve({ ok: true });
+          },
+          kills,
+          wouldStopAncestor: (pid) => pid === 4242,
+        }),
+      ),
+    Error,
+    "hosting this process",
+  );
+  assert(error instanceof Error);
+  assertEquals(shutdownCalls, 0);
+  assertEquals(kills, []);
+});
+
+test("stopCoreCommand forwards force to core.shutdown", async () => {
+  const reg = registration(4096, { pid: nodeRuntime.pid });
+  let received: { force?: boolean } | undefined;
+  const outcome = await stopCoreCommand(
+    stopOptions({ force: true }),
+    stopDeps({
+      discovery: readyDiscovery(reg),
+      shutdown: (_signal, options) => {
+        received = options;
+        return Promise.resolve({ ok: true });
+      },
+      wouldStopAncestor: () => false,
+    }),
+  );
+  assertEquals(outcome, { status: "stopped", exited: true, signalled: false });
+  assertEquals(received, { force: true });
 });
 
 test("stopCoreCommand reports a requested stop that is still exiting", async () => {
@@ -1355,10 +1409,13 @@ test("stopCoreCommand stops a real Core through the graceful path", async () => 
     const handle = await startCoreCommand(options({ stateDir }));
     try {
       await waitForRegistration(paths, () => true);
-      const outcome = await stopCoreCommand({
-        ...options({ stateDir }),
-        stopTimeoutMs: 5_000,
-      });
+      const outcome = await stopCoreCommand(
+        {
+          ...options({ stateDir }),
+          stopTimeoutMs: 5_000,
+        },
+        { wouldStopAncestor: () => false },
+      );
       assertEquals(outcome, {
         status: "stopped",
         exited: true,

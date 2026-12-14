@@ -77,8 +77,8 @@ test("tool modal width and height adapt to the terminal", () => {
   const border = lines[0].replace(/\u001B\[[0-9;]*m/g, "");
   assert(border.startsWith("╭"));
   assertEquals(displayWidth(border), 70);
-  // Rows: terminal 24 minus shell chrome (8) plus the modal frame stays
-  // within the terminal, so the editor below is never pushed off-screen.
+  // The framed modal hides the editor and stays within the terminal rows, so
+  // Ink never pushes the frame off-screen or takes its clear-terminal path.
   assert(
     lines.length <= 24,
     `modal rendered ${lines.length} rows for a 24-row terminal`,

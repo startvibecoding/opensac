@@ -32,6 +32,8 @@ export interface SkillMgrPanelHost {
   listSkills(): Promise<TUISkillView[]>;
   /** Activates or deactivates one skill (Runtime-owned). */
   setSkillActive(name: string, active: boolean): Promise<void>;
+  /** Reports whether a foreground run became active after the panel opened. */
+  isBusy?(): boolean;
   /** Reports a settled message to the transcript when the panel closes. */
   settle(message: string, error?: boolean): void;
   requestRender(): void;
@@ -172,6 +174,11 @@ export class SkillMgrPanel {
   async #apply(): Promise<void> {
     if (this.#loading || this.#applying) return;
     const tr = this.#host.translator;
+    if (this.#host.isBusy?.() === true) {
+      this.#message = tr.text("skillmgr.busy");
+      this.#host.requestRender();
+      return;
+    }
     const activated: string[] = [];
     const deactivated: string[] = [];
     for (const skill of this.#items) {

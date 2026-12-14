@@ -224,6 +224,30 @@ export {
   type SequencedMessage,
 } from "./replay.ts";
 export {
+  applyEntryToDisplay,
+  emptyDisplayState,
+  readSessionContentFile,
+  removeSessionContent,
+  replaceSessionContentFile,
+  sessionContentDir,
+  sessionContentExists,
+  sessionContentPath,
+  summarizeSessionContent,
+  type ContentEntryInput,
+  type ContentEntryRecord,
+  type SessionDisplayState,
+} from "./content_store.ts";
+export {
+  appendSessionContentTx,
+  appendSessionEntryTx,
+  currentSessionLeafTx,
+  findCommittedContentEntry,
+  readCommittedSessionContent,
+  readSessionDisplayState,
+  sessionUsesJsonlContent,
+  type AppendContentEntry,
+} from "./content_repository.ts";
+export {
   appendTurnEntryTx,
   type ConversationTurn,
   ConversationTurnNotOpenError,

@@ -200,6 +200,8 @@ export class Client {
   callbacks: Callbacks;
   private controller: AbortController;
   imagePolicy?: (mode: Mode) => Policy;
+  /** Tool names this client registered, so a reconnect can replace them. */
+  toolNames: string[] = [];
 
   constructor(
     name: string,
@@ -995,6 +997,71 @@ export async function parseSSECallResponse(
   throw new Error("no RPC response found in SSE stream");
 }
 
+/**
+ * Connects one server and collects its tools without touching the registry's
+ * existing entries. The caller owns registration and client cleanup.
+ */
+export async function prepareMCPServerClient(
+  ctx: AbortSignal,
+  cfg: ServerConfig,
+  registry: Registry,
+  callbacks: Callbacks,
+  reservedToolNames: Set<string>,
+): Promise<{ client: Client; tools: Tool[] }> {
+  const client = await createMCPClient(ctx, cfg, callbacks);
+  try {
+    // Bind the image policy lazily through the registry method value.
+    client.imagePolicy = (mode) => registry.imagePolicy(mode);
+    const tools: Tool[] = [];
+    const toolInfos = await client.listTools(ctx);
+    for (const info of toolInfos) {
+      if ((info.name ?? "").trim() === "") continue;
+      const tool = createMCPTool(client, info, reservedToolNames);
+      reservedToolNames.add(tool.name());
+      tools.push(tool);
+    }
+    let resourceInfos: MCPResourceInfo[];
+    try {
+      resourceInfos = await client.listResources(ctx);
+    } catch (err) {
+      if (!isMCPMethodNotFound(err)) {
+        throw new Error(
+          `list MCP resources for ${client.name}: ${(err as Error).message}`,
+        );
+      }
+      resourceInfos = [];
+    }
+    for (const info of resourceInfos) {
+      if ((info.uri ?? "").trim() === "") continue;
+      const tool = createMCPResourceTool(client, info, reservedToolNames);
+      reservedToolNames.add(tool.name());
+      tools.push(tool);
+    }
+    let promptInfos: MCPPromptInfo[];
+    try {
+      promptInfos = await client.listPrompts(ctx);
+    } catch (err) {
+      if (!isMCPMethodNotFound(err)) {
+        throw new Error(
+          `list MCP prompts for ${client.name}: ${(err as Error).message}`,
+        );
+      }
+      promptInfos = [];
+    }
+    for (const info of promptInfos) {
+      if ((info.name ?? "").trim() === "") continue;
+      const tool = createMCPPromptTool(client, info, reservedToolNames);
+      reservedToolNames.add(tool.name());
+      tools.push(tool);
+    }
+    client.toolNames = tools.map((tool) => tool.name());
+    return { client, tools };
+  } catch (err) {
+    client.close();
+    throw err;
+  }
+}
+
 /** Connects every configured server and registers its tools. */
 export async function connectServers(
   ctx: AbortSignal,
@@ -1015,51 +1082,15 @@ export async function connectServers(
         );
       }
       seenServers.add(trimmedName);
-      const client = await createMCPClient(ctx, cfg, callbacks);
-      // Bind the image policy lazily through the registry method value.
-      client.imagePolicy = (mode) => registry.imagePolicy(mode);
-      clients.push(client);
-      const toolInfos = await client.listTools(ctx);
-      for (const info of toolInfos) {
-        if ((info.name ?? "").trim() === "") continue;
-        const tool = createMCPTool(client, info, registeredToolNames);
-        registeredToolNames.add(tool.name());
-        registry.register(tool);
-      }
-      let resourceInfos: MCPResourceInfo[];
-      try {
-        resourceInfos = await client.listResources(ctx);
-      } catch (err) {
-        if (!isMCPMethodNotFound(err)) {
-          throw new Error(
-            `list MCP resources for ${client.name}: ${(err as Error).message}`,
-          );
-        }
-        resourceInfos = [];
-      }
-      for (const info of resourceInfos) {
-        if ((info.uri ?? "").trim() === "") continue;
-        const tool = createMCPResourceTool(client, info, registeredToolNames);
-        registeredToolNames.add(tool.name());
-        registry.register(tool);
-      }
-      let promptInfos: MCPPromptInfo[];
-      try {
-        promptInfos = await client.listPrompts(ctx);
-      } catch (err) {
-        if (!isMCPMethodNotFound(err)) {
-          throw new Error(
-            `list MCP prompts for ${client.name}: ${(err as Error).message}`,
-          );
-        }
-        promptInfos = [];
-      }
-      for (const info of promptInfos) {
-        if ((info.name ?? "").trim() === "") continue;
-        const tool = createMCPPromptTool(client, info, registeredToolNames);
-        registeredToolNames.add(tool.name());
-        registry.register(tool);
-      }
+      const prepared = await prepareMCPServerClient(
+        ctx,
+        cfg,
+        registry,
+        callbacks,
+        registeredToolNames,
+      );
+      clients.push(prepared.client);
+      for (const tool of prepared.tools) registry.register(tool);
     }
   } catch (err) {
     closeClients(clients);

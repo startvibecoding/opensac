@@ -3,6 +3,10 @@ import type { ChildProcess } from "../platform/runtime.ts";
 import { basename, fileURLToPath } from "../compat/path.ts";
 import { CORE_AUTH_HEADER, CORE_CLIENT_ID_HEADER } from "./auth.ts";
 import {
+  assertIsolatedTestStateDir,
+  isAncestorProcess,
+} from "./process_guard.ts";
+import {
   assertResolvedCoreConfig,
   type ResolvedCoreConfig,
   validateCorePassword,
@@ -22,6 +26,7 @@ import {
 import { type CoreRegistration, CoreRegistry } from "./registry.ts";
 import { CORE_TICKET_PARAM, type CoreTicketResult } from "./ticket.ts";
 import {
+  CORE_ERROR_ACTIVE_WORK,
   CORE_METHODS,
   type CoreHealth,
   type CoreInfo,
@@ -34,6 +39,7 @@ import {
   type CoreRpcRequest,
   type CoreRpcResponse,
   type CoreRpcSuccessResponse,
+  type CoreShutdownOptions,
   type CoreShutdownResult,
   parseCoreRpcMessage,
 } from "./protocol.ts";
@@ -125,6 +131,12 @@ export interface CoreClientOptions {
    * hold the Core lock.
    */
   ignoreProcessLiveness?: boolean;
+  /**
+   * Reports whether stopping `pid` would terminate this process's Core host
+   * (an ancestor or the environment-marked host). Defaults to the real
+   * process-ancestry guard; injectable for focused tests.
+   */
+  wouldStopAncestor?: (pid: number) => boolean | Promise<boolean>;
 }
 
 /** A healthy Core that passed registration, identity, and health checks. */
@@ -413,6 +425,7 @@ export class CoreClient {
   readonly #takeoverWaitMs: number;
   readonly #signal?: AbortSignal;
   readonly #ignoreProcessLiveness: boolean;
+  readonly #wouldStopAncestor: (pid: number) => boolean | Promise<boolean>;
 
   readonly #clientId: string;
   #connection: CoreConnection | undefined;
@@ -428,6 +441,7 @@ export class CoreClient {
     }
 
     this.#clientId = createClientId();
+    assertIsolatedTestStateDir(options.stateDir);
     this.#paths = CorePaths.fromStateDir(options.stateDir);
     if (typeof options.version !== "string" || options.version.trim() === "") {
       throw new TypeError("CoreClient version must be a non-empty string");
@@ -447,6 +461,7 @@ export class CoreClient {
     this.#takeoverWaitMs = validateTakeoverWait(options.takeoverWaitMs);
     this.#signal = options.signal;
     this.#ignoreProcessLiveness = options.ignoreProcessLiveness === true;
+    this.#wouldStopAncestor = options.wouldStopAncestor ?? isAncestorProcess;
 
     if (
       options.launcher !== undefined &&
@@ -577,12 +592,28 @@ export class CoreClient {
     const registration = discovery.registration;
     if (registration === undefined) return false;
 
+    if (await this.#wouldStopAncestor(registration.pid)) {
+      throw new CoreStartupError(
+        `Refusing to replace OpenSAC Core (PID ${registration.pid}) because it is hosting this process; run development in an isolated profile instead (npm run dev)`,
+        discovery,
+        options.replaceTimeoutMs ?? DEFAULT_CORE_REPLACE_TIMEOUT_MS,
+      );
+    }
+
     options.onReplacingIncompatible?.(registration);
 
     let signalled = false;
     try {
       await this.shutdown(signal);
     } catch (error) {
+      if (isActiveWorkError(error)) {
+        throw new CoreStartupError(
+          "Cannot replace the incompatible registered Core because it has active work; finish or cancel active runs, or stop it explicitly with `opensac core stop --force`",
+          discovery,
+          options.replaceTimeoutMs ?? DEFAULT_CORE_REPLACE_TIMEOUT_MS,
+          { cause: error },
+        );
+      }
       // A Core predating `core.shutdown` cannot be asked politely. SIGTERM is
       // that process's clean stop path, but it is only safe once the
       // registration is still the one discovery inspected: a replacement that
@@ -971,7 +1002,10 @@ export class CoreClient {
    * can still be stopped and replaced; callers verify registration identity
    * before acting on the result.
    */
-  async shutdown(signal?: AbortSignal): Promise<CoreShutdownResult> {
+  async shutdown(
+    signal?: AbortSignal,
+    options: CoreShutdownOptions = {},
+  ): Promise<CoreShutdownResult> {
     const requestSignal = combineAbortSignals(this.#signal, signal);
     let registration: CoreRegistration | undefined;
     try {
@@ -985,10 +1019,11 @@ export class CoreClient {
       throw new CoreClientError("no Core is registered");
     }
     const url = registrationUrl(registration, this.#config);
+    const params = options.force === true ? { force: true } : undefined;
     const outcome = await this.#sendRpc(
       url,
       CORE_METHODS.shutdown,
-      undefined,
+      params,
       this.#nextId(),
       REQUEST_TIMEOUT_MS,
       requestSignal,
@@ -2141,6 +2176,12 @@ export function processLiveness(pid: number): "alive" | "dead" | "unknown" {
 /** A JSON-RPC "method not found", i.e. a Core older than `core.shutdown`. */
 function isMethodNotFoundError(error: unknown): boolean {
   return error instanceof CoreClientRpcError && error.code === -32601;
+}
+
+function isActiveWorkError(error: unknown): boolean {
+  return (
+    error instanceof CoreClientRpcError && error.code === CORE_ERROR_ACTIVE_WORK
+  );
 }
 
 /**

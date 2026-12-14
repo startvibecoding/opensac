@@ -2,6 +2,7 @@
 
 import { runtime } from "./platform/runtime.ts";
 import type { TestContext } from "./platform/runtime.ts";
+import { join } from "./compat/path.ts";
 import { test } from "#testing";
 
 const CONFIG_DIR_ENV = "OPENSAC_DIR";
@@ -12,6 +13,23 @@ export async function withIsolatedConfig<T>(
 ): Promise<T> {
   const previous = runtime.env.get(CONFIG_DIR_ENV);
   const configDir = runtime.makeTempDirSync({ prefix: "opensac-test-config-" });
+  runtime.mkdirSync(configDir, { recursive: true, mode: 0o700 });
+  runtime.writeTextFileSync(
+    join(configDir, "settings.json"),
+    `${JSON.stringify(
+      {
+        core: {
+          host: "127.0.0.1",
+          port: 0,
+          auth: false,
+          passwords: [],
+        },
+      },
+      null,
+      2,
+    )}\n`,
+    { mode: 0o600 },
+  );
   runtime.env.set(CONFIG_DIR_ENV, configDir);
   try {
     return await fn();

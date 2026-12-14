@@ -19,3 +19,4 @@ export * from "./adapters.ts";
 export * from "./plugin_scope.ts";
 export * from "./plugin_loader.ts";
 export * from "./trust.ts";
+export * from "./management.ts";

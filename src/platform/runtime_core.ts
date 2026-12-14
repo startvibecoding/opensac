@@ -574,6 +574,7 @@ export const runtimeCore: AnyRecord = {
     typescript: process.version,
   },
   pid: process.pid,
+  ppid: process.ppid,
   execPath: () => process.execPath,
   args: [] as string[],
   env: {

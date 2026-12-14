@@ -10,6 +10,7 @@ import { type ResolvedCoreConfig } from "./config.ts";
 import { CorePaths } from "./paths.ts";
 import { type CoreRegistration, CoreRegistry } from "./registry.ts";
 import { CoreServer, type CoreServerHandle } from "./server.ts";
+import type { CoreRuntimeHost } from "./runtime.ts";
 import {
   CoreClient,
   type CoreClientOptions,
@@ -198,6 +199,76 @@ test("ensureStarted leaves a compatible Core alone when asked", async () => {
         assertEquals(replaced.length, 0);
         assertEquals(shutdownCalls, 0);
         assertEquals(launches, 0);
+      } finally {
+        await client.close();
+      }
+    } finally {
+      await handle.stop();
+    }
+  });
+});
+
+test("ensureStarted refuses to replace the Core hosting this process", async () => {
+  await withStateDir(async (stateDir, paths) => {
+    let shutdownCalls = 0;
+    const handle = await startServer(FOREIGN_VERSION, () => {
+      shutdownCalls++;
+    });
+    try {
+      await new CoreRegistry(paths).write(registration(handle.address.port));
+      const replaced: CoreRegistration[] = [];
+      const client = new CoreClient(
+        clientOptions(stateDir, { wouldStopAncestor: () => true }),
+      );
+      try {
+        await assertRejects(
+          () =>
+            client.ensureStarted(undefined, {
+              replaceIncompatible: true,
+              onReplacingIncompatible: (value) => replaced.push(value),
+            }),
+          CoreStartupError,
+          "hosting this process",
+        );
+        assertEquals(shutdownCalls, 0);
+        assertEquals(replaced.length, 0);
+      } finally {
+        await client.close();
+      }
+    } finally {
+      await handle.stop();
+    }
+  });
+});
+
+test("ensureStarted does not replace an incompatible Core with active work", async () => {
+  await withStateDir(async (stateDir, paths) => {
+    let shutdownCalls = 0;
+    const handle = await new CoreServer({
+      config: config(),
+      version: FOREIGN_VERSION,
+      protocolVersion: TEST_PROTOCOL_VERSION,
+      runtime: {
+        hasActiveWork: () => true,
+        close: () => Promise.resolve(),
+      } as unknown as CoreRuntimeHost,
+      onShutdown: () => {
+        shutdownCalls++;
+      },
+    }).start();
+    try {
+      await new CoreRegistry(paths).write(registration(handle.address.port));
+      const client = new CoreClient(clientOptions(stateDir));
+      try {
+        await assertRejects(
+          () =>
+            client.ensureStarted(undefined, {
+              replaceIncompatible: true,
+            }),
+          CoreStartupError,
+          "active work",
+        );
+        assertEquals(shutdownCalls, 0);
       } finally {
         await client.close();
       }
