@@ -90,6 +90,31 @@ test("mapCoreEventToACP preserves canonical IDs and terminal state", () => {
   });
 });
 
+test("mapCoreEventToACP maps thinking deltas to agent_thought_chunk", () => {
+  const event: CoreRuntimeEvent = {
+    sessionId: "session-1",
+    runId: "run-1",
+    sequence: 2,
+    eventType: "thinking_delta",
+    payload: { thinking: "hmm" },
+    terminal: false,
+  };
+  assertEquals(mapCoreEventToACP(event).params, {
+    sessionId: "session-1",
+    update: {
+      sessionUpdate: "agent_thought_chunk",
+      messageId: "acp_run-1_thought",
+      content: { type: "text", text: "hmm" },
+      runId: "run-1",
+    },
+  });
+  // The older reasoning_delta label and a plain-text payload still project.
+  assertEquals(
+    mapCoreEventToACP({ ...event, eventType: "reasoning_delta" }).params,
+    mapCoreEventToACP(event).params,
+  );
+});
+
 test("mapCoreReverseRequestToACP maps approval and question requests", () => {
   const approval = mapCoreReverseRequestToACP({
     jsonrpc: "2.0",

@@ -1,7 +1,10 @@
-// The public plugin SDK must stay independent of `src/` while exposing the
-// Cordis primitives and the stable OpenSAC hook service contract.
+// Public SDK surface checks for `opensac/sdk/plugin`. Two contracts share this
+// module root: the Cordis hook service used by the in-process plugin host, and
+// the versioned manifest/tool/observer contract used by out-of-repo packages.
+// The surface must stay independent of `src/`.
 
 import assert from "node:assert/strict";
+import { assertEquals } from "../../src/compat/assert.ts";
 import {
   CONTRIBUTED_RANK,
   Context,
@@ -10,7 +13,14 @@ import {
   HOOK_CHAIN_BEFORE_EXECUTE,
   KERNEL_RANK,
   OPEN_SAC_HOOKS_SERVICE,
+  PLUGIN_API_MIN_VERSION,
+  PLUGIN_API_VERSION,
   type HookNode,
+  type PluginContext,
+  type PluginHookNode,
+  type PluginManifest,
+  type PluginModule,
+  type PluginToolContribution,
 } from "./mod.ts";
 import { test } from "#testing";
 
@@ -50,4 +60,47 @@ test("a plugin can provide and look up the namespaced hooks service", () => {
   };
   ctx.provide(OPEN_SAC_HOOKS_SERVICE, service);
   assert.strictEqual(ctx.get(OPEN_SAC_HOOKS_SERVICE) as unknown, service);
+});
+
+test("plugin SDK exposes a narrow, versioned contract", () => {
+  assertEquals(PLUGIN_API_VERSION, 1);
+  assertEquals(PLUGIN_API_MIN_VERSION, 1);
+});
+
+test("a plugin manifest and module type-check against the contract", () => {
+  const manifest: PluginManifest = {
+    id: "acme.search",
+    entry: "./dist/plugin.js",
+    apiVersion: PLUGIN_API_VERSION,
+    contributes: ["tools", "hooks", "events"],
+    hooks: ["beforeToolCall"],
+  };
+  const contribution: PluginToolContribution = {
+    id: "search",
+    tools: () => [
+      {
+        name: () => "web_search",
+        description: () => "Search the web",
+        parameters: () =>
+          new TextEncoder().encode(
+            JSON.stringify({ type: "object", properties: {} }),
+          ),
+        execute: async () => ({ text: "ok" }),
+      },
+    ],
+  };
+  const node: PluginHookNode = {
+    id: "audit",
+    run: () => undefined,
+  };
+  const module: PluginModule = {
+    register: (context: PluginContext) => {
+      context.tools.contribute(contribution);
+      context.hooks.contribute("beforeToolCall", node);
+      const unsubscribe = context.events.subscribe(() => {});
+      unsubscribe();
+    },
+  };
+  assertEquals(typeof module.register, "function");
+  assertEquals(manifest.contributes.length, 3);
 });

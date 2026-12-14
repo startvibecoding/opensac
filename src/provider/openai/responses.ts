@@ -403,6 +403,7 @@ export interface ResponsesProviderHost extends ResponsesConfigHost {
   retryConfig?: RetryConfig;
   models(): Model[];
   getModel(id: string): Model | undefined;
+  thinkingFormatForModel(model: Model | undefined): string;
   maxImagesPerRequestForRequest(params?: ChatParams): number;
   supportsImageDetail(): boolean;
 }

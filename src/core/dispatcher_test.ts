@@ -1,8 +1,8 @@
-/* eslint-disable @typescript-eslint/require-await */ // async fake host models the Promise-based Runtime seam
 import { assert, assertEquals } from "../compat/assert.ts";
 import { CoreRuntimeDispatcher } from "./dispatcher.ts";
 import { CoreEventStream } from "./event_stream.ts";
 import { type CoreRpcParams } from "./protocol.ts";
+import { CORE_RUNTIME_METHODS } from "./runtime_protocol.ts";
 import { type CoreRuntimeHost } from "./runtime.ts";
 import { test } from "#testing";
 
@@ -157,6 +157,11 @@ function testHost(extension?: CoreRuntimeHost["extension"]): CoreRuntimeHost {
     async getRun() {
       return undefined;
     },
+    async pendingDecisions() {
+      return [];
+    },
+    async resolveApproval() {},
+    async resolveQuestion() {},
     async listSessions() {
       return [];
     },
@@ -955,4 +960,115 @@ test("session.open tolerates a blank workDir and keeps a real one", async () => 
     "an invalid workDir must not reach the host",
   );
   assert(response?.error !== undefined, "a non-string workDir is rejected");
+});
+
+test("CoreRuntimeDispatcher routes the decision surface to the host", async () => {
+  const calls: string[] = [];
+  const base = testHost();
+  const host: CoreRuntimeHost = {
+    ...base,
+    async pendingDecisions(input) {
+      calls.push(`list:${input.sessionId}:${input.runId ?? ""}`);
+      return [
+        {
+          requestId: "approval-1",
+          kind: "approval",
+          runId: "run-1",
+          sessionId: input.sessionId,
+          payload: { approvalTool: "bash" },
+        },
+      ];
+    },
+    async resolveApproval(input) {
+      calls.push(`approval:${input.requestId}:${String(input.approved)}`);
+    },
+    async resolveQuestion(input) {
+      calls.push(`question:${input.requestId}:${input.answer}`);
+    },
+  };
+  const dispatcher = new CoreRuntimeDispatcher({
+    host,
+    events: new CoreEventStream(),
+  });
+  const signal = new AbortController().signal;
+
+  const listed = await dispatcher.dispatch(
+    {
+      jsonrpc: "2.0",
+      id: 1,
+      method: CORE_RUNTIME_METHODS.decisionList,
+      params: { sessionId: "s1", runId: "run-1" },
+    },
+    signal,
+  );
+  assertEquals(
+    (listed as { result: { decisions: Array<{ requestId: string }> } }).result
+      .decisions[0].requestId,
+    "approval-1",
+  );
+  // A blank run id means "every pending decision of the session", not a run
+  // scoped to an id that cannot match anything.
+  await dispatcher.dispatch(
+    {
+      jsonrpc: "2.0",
+      id: 2,
+      method: CORE_RUNTIME_METHODS.decisionList,
+      params: { sessionId: "s1", runId: "  " },
+    },
+    signal,
+  );
+  await dispatcher.dispatch(
+    {
+      jsonrpc: "2.0",
+      id: 3,
+      method: CORE_RUNTIME_METHODS.approvalResolve,
+      params: { sessionId: "s1", requestId: "approval-1", approved: true },
+    },
+    signal,
+  );
+  await dispatcher.dispatch(
+    {
+      jsonrpc: "2.0",
+      id: 4,
+      method: CORE_RUNTIME_METHODS.questionResolve,
+      params: { sessionId: "s1", requestId: "question-1", answer: "yes" },
+    },
+    signal,
+  );
+  assertEquals(calls, [
+    "list:s1:run-1",
+    "list:s1:",
+    "approval:approval-1:true",
+    "question:question-1:yes",
+  ]);
+
+  // A malformed answer is a params error, never a silent no-op.
+  for (const params of [
+    { sessionId: "s1", requestId: "approval-1", approved: "yes" },
+    { sessionId: "s1", approved: true },
+    { sessionId: "s1", requestId: "question-1", answer: 5 },
+  ]) {
+    const before = calls.length;
+    const response = await dispatcher.dispatch(
+      {
+        jsonrpc: "2.0",
+        id: 9,
+        method:
+          "approved" in params
+            ? CORE_RUNTIME_METHODS.approvalResolve
+            : CORE_RUNTIME_METHODS.questionResolve,
+        params,
+      },
+      signal,
+    );
+    assertEquals(
+      (response as { error?: { code: number } }).error?.code,
+      -32602,
+    );
+    assertEquals(
+      calls.length,
+      before,
+      "an invalid answer must not reach the host",
+    );
+  }
 });

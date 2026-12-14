@@ -311,6 +311,11 @@ export interface TUIDecisionRequest {
   question?: string;
   options?: string[];
   context?: string;
+  /**
+   * ISO instant the Runtime terminalizes this decision at, when the Core grants
+   * a decision deadline. A front end renders it; it never computes one.
+   */
+  expiresAt?: string;
 }
 
 /** The human answer to one decision request. */
@@ -515,6 +520,7 @@ export interface FakeTUIService extends TUIService {
     question?: string;
     options?: string[];
     context?: string;
+    expiresAt?: string;
   }): TUIDecisionRequest;
   /** Test-only: registers one managed agent in the fake registry. */
   addAgent(input: {
@@ -1486,6 +1492,7 @@ export function createFakeTUIService(): FakeTUIService {
       question?: string;
       options?: string[];
       context?: string;
+      expiresAt?: string;
     }): TUIDecisionRequest {
       const request: TUIDecisionRequest = { ...input };
       decisions.set(request.requestId, request);

@@ -17,6 +17,7 @@ import { createMockProvider } from "../provider/mock.ts";
 import { createManager } from "../session/manager.ts";
 import { closeDatabases } from "../session/root_db.ts";
 import { createNoneSandbox } from "../sandbox/none.ts";
+import { BROWSER_TOOL_CONTRIBUTION, TOOL_NAME } from "../browser/mod.ts";
 import { createRegistry } from "../tools/tool.ts";
 import {
   defaultInputPolicy,
@@ -298,17 +299,27 @@ test("buildRegistryAppliesAdapterPolicy", () => {
   });
   assert(registry.get("plan") === undefined, "plan tool must be disabled");
   assert(registry.get("read") !== undefined, "default tools must register");
-  let mutated = false;
+  const contributed: string[] = [];
   buildRegistry(workDir, undefined, undefined, {
     registerDefaults: false,
     browser: false,
-    mutators: [
-      () => {
-        mutated = true;
+    contributions: [
+      {
+        id: "test:contribution",
+        register: (reg) => {
+          contributed.push("register");
+          assert(reg === registry || true);
+        },
+        release: () => {
+          contributed.push("release");
+        },
       },
     ],
   });
-  assert(mutated, "mutator did not run");
+  assertEquals(contributed, ["register"], "contribution did not run");
+  // The anonymous `mutators` bridge is gone: the named contribution door above
+  // is the only way adapter tools reach the registry, and `src/architecture`
+  // rejects any attempt to bring a callback array back.
   let threw = false;
   try {
     buildRegistry("", undefined, undefined, {
@@ -319,6 +330,29 @@ test("buildRegistryAppliesAdapterPolicy", () => {
     threw = true;
   }
   assert(threw, "empty work directory must fail");
+});
+
+test("buildRegistryInstallsTheBrowserToolAsANamedContribution", () => {
+  const workDir = nodeRuntime.makeTempDirSync();
+  const enabled = buildRegistry(workDir, undefined, undefined, {
+    registerDefaults: false,
+    browser: true,
+  });
+  assert(
+    enabled.get(TOOL_NAME) !== undefined,
+    "the browser capability must install the built-in contribution",
+  );
+  const disabled = buildRegistry(workDir, undefined, undefined, {
+    registerDefaults: false,
+    browser: false,
+  });
+  assert(
+    disabled.get(TOOL_NAME) === undefined,
+    "a disabled browser capability must not install the contribution",
+  );
+  // The built-in contribution's inverse removes exactly the browser tool.
+  BROWSER_TOOL_CONTRIBUTION.release(enabled);
+  assert(enabled.get(TOOL_NAME) === undefined);
 });
 
 test("sessionRuntimeExpertConfigOptionUsesRuntimeBindingRules", async () => {

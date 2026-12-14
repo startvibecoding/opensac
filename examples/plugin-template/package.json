@@ -1,0 +1,28 @@
+{
+  "name": "@acme/opensac-plugin-template",
+  "version": "1.0.0",
+  "description": "Template for an OpenSAC plugin: one tool, one hook node, one observer.",
+  "type": "module",
+  "main": "./src/plugin.ts",
+  "files": [
+    "src",
+    "README.md"
+  ],
+  "opensac": {
+    "id": "acme.template",
+    "entry": "./src/plugin.ts",
+    "apiVersion": 1,
+    "contributes": [
+      "tools",
+      "hooks",
+      "events"
+    ],
+    "hooks": [
+      "beforeToolCall"
+    ]
+  },
+  "scripts": {
+    "test": "node --test contract_test.ts",
+    "typecheck": "tsc -p tsconfig.json"
+  }
+}

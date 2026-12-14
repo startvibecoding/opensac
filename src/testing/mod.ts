@@ -128,6 +128,26 @@ test.only = (target: TestTarget, body?: TestBody): void =>
 test.skip = (target: TestTarget, body?: TestBody): void =>
   declare({ skip: true }, target, body);
 
+/**
+ * Registers a test that is skipped when `condition` holds.
+ *
+ * A test whose subject is a build artifact (the published package, a generated
+ * bundle) is not runnable from a plain source checkout. Declaring that here
+ * keeps the skip visible in the runner's report instead of silently passing an
+ * empty body.
+ */
+test.skipIf = (
+  condition: boolean,
+  target: TestTarget,
+  body?: TestBody,
+): void => {
+  if (condition) {
+    declare({ skip: true }, target, body);
+    return;
+  }
+  declare({}, target, body);
+};
+
 /** Registers a test that documents intended-but-unwritten work. */
 test.todo = (target: TestTarget, body?: TestBody): void =>
   declare({ todo: true }, target, body);

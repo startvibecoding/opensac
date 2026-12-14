@@ -35,6 +35,7 @@ import {
   TOOL_EXECUTION_INTERRUPTED,
 } from "../agent/events.ts";
 import { readSessionExecutionFacts } from "../session/execution_facts.ts";
+import { RuntimeEventHub } from "./event_hub.ts";
 import {
   currentRuntimeLeaseBinding,
   type RuntimeLeaseBinding,
@@ -234,6 +235,8 @@ export class ExecutionRuntime {
   leaseRelease: (() => void) | null = null;
   terminalObserver: ((runId: string, state: RunState) => void) | null = null;
   terminalRetryRunning = false;
+  /** The read-only multicast bus for this run's canonical events. */
+  readonly observerHub = new RuntimeEventHub();
 
   /**
    * Attaches a Runtime-planned outbox to the active durable Run. It must happen
@@ -546,7 +549,6 @@ export class ExecutionRuntime {
   ): void {
     this.terminalObserver = observer;
   }
-
   private notifyTerminalObserver(runId: string, state: RunState): void {
     if (runId === "" || this.terminalObserver === null) return;
     this.terminalObserver(runId, state);
@@ -1875,6 +1877,11 @@ export class ExecutionRuntime {
    * Normalizes the Agent Core event stream into the shared execution contract.
    */
   observeAgentEvent(ev: AgentEvent): AgentEventObservation {
+    // Observation is multicast and read-only: every canonical event is fanned
+    // out to the run's observers before the Runtime consumes it, so a renderer,
+    // a statistics sink, or (later) a plugin sees the same ordered stream the
+    // Runtime itself sees. Interception stays on the hook chain.
+    this.observerHub.publish(ev);
     if (
       ev.type === EVENT_RUN_FINISHED &&
       ev.assistantMessage?.role === "assistant"

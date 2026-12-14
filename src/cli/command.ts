@@ -37,6 +37,8 @@ import {
   stopCoreCommand,
 } from "./core.ts";
 import { executeKnowledgeMCPCommand } from "./knowledge_mcp.ts";
+import { executePluginCommand, type PluginAction } from "./plugin.ts";
+import { executeWebCommand } from "./web.ts";
 import {
   defaultStatsOptions,
   executeStatsCommand,
@@ -667,6 +669,108 @@ function createStatsCommand(): any {
     });
 }
 
+/** Builds the `plugin` parent with its `install`/`list`/`remove` subcommands. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function createPluginCommand(): any {
+  const plugin = (new Command() as any)
+    .description("Manage out-of-repo plugins (install, list, remove)")
+    .noExit();
+  // The parser invokes an action with (flags, ...positionals), so each
+  // subcommand declares one optional positional and reads it from the action
+  // arguments (the same shape the root prompt uses).
+  const sub = (
+    action: PluginAction,
+    describe: string,
+    withArgument: boolean,
+  ): any => {
+    const command = new Command().description(describe).noExit();
+    if (withArgument) command.arguments("[value]");
+    command.option("--json", "Print one machine-readable JSON document", {
+      action: (flags: ParsedFlags) => {
+        if (flags["json"] === true) jsonOf.add(action);
+      },
+    });
+    command.action((...args: unknown[]) => {
+      const positional = args.find((value) => typeof value === "string");
+      const result = executePluginCommand({
+        action,
+        argument: typeof positional === "string" ? positional : undefined,
+        json: jsonOf.has(action),
+      });
+      if (result.exitCode !== 0) nodeRuntime.exit(result.exitCode);
+    });
+    return command;
+  };
+  const jsonOf = new Set<PluginAction>();
+  plugin
+    .command(
+      "install",
+      sub(
+        "install",
+        "Install a plugin from a local package directory or an npm spec",
+        true,
+      ),
+    )
+    .command(
+      "list",
+      sub("list", "List discovered plugins and their trust state", false),
+    )
+    .command(
+      "remove",
+      sub("remove", "Remove an installed plugin and revoke its trust", true),
+    );
+  return plugin;
+}
+
+/** Builds the `web` subcommand: the Core host plus the WebUI on one origin. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function createWebCommand(): any {
+  const flags: { stateDir?: string; noBuild: boolean; workDir?: string } = {
+    noBuild: false,
+  };
+  return new Command()
+    .description("Serve the WebUI and the shared Core host on one origin")
+    .noExit()
+    .option(
+      "--state-dir <path>",
+      "Core state root (defaults to settings.json)",
+      {
+        action: (parsed: ParsedFlags) => {
+          if (typeof parsed["stateDir"] === "string") {
+            flags.stateDir = parsed["stateDir"] as string;
+          }
+        },
+      },
+    )
+    .option(
+      "--workdir <path>",
+      "Working directory new WebUI sessions use (defaults to the current directory)",
+      {
+        action: (parsed: ParsedFlags) => {
+          if (typeof parsed["workdir"] === "string") {
+            flags.workDir = parsed["workdir"] as string;
+          }
+        },
+      },
+    )
+    .option("--no-build", "Do not build the WebUI bundle when it is missing", {
+      action: (parsed: ParsedFlags) => {
+        if (parsed["noBuild"] === true) flags.noBuild = true;
+      },
+    })
+    .action(async () => {
+      const result = await executeWebCommand({
+        ...(flags.stateDir === undefined ? {} : { stateDir: flags.stateDir }),
+        ...(flags.workDir === undefined ? {} : { workDir: flags.workDir }),
+        noBuild: flags.noBuild,
+      });
+      if (result.exitCode !== 0 && result.error !== undefined) {
+        console.error(`error: ${result.error}`);
+      }
+      if (result.exitCode !== 0) nodeRuntime.exit(result.exitCode);
+    });
+}
+
 /** Builds the `speedtest` subcommand. */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function createSpeedtestCommand(): any {
@@ -867,6 +971,8 @@ export function createRootCommand(version = currentVersion()): Command {
     .command("core", createCoreCommand(version))
     .command("doctor", createDoctorCommand(version))
     .command("knowledge-mcp", createKnowledgeMCPCommand())
+    .command("plugin", createPluginCommand())
+    .command("web", createWebCommand())
     .command("stats", createStatsCommand())
     .command("speedtest", createSpeedtestCommand());
 

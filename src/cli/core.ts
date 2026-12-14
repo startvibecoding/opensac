@@ -56,6 +56,8 @@ import { current as currentVersion } from "../version/version.ts";
 import { type CoreRuntimeHost } from "../core/runtime.ts";
 
 /** Options that can override process/environment-derived Core inputs. */
+import type { CoreStaticAssetHandler } from "../core/static_assets.ts";
+
 export interface CoreCommandOptions {
   /** A resolved (or partial) Core configuration override. */
   config?: ResolvedCoreConfig | CoreSettings;
@@ -67,6 +69,11 @@ export interface CoreCommandOptions {
   protocolVersion?: number;
   /** Cancels startup work. Normal shutdown uses the returned handle. */
   signal?: AbortSignal;
+  /**
+   * Optional static asset handler mounted on the Core HTTP transport (the
+   * `opensac web` entry serves the WebUI from the same origin).
+   */
+  staticAssets?: CoreStaticAssetHandler;
 }
 
 /** The small lifecycle surface used by callers and by the CLI action. */
@@ -317,6 +324,7 @@ function createLazyProductionRuntimeHost(
             }
             return await host.getSessionSkillState({ sessionId });
           },
+          pluginProjection: async () => (await runtimeHost?.plugins?.()) ?? [],
         }),
         eventSink,
         reverseRequest,
@@ -435,6 +443,16 @@ function createLazyProductionRuntimeHost(
     prompt: (input) => load().then((runtime) => runtime.prompt(input)),
     cancelRun: (input) => load().then((runtime) => runtime.cancelRun(input)),
     getRun: (input) => load().then((runtime) => runtime.getRun(input)),
+    pendingDecisions: (input) =>
+      load().then((runtime) => runtime.pendingDecisions(input)),
+    resolveApproval: (input) =>
+      load().then(async (runtime) => {
+        await runtime.resolveApproval(input);
+      }),
+    resolveQuestion: (input) =>
+      load().then(async (runtime) => {
+        await runtime.resolveQuestion(input);
+      }),
     listSessions: () => load().then((runtime) => runtime.listSessions()),
     listPersistedSessions: (input) =>
       load().then((runtime) => runtime.listPersistedSessions(input)),
@@ -634,6 +652,9 @@ export async function startCoreCommand(
       protocolVersion,
       events,
       onShutdown: () => stopRequested.resolve(),
+      ...(options.staticAssets === undefined
+        ? {}
+        : { staticAssets: options.staticAssets }),
       runtime: createLazyProductionRuntimeHost(
         settings,
         (event) => events.publish(event),

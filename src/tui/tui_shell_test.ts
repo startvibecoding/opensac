@@ -1,7 +1,11 @@
 // Focused shell tests: raw stdin → editor/backspace/submit and a split paste.
 // Ink input requires a TTY, so the shell is mounted over a fake stdin/stdout.
 
-import { assert, assertEquals } from "../compat/assert.ts";
+import {
+  assert,
+  assertEquals,
+  assertStringIncludes,
+} from "../compat/assert.ts";
 import React from "react";
 import { EventEmitter } from "node:events";
 import { render } from "ink";
@@ -82,6 +86,7 @@ class FakeStdout {
 interface Harness {
   stdin: FakeStdin;
   input: InputState;
+  controller: AppController;
   submitted: string[];
   actions: string[];
   output: () => string;
@@ -139,6 +144,7 @@ function mount(busy = false): Harness {
   return {
     stdin,
     input,
+    controller,
     submitted,
     actions,
     output: () => stdout.output,
@@ -284,6 +290,25 @@ test({
     const h = mount(true);
     await sleep(60);
     assert(/[⠋⠙⠹⠸⠴⠦⠧⠇⠏] working/.test(h.output()), h.output());
+    h.unmount();
+  },
+});
+
+test({
+  name: "busy footer shows the live output speed once text streams",
+  sanitizeOps: false,
+  sanitizeResources: false,
+  async fn() {
+    const h = mount(true);
+    await sleep(60);
+    h.controller.handleAgentEvent({ type: EVENT_TURN_START });
+    h.controller.handleAgentEvent({
+      type: EVENT_TEXT_DELTA,
+      textDelta: "streaming output words here ",
+    });
+    // The meter only states a rate once the stream has run long enough.
+    await sleep(700);
+    assertStringIncludes(h.output(), "tok/s");
     h.unmount();
   },
 });

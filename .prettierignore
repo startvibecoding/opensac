@@ -24,3 +24,9 @@ docs/
 .opensac/
 
 package-lock.json
+
+# Vendored third-party presentation layer: byte-exact by contract, verified by
+# `npm run vendor:webui:check`. Formatting it would break the round-trip
+# assertion that proves the only change is the declared prefix transform.
+webui/vendored/
+webui/dist/

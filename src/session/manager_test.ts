@@ -149,6 +149,23 @@ test("session manager: append message auto-initializes", () => {
   });
 });
 
+test("session manager: entry writes never truncate the database", () => {
+  withTempDir((_dir, sessionDir) => {
+    const dbPath = path.join(sessionDir, "sessions.db");
+    const m = createManager("/tmp/test", sessionDir);
+    m.init();
+    m.appendMessage(createUserMessage("Hello"));
+    // The writability probe used to open with flag "w", zeroing sessions.db on
+    // every entry write. The in-memory connection hid it until a restart, when
+    // SQLite discarded the WAL and the database came back empty/malformed.
+    assert(
+      runtime.statSync(dbPath).size > 0,
+      "sessions.db must keep its pages while a session is written",
+    );
+    assertEquals(listForDir("/tmp/test", sessionDir).length, 1);
+  });
+});
+
 test("session manager: append model / thinking / compaction / session info", () => {
   withTempDir((_dir, sessionDir) => {
     const m = createManager("/tmp/test", sessionDir);

@@ -19,10 +19,12 @@
     "types": ["node"],
     "paths": {
       "#testing": ["./src/testing/mod.ts"],
-      "#testing/*": ["./src/testing/*.ts"]
+      "#testing/*": ["./src/testing/*.ts"],
+      "opensac/sdk/plugin": ["./sdk/plugin/mod.ts"]
     }
   },
   "include": [
+    "webui/src/**/*.e2e_test.ts",
     "src/**/*.ts",
     "src/**/*.tsx",
     "sdk/**/*.ts",

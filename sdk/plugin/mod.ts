@@ -3,6 +3,10 @@
 // defines the OpenSAC extension-point service shapes. The implementation host
 // lives in `src/plugin/`.
 //
+// The versioned manifest/tool/observer contract used by the plugin package
+// loader lives in `./types.ts` and is re-exported here so both plugin paths
+// share one public module root.
+//
 // A plugin is an ordinary Cordis component:
 //
 //   import type { Context } from "opensac/plugin";
@@ -13,6 +17,8 @@
 
 export { Context, Service, defineComponent } from "cordis";
 export type { Component, Disposable, Fiber, Inject } from "cordis";
+
+export * from "./types.ts";
 
 /** Stable Cordis service name for OpenSAC hook-chain contributions. */
 export const OPEN_SAC_HOOKS_SERVICE = "opensacHooks";

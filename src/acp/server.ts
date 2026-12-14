@@ -57,19 +57,18 @@ import type { Agent } from "../agent/agent.ts";
 import type { Manager as SkillsManager } from "../skills/mod.ts";
 import type { Manager as SandboxManager } from "../sandbox/sandbox.ts";
 import { resolveMaxTokens } from "../agent/max_tokens.ts";
-import {
-  registerDelegateSubAgentTool,
-  registerSubAgentTools,
-  subAgentToolNames,
-} from "../agent/subagent.ts";
-import { QuestionTool } from "../tools/question.ts";
-import { registerWorkflowTools } from "../workflow/tools.ts";
+import { registerSubAgentTools, subAgentToolNames } from "../agent/subagent.ts";
+import { acpToolContributions } from "./tool_contributions.ts";
 import {
   buildRegistry,
   defaultPlanToolPolicy,
 } from "../agentruntime/registry.ts";
 import { createAgentManager } from "../agentruntime/agent_manager.ts";
 import { attachSessionResources } from "../agentruntime/attach.ts";
+import {
+  loadPluginsForHost,
+  PluginHost,
+} from "../agentruntime/plugin/bootstrap.ts";
 import {
   createSession,
   deleteSession,
@@ -137,6 +136,12 @@ import {
   DecisionService,
 } from "../agentruntime/decision.ts";
 import { type DecisionRecord } from "../agentruntime/decision_record.ts";
+import {
+  DEFAULT_DECISION_DEADLINE_MS,
+  decisionDeadlineMsFromSettings,
+  type DecisionDeadline,
+  resolveDecisionDeadline,
+} from "../agentruntime/decision_deadline.ts";
 import {
   type Event as AgentEvent,
   EVENT_COMPACTION_END,
@@ -321,9 +326,13 @@ export interface ACPRunOptions {
   questionTimeoutMs?: number;
 }
 
-/** Documented ACP decision-deadline defaults (5 minutes). */
-export const defaultPermissionTimeoutMs = 5 * 60 * 1000;
-export const defaultQuestionTimeoutMs = 5 * 60 * 1000;
+/**
+ * Documented ACP decision-deadline defaults. These are aliases of the shared
+ * Runtime default (`DEFAULT_DECISION_DEADLINE_MS`) so the number ACP documents
+ * and the number the Runtime owner applies can never drift apart.
+ */
+export const defaultPermissionTimeoutMs = DEFAULT_DECISION_DEADLINE_MS;
+export const defaultQuestionTimeoutMs = DEFAULT_DECISION_DEADLINE_MS;
 
 /**
  * Caps the negotiated workspace window so a buggy or hostile client cannot
@@ -777,6 +786,14 @@ export class AcpServer {
   delegate = false;
   /** The loaded allow configuration (Go's `server.allow`). */
   allow: AllowConfig | undefined = undefined;
+  /**
+   * The out-of-repo plugin door (P2). Loaded once at startup through the same
+   * shared bootstrap the Core host uses, so a plugin behaves identically
+   * through ACP, the TUI, and CLI print.
+   */
+  pluginHost: PluginHost | null = null;
+  /** Discovery/rejection diagnostics from the plugin bootstrap (P2). */
+  pluginIssues: Array<{ id: string; reason: string }> = [];
   sessions = new Map<string, ACPSessionRuntime>();
   pending = new Map<string, (payload: unknown) => void>();
   /** Per-session tool-call title cache (Go's `server.toolTitles`). */
@@ -934,16 +951,41 @@ export class AcpServer {
     }
   }
 
-  /** Returns the effective approval decision deadline in milliseconds. */
+  /**
+   * Returns the effective approval decision deadline in milliseconds.
+   *
+   * The value is resolved by the Runtime's single deadline owner
+   * (`resolveDecisionDeadline`), fed with the client-negotiated timeout as the
+   * *requested* input and the resolved settings as the policy input. ACP no
+   * longer owns the number: it contributes its negotiated value, and the value
+   * it persists, reminds about, and enforces is the owner's answer.
+   */
   effectivePermissionTimeoutMs(): number {
-    if (this.permissionTimeoutMs > 0) return this.permissionTimeoutMs;
-    return defaultPermissionTimeoutMs;
+    return this.decisionDeadlineMs(DECISION_APPROVAL).timeoutMs;
   }
 
   /** Returns the effective question decision deadline in milliseconds. */
   effectiveQuestionTimeoutMs(): number {
-    if (this.questionTimeoutMs > 0) return this.questionTimeoutMs;
-    return defaultQuestionTimeoutMs;
+    return this.decisionDeadlineMs(DECISION_QUESTION).timeoutMs;
+  }
+
+  /**
+   * Resolves one decision kind's deadline through the shared owner. A zero
+   * timeout means "no deadline", which a client may request explicitly with a
+   * negative value.
+   */
+  decisionDeadlineMs(kind: DecisionKind): DecisionDeadline {
+    const requested =
+      kind === DECISION_QUESTION
+        ? this.questionTimeoutMs
+        : this.permissionTimeoutMs;
+    return resolveDecisionDeadline({
+      requestedMs: requested,
+      settingsMs:
+        this.settings === null
+          ? undefined
+          : decisionDeadlineMsFromSettings(this.settings),
+    });
   }
 
   /** Returns the configured or product version string. */
@@ -1147,6 +1189,11 @@ export class AcpServer {
       this.workspaceAdditionalDirectories = workspaceAdditionalDirectories;
     }
 
+    // Plugins are discovered and loaded once per process, through the same
+    // shared bootstrap the Core host uses (P2). A plugin problem is reported
+    // to the sink and never fails initialization.
+    void this.loadPlugins();
+
     const meta: Record<string, unknown> = {
       [opensacExtensionNamespace]: {
         minClientProtocol: 1,
@@ -1186,6 +1233,7 @@ export class AcpServer {
           "manageApplicationSettings",
           "manageProviders",
           "manageProviderConfig",
+          "managePlugins",
           "manageSkills",
           "manageMcp",
           "manageCron",
@@ -3282,8 +3330,9 @@ export class AcpServer {
     });
     this.pending.set(id, resolvePending);
     this.registerDecision(sessionID, id, DECISION_QUESTION);
-    const timeout = this.effectiveQuestionTimeoutMs();
-    const deadline = new Date(Date.now() + timeout);
+    const resolvedDeadline = this.decisionDeadlineMs(DECISION_QUESTION);
+    const timeout = resolvedDeadline.timeoutMs;
+    const deadline = resolvedDeadline.expiresAt ?? new Date(Date.now());
     const request: QuestionRequest = {
       sessionId: sessionID,
       question,
@@ -3405,8 +3454,9 @@ export class AcpServer {
     });
     this.pending.set(id, resolvePending);
     this.registerDecision(sessionID, id, DECISION_APPROVAL);
-    const timeout = this.effectivePermissionTimeoutMs();
-    const deadline = new Date(Date.now() + timeout);
+    const resolvedDeadline = this.decisionDeadlineMs(DECISION_APPROVAL);
+    const timeout = resolvedDeadline.timeoutMs;
+    const deadline = resolvedDeadline.expiresAt ?? new Date(Date.now());
     const rawInput = toolRawInput(args);
     try {
       this.persistDecisionRecordWithDeadline(
@@ -3581,6 +3631,33 @@ export class AcpServer {
   }
 
   /**
+   * Loads this process's plugins exactly once (P2). Discovery and trust are the
+   * shared Runtime's, so ACP, the TUI, and CLI print see the same plugin set;
+   * only the wire projection differs.
+   */
+  async loadPlugins(): Promise<PluginHost> {
+    if (this.pluginHost !== null) return this.pluginHost;
+    if (this.settings === null) {
+      // Without settings there is nothing to discover; an empty host keeps the
+      // door present so session construction never special-cases it.
+      this.pluginHost = new PluginHost();
+      return this.pluginHost;
+    }
+    const { host } = await loadPluginsForHost({
+      workDir: this.cwd,
+      settings: this.settings,
+      onIssue: (issue) => {
+        this.pluginIssues.push({
+          id: "id" in issue ? issue.id : "",
+          reason: "reason" in issue ? issue.reason : "",
+        });
+      },
+    });
+    this.pluginHost = host;
+    return host;
+  }
+
+  /**
    * Builds the ACP tool registry (Go's `NewToolRegistry`). It is the only
    * registry construction path for ACP sessions; a failure returns null so the
    * session-establishing handler can clean up and report the structured error.
@@ -3593,27 +3670,12 @@ export class AcpServer {
         enablePlanTool: defaultPlanToolPolicy(this.settings),
         skillsMgr: this.skillsMgr ?? undefined,
         browser: this.browser,
-        mutators: [
-          (registry: ToolsRegistry) => {
-            // The interactive question tool is exposed in plan/agent modes (see
-            // Registry.ModeTools). ACP maps it to request_permission.
-            registry.register(new QuestionTool(registry));
-            if (this.agentMgr !== null) {
-              // Team experts receive a session-scoped manager after their
-              // Runtime is attached. Keep this legacy shared manager for
-              // explicit ACP multi-agent mode only.
-              if (this.multiAgent) {
-                registerSubAgentTools(registry, this.agentMgr);
-              }
-              if (this.delegate) {
-                registerDelegateSubAgentTool(registry, this.agentMgr);
-              }
-              if (this.workflows) {
-                registerWorkflowTools(registry, { manager: this.agentMgr });
-              }
-            }
-          },
-        ],
+        contributions: acpToolContributions({
+          agentMgr: this.agentMgr,
+          multiAgent: this.multiAgent,
+          delegate: this.delegate,
+          workflows: this.workflows,
+        }),
       });
     } catch {
       return null;
@@ -3817,6 +3879,7 @@ export class AcpServer {
       workflows: this.workflows,
       browser: this.browser,
       artifactEnabled: this.artifactEnabled(),
+      pluginHost: this.pluginHost,
     });
     let teamAgentMgr: AgentManager | null = null;
     try {
@@ -3987,6 +4050,7 @@ export class AcpServer {
         workflows: this.workflows,
         browser: this.browser,
         artifactEnabled: this.artifactEnabled(),
+        pluginHost: this.pluginHost,
       });
       this.configureSessionBindings(runtime, mgr, true);
       this.configureSessionCapabilities(runtime);

@@ -1,7 +1,12 @@
 import { runtime } from "../platform/runtime.ts";
 import type { Conn, NetAddr } from "../platform/runtime.ts";
 import { resolve as resolvePath } from "../compat/path.ts";
-import { assert, assertEquals, assertRejects } from "../compat/assert.ts";
+import {
+  assert,
+  assertEquals,
+  assertRejects,
+  assertThrows,
+} from "../compat/assert.ts";
 import { type ResolvedCoreConfig } from "./config.ts";
 import { CorePaths } from "./paths.ts";
 import { type CoreRegistration, CoreRegistry } from "./registry.ts";
@@ -36,7 +41,22 @@ test("Core launcher resolves the Node entrypoint", () => {
     nodeEntrypoint,
     "core",
   ]);
-  assertEquals(defaultLauncherArgs("/usr/local/bin/opensac"), ["core"]);
+});
+
+test("Core launcher refuses a non-Node runtime with an actionable error", () => {
+  // The Deno entry path is gone. A stale `deno install` shim used to spawn
+  // `deno core`, which Deno reports as `Module not found "file:///.../core"`.
+  // The launcher names the real reason instead of passing that through.
+  const error = assertThrows(
+    () => defaultLauncherArgs("/usr/local/bin/deno"),
+    CoreLauncherError,
+  );
+  assert(
+    error.message.includes("Core child requires Node") &&
+      error.message.includes("deno") &&
+      error.message.includes("npm run install:cli"),
+    `unexpected launcher error: ${error.message}`,
+  );
 });
 
 test("Core launcher forwards the parent's loader flags to the Node child", () => {
@@ -74,6 +94,7 @@ const EXPECTED_INFO: CoreInfo = {
     CORE_METHODS.info,
     CORE_METHODS.shutdown,
     CORE_METHODS.clientsList,
+    CORE_METHODS.ticket,
     ...Object.values(CORE_RUNTIME_METHODS),
   ],
 };
@@ -1789,6 +1810,73 @@ test("CoreClient does not replay a request that failed for another reason", asyn
         // Only the failed request: no re-open was attempted for an ordinary
         // Core error.
         assertEquals(handled, before + 1);
+      } finally {
+        await client.close();
+      }
+    } finally {
+      await handle.stop();
+    }
+  });
+});
+
+test("CoreClient reaches an authenticated event socket with a ticket", async () => {
+  // The event socket cannot carry the Bearer header, so the client exchanges the
+  // password once over `/rpc` for a one-time ticket and presents it on the
+  // upgrade (proposal §12.3 finding 2). This is what makes `core.auth=true`
+  // usable for the TUI, the CLI, and the WebUI alike.
+  await withStateDir(async (stateDir, paths) => {
+    const handle = await startServer(TEST_VERSION, TEST_PROTOCOL_VERSION, {
+      auth: true,
+      passwords: ["event-secret"],
+    });
+    try {
+      await writeRegistration(
+        paths,
+        registration(stateDir, handle.address.port),
+      );
+      const client = new CoreClient(
+        clientOptions(stateDir, {
+          password: "event-secret",
+          config: config({ auth: true, passwords: ["event-secret"] }),
+        }),
+      );
+      try {
+        const events = await client.connectEvents();
+        assertEquals(events.connected, true);
+        const clients = await client.call<{
+          clients: Array<{ clientId: string }>;
+        }>(CORE_METHODS.clientsList);
+        // The ticket is minted for this client's own identity, so the socket and
+        // the RPC channel are one Core client rather than two (finding 3).
+        assertEquals(
+          clients.clients.filter((entry) => entry.clientId.length > 0).length,
+          1,
+          JSON.stringify(clients),
+        );
+        await events.close();
+      } finally {
+        await client.close();
+      }
+    } finally {
+      await handle.stop();
+    }
+  });
+});
+
+test("CoreClient still dials an unauthenticated event socket without a ticket", async () => {
+  // The ticket is only an alternative to a header the transport cannot carry.
+  await withStateDir(async (stateDir, paths) => {
+    const handle = await startServer();
+    try {
+      await writeRegistration(
+        paths,
+        registration(stateDir, handle.address.port),
+      );
+      const client = new CoreClient(clientOptions(stateDir));
+      try {
+        const events = await client.connectEvents();
+        assertEquals(events.connected, true);
+        await events.close();
       } finally {
         await client.close();
       }

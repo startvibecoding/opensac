@@ -1,4 +1,3 @@
-/* eslint-disable @typescript-eslint/require-await */ // async fake runtime models the Promise-based Runtime seam
 import { runtime as nodeRuntime } from "../platform/runtime.ts";
 import {
   assert,
@@ -62,6 +61,7 @@ import {
 } from "./runtime_host.ts";
 import {
   type CoreExtensionHandler,
+  type CorePendingDecisionView,
   type CoreRuntimeEvent,
   type CoreRuntimeHostOptions,
   type CoreSessionRuntime,
@@ -70,6 +70,7 @@ import {
   testWithIsolatedConfig as test,
   withIsolatedConfig,
 } from "../test_helpers.ts";
+import { trustPlugin } from "../agentruntime/plugin/trust.ts";
 
 class FakeSessionRuntime implements CoreSessionRuntime {
   readonly sessionId: string;
@@ -93,6 +94,14 @@ class FakeSessionRuntime implements CoreSessionRuntime {
   async close(): Promise<void> {
     this.closed = true;
   }
+
+  pendingDecisions(): CorePendingDecisionView[] {
+    return [];
+  }
+
+  async resolveApproval(): Promise<void> {}
+
+  async resolveQuestion(): Promise<void> {}
 }
 
 class StreamingSessionRuntime implements CoreSessionRuntime {
@@ -134,6 +143,14 @@ class StreamingSessionRuntime implements CoreSessionRuntime {
   async cancelRun(_runId: string): Promise<void> {}
 
   async close(): Promise<void> {}
+
+  pendingDecisions(): CorePendingDecisionView[] {
+    return [];
+  }
+
+  async resolveApproval(): Promise<void> {}
+
+  async resolveQuestion(): Promise<void> {}
 }
 
 function seedFailedDelivery(
@@ -2485,6 +2502,40 @@ class HangingProvider extends MockProvider {
   }
 }
 
+/**
+ * Holds the first chat open until cancellation, then takes a moment to
+ * terminalize. Used to prove a cancel request waits for the durable Run
+ * instead of letting the next prompt race its still-active row.
+ */
+class SlowAbortProvider extends MockProvider {
+  #calls = 0;
+
+  override async *chat(
+    params: import("../provider/types.ts").ChatParams,
+  ): AsyncGenerator<import("../provider/types.ts").StreamEvent> {
+    this.#calls++;
+    if (this.#calls > 1) {
+      yield { type: streamTextDelta, textDelta: "second" };
+      yield { type: streamDone, stopReason: "end_turn" };
+      return;
+    }
+    await new Promise<void>((resolve) => {
+      const finish = () => {
+        setTimeout(resolve, 25);
+      };
+      if (params.abort?.aborted === true) {
+        finish();
+        return;
+      }
+      params.abort?.addEventListener("abort", finish, { once: true });
+    });
+    yield {
+      type: streamError,
+      error: new DOMException("The operation was aborted.", "AbortError"),
+    };
+  }
+}
+
 const CORE_TEST_MODEL: Model = {
   id: "mock-model",
   name: "Mock Model",
@@ -2838,6 +2889,78 @@ test("production Core session source and run policy reach the canonical run reco
     }
   }));
 
+test("production Core cancel terminalizes the run before another prompt is admitted", () =>
+  withIsolatedConfig(async () => {
+    const workDir = await nodeRuntime.makeTempDir({
+      prefix: "opensac-core-cancel-",
+    });
+    const model = CORE_TEST_MODEL;
+    const provider = new SlowAbortProvider("mock", [model], []);
+    try {
+      const settings = defaultSettings();
+      settings.sessionDir = join(workDir, "sessions");
+      const host = await createCoreRuntimeHost({
+        source: SOURCE_ACP,
+        workDir,
+        settings,
+        providerName: "mock",
+        modelID: model.id,
+        dependencies: createProductionCoreRuntimeDependencies(settings, () => ({
+          provider,
+          model,
+        })),
+      });
+      const session = await host.createSession({ workDir });
+      const first = await host.prompt({
+        sessionId: session.sessionId,
+        text: "first",
+      });
+      const firstEvents: CoreRuntimeEvent[] = [];
+      const draining = (async () => {
+        for await (const event of host.subscribeRunEvents(
+          session.sessionId,
+          first.runId,
+        )) {
+          firstEvents.push(event);
+        }
+      })();
+
+      const cancelled = await host.cancelRun({
+        sessionId: session.sessionId,
+        runId: first.runId,
+      });
+      await draining;
+
+      // The cancel response is terminal and the stream carries exactly one
+      // terminal event; no synthetic duplicate is published.
+      assertEquals(cancelled.status, "cancelled");
+      const terminals = firstEvents.filter((event) => event.terminal);
+      assertEquals(terminals.length, 1);
+      assertEquals(terminals[0].payload.status, "cancelled");
+
+      // Awaiting the terminal transition is what makes the next prompt
+      // admissible: the durable Run row is no longer active.
+      const run = getDurableRun(join(workDir, "sessions"), first.runId);
+      assert(run !== null);
+      assertEquals(run.status, "cancelled");
+      const second = await host.prompt({
+        sessionId: session.sessionId,
+        text: "second",
+      });
+      const secondEvents: CoreRuntimeEvent[] = [];
+      for await (const event of host.subscribeRunEvents(
+        session.sessionId,
+        second.runId,
+      )) {
+        secondEvents.push(event);
+      }
+      assertEquals(secondEvents.at(-1)?.payload.status, "completed");
+      await host.close();
+    } finally {
+      await nodeRuntime.remove(workDir, { recursive: true });
+    }
+  }));
+
 test("production prompt holds the execution lease the ownership fence revalidates", async () => {
   const workDir = await nodeRuntime.makeTempDir({
     prefix: "opensac-core-lease-",
@@ -3165,3 +3288,170 @@ test("openSession scoped to the caller directory resolves a foreign Core startup
     }
   });
 });
+
+test("Core plugin projection reports discovery, trust, and loaded state", async () => {
+  await withIsolatedConfig(async () => {
+    const workDir = await nodeRuntime.makeTempDir({
+      prefix: "opensac-core-plugins-",
+    });
+    try {
+      const configDir = nodeRuntime.env.get("OPENSAC_DIR") ?? "";
+      writePluginPackage(
+        join(configDir, "plugins", "acme.search"),
+        "acme.search",
+        ["tools", "hooks"],
+        ["beforeToolCall"],
+      );
+      trustPlugin("acme.search", "global");
+      // A project package nobody trusted: discovered, never loaded.
+      writePluginPackage(
+        join(workDir, ".opensac", "plugins", "acme.untrusted"),
+        "acme.untrusted",
+        ["tools"],
+        undefined,
+      );
+
+      const settings = defaultSettings();
+      settings.sessionDir = join(configDir, "sessions");
+      const host = await createCoreRuntimeHost({
+        source: SOURCE_TUI,
+        workDir,
+        settings,
+        providerName: "",
+        modelID: "",
+        dependencies: createProductionCoreRuntimeDependencies(settings),
+      });
+      try {
+        const discovered = (await host.plugins?.()) ?? [];
+        // The built-in layer leads the projection: the compiled-in capabilities
+        // are what every session of this build actually runs, so they are
+        // reported before any discovered package (proposal §6.4 item 1).
+        const builtins = discovered.filter((view) => view.source === "builtin");
+        assert(
+          builtins.some((view) => view.id === "builtin:core-tools"),
+          "the always-installed core tool set must be projected",
+        );
+        assert(
+          builtins.every((view) => view.trusted),
+          "a compiled-in capability is trusted by construction",
+        );
+        assert(
+          builtins.every((view) => view.loaded === view.enabled),
+          "a compiled-in capability's loaded state mirrors its enablement",
+        );
+        // Enablement follows the same settings/capability readers the Runtime
+        // uses, so a capability this build does not turn on is reported off
+        // rather than silently claimed as running.
+        assert(
+          builtins.some((view) => view.enabled),
+          "the always-installed capabilities report enabled",
+        );
+        assertEquals(
+          builtins.find((view) => view.id === "builtin:browser")?.enabled,
+          false,
+          "a session capability defaults off with no resident session",
+        );
+        assertEquals(
+          discovered
+            .filter((view) => view.source !== "builtin")
+            .map((view) => [
+              view.id,
+              view.source,
+              view.trusted,
+              view.enabled,
+              view.loaded,
+            ]),
+          [
+            ["acme.untrusted", "project", false, true, false],
+            ["acme.search", "global", true, true, false],
+          ],
+        );
+        const search = discovered.find((view) => view.id === "acme.search");
+        assertEquals(search?.contributes, ["tools", "hooks"]);
+        assertEquals(search?.hooks, ["beforeToolCall"]);
+        assertEquals(search?.reason, "");
+
+        // Building a session's runtime opens the plugin door, so the trusted
+        // package is reported loaded while the untrusted one is not.
+        const session = await host.createSession({ workDir });
+        await host.listSessionSkills({ sessionId: session.sessionId });
+        const loaded = (await host.plugins?.()) ?? [];
+        assertEquals(
+          loaded
+            .filter((view) => view.source !== "builtin")
+            .map((view) => [view.id, view.loaded]),
+          [
+            ["acme.untrusted", false],
+            ["acme.search", true],
+          ],
+        );
+
+        // The management surface forwards the same projection, built-ins
+        // included.
+        const handler = createProductionCoreExtensionHandler(settings, {
+          pluginProjection: async () => (await host.plugins?.()) ?? [],
+        });
+        const listed = (await handler(
+          "manage.plugins.list",
+          {},
+          new AbortController().signal,
+        )) as { available: boolean; plugins: Array<{ id: string }> };
+        assertEquals(listed.available, true);
+        assertEquals(
+          listed.plugins
+            .filter((plugin) => plugin.id.startsWith("acme."))
+            .map((plugin) => plugin.id),
+          ["acme.untrusted", "acme.search"],
+        );
+        assert(
+          listed.plugins.some((plugin) => plugin.id.startsWith("builtin:")),
+          "the management list must carry the built-in capabilities",
+        );
+
+        // Without a projection the method says so instead of claiming none.
+        const bare = createProductionCoreExtensionHandler(settings);
+        assertEquals(
+          await bare("manage.plugins.list", {}, new AbortController().signal),
+          { plugins: [], issues: [], available: false },
+        );
+      } finally {
+        await host.close();
+      }
+    } finally {
+      await nodeRuntime.remove(workDir, { recursive: true });
+    }
+  });
+});
+
+/** Writes one minimal plugin package directory. */
+function writePluginPackage(
+  dir: string,
+  id: string,
+  contributes: string[],
+  hooks: string[] | undefined,
+): void {
+  nodeRuntime.mkdirSync(dir, { recursive: true });
+  nodeRuntime.writeTextFileSync(
+    join(dir, "package.json"),
+    `${JSON.stringify(
+      {
+        name: `@acme/${id}`,
+        version: "1.0.0",
+        type: "module",
+        opensac: {
+          id,
+          entry: "./plugin.ts",
+          apiVersion: 1,
+          contributes,
+          ...(hooks === undefined ? {} : { hooks }),
+        },
+      },
+      null,
+      2,
+    )}\n`,
+  );
+  nodeRuntime.writeTextFileSync(
+    join(dir, "plugin.ts"),
+    ["export function register() {}", ""].join("\n"),
+  );
+}

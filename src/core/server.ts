@@ -1,6 +1,12 @@
 import { runtime as nodeRuntime } from "../platform/runtime.ts";
 import type { Addr, HttpServer, NetAddr } from "../platform/runtime.ts";
-import { CORE_CLIENT_ID_HEADER, CoreAuth } from "./auth.ts";
+import {
+  CORE_CLIENT_ID_HEADER,
+  CoreAuth,
+  extractSubprotocolClientId,
+} from "./auth.ts";
+import { CoreTicketAuthority, type CoreTicketResult } from "./ticket.ts";
+import { type CoreStaticAssetHandler } from "./static_assets.ts";
 import { assertResolvedCoreConfig } from "./config.ts";
 import {
   formatCoreHostForUrl,
@@ -15,6 +21,7 @@ import {
   coreResult,
   type CoreRpcMessage,
   type CoreRpcNotification,
+  type CoreRpcParams,
   type CoreRpcRequest,
   type CoreShutdownResult,
   parseCoreRpcMessage,
@@ -44,6 +51,18 @@ export interface CoreServerOptions {
    * to stop a server nobody can clean up.
    */
   onShutdown?: () => void;
+  /**
+   * Optional static asset handler for the `opensac web` entry. It is consulted
+   * only after every API route has declined, so the Core protocol surface is
+   * unchanged when it is absent.
+   */
+  staticAssets?: CoreStaticAssetHandler;
+  /**
+   * Optional one-time ticket authority for authenticated event sockets. It
+   * defaults to a private instance; an embedding caller injects one to observe
+   * or expire tickets (tests) or to share one across listeners.
+   */
+  tickets?: CoreTicketAuthority;
 }
 
 /** A running Core HTTP listener. */
@@ -112,11 +131,14 @@ export class CoreServer {
   readonly #options: CoreServerOptions;
   readonly #events: CoreEventStream;
   readonly #dispatcher: CoreRuntimeDispatcher | undefined;
+  /** One-time upgrade tickets; transport state, never Runtime state. */
+  readonly #tickets: CoreTicketAuthority;
   #startPromise: Promise<CoreServerHandle> | undefined;
 
   constructor(options: CoreServerOptions) {
     this.#options = options;
     this.#events = options.events ?? new CoreEventStream();
+    this.#tickets = options.tickets ?? new CoreTicketAuthority();
     this.#dispatcher =
       options.runtime === undefined
         ? undefined
@@ -263,7 +285,16 @@ export class CoreServer {
     }
 
     if (pathname === "/events") {
-      if (!CoreAuth.authenticate(request, this.#options.config)) {
+      // A browser cannot set an Authorization header on an upgrade, so an
+      // authenticated client presents the one-time ticket `core.ticket` minted
+      // for it. The ticket also carries the client identity, which is what keeps
+      // the socket and the RPC channel one Core client.
+      const upgrade = CoreAuth.authenticateUpgrade(
+        request,
+        this.#options.config,
+        this.#tickets,
+      );
+      if (!upgrade.authenticated) {
         return jsonRpcErrorResponse(
           null,
           -32001,
@@ -273,14 +304,19 @@ export class CoreServer {
         );
       }
       if (request.method !== "GET") return methodNotAllowed(["GET"]);
-      const client = resolveClientIdentity(request);
-      this.#events.registerClient(client.clientId, client.remoteAddress);
+      const identity = resolveClientIdentity(request, upgrade.clientId);
+      this.#events.registerClient(identity.clientId, identity.remoteAddress);
       const upgraded = nodeRuntime.upgradeWebSocket(request);
-      this.#attachEventSocket(upgraded.socket, client.clientId);
+      this.#attachEventSocket(upgraded.socket, identity.clientId);
       return upgraded.response;
     }
 
     if (pathname !== "/rpc") {
+      const assets = this.#options.staticAssets;
+      if (assets !== undefined) {
+        const served = await assets.resolve(pathname);
+        if (served !== undefined) return served;
+      }
       return jsonRpcErrorResponse(null, -32601, "Not found", 404);
     }
 
@@ -357,6 +393,42 @@ export class CoreServer {
           features: [...CORE_FEATURES],
         };
         return "id" in message ? coreResult(id, result) : undefined;
+      }
+      case CORE_METHODS.ticket: {
+        // A Core that requires no credentials has nothing to exchange: handing
+        // out a token there would put a meaningless secret in a URL. The client
+        // treats the refusal as "dial plainly", which is what it did before.
+        if (!this.#options.config.auth) {
+          return coreError(
+            id,
+            -32601,
+            "Core authentication is disabled; no ticket is required",
+          );
+        }
+        // Only a request can mint: a notification has nowhere to return the
+        // token to, and a one-way credential is a leaked credential.
+        if (!("id" in message)) return undefined;
+        const caller = context?.clientId?.trim() ?? "";
+        const requested = ticketClientId(message.params);
+        if (caller === "" || requested === undefined || requested !== caller) {
+          // A ticket is minted for the calling client and nobody else. Accepting
+          // an arbitrary identity would let one client open an event socket
+          // under another client's name, so the caller must name itself and the
+          // Core must agree with it.
+          return coreError(
+            id,
+            -32602,
+            "invalid params: a ticket is minted for the calling client id",
+          );
+        }
+        const ticket = this.#tickets.issue(caller);
+        const result: CoreTicketResult = {
+          ticket: ticket.token,
+          clientId: ticket.clientId,
+          expiresAt: ticket.expiresAt,
+          ttlMs: this.#tickets.ttlMs,
+        };
+        return coreResult(id, result);
       }
       case CORE_METHODS.clientsList: {
         const result = {
@@ -505,13 +577,24 @@ class CoreHttpServerHandle implements CoreServerHandle {
  * connection that created it rather than appearing ownerless. A caller that
  * sends no header gets a generated id, which keeps a plain HTTP or legacy client
  * observable for its own connection lifetime.
+ *
+ * `ticketClientId` is the identity a one-time upgrade ticket was minted for. It
+ * outranks the header and the subprotocol because it is the identity the client
+ * proved it owns over `/rpc`.
  */
-function resolveClientIdentity(request: Request): {
+function resolveClientIdentity(
+  request: Request,
+  ticketClientId?: string,
+): {
   clientId: string;
   remoteAddress?: string;
 } {
   const clientId =
+    ticketClientId ||
     request.headers.get(CORE_CLIENT_ID_HEADER)?.trim() ||
+    // A browser cannot set headers on a WebSocket upgrade, so the identity it
+    // uses on the JSON-RPC channel travels as an offered subprotocol.
+    extractSubprotocolClientId(request) ||
     `event-${crypto.randomUUID()}`;
   const forwarded = request.headers
     .get("x-forwarded-for")
@@ -531,6 +614,21 @@ function isRequestOrNotification(
   message: CoreRpcMessage,
 ): message is CoreRpcRequest | CoreRpcNotification {
   return "method" in message;
+}
+
+/**
+ * Reads the client identity a ticket request names, or undefined when it is
+ * absent or malformed. The Core never trusts it on its own: the identity must
+ * equal the one the calling connection already carries.
+ */
+function ticketClientId(params: CoreRpcParams | undefined): string | undefined {
+  if (params === null || typeof params !== "object" || Array.isArray(params)) {
+    return undefined;
+  }
+  const value = (params as Record<string, unknown>)["clientId"];
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed === "" ? undefined : trimmed;
 }
 
 function asNetAddress(address: Addr): NetAddr {

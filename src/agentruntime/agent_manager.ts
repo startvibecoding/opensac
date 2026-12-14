@@ -41,11 +41,13 @@ import {
   resolveManagerPolicy,
   resolveManagerSource,
 } from "./session_source.ts";
-import { beforeToolCallForPolicy } from "./tool_policy.ts";
+import { type ToolFenceRuntime } from "./tool_fence.ts";
 import {
-  beforeToolExecuteForRuntime,
-  type ToolFenceRuntime,
-} from "./tool_fence.ts";
+  buildBeforeToolExecuteChain,
+  buildManagerBeforeToolCallChain,
+  isBlockingToolResult,
+} from "./tool_hook_chains.ts";
+import type { HookNode } from "./hook_chain.ts";
 
 /**
  * The Runtime view `createAgentManager` consumes. A SessionRuntime satisfies it
@@ -53,6 +55,14 @@ import {
  */
 export interface AgentManagerRuntime extends ToolFenceRuntime {
   readonly entrySource: RuntimeSource;
+  /**
+   * The contributed hook nodes for one interception point (P2 plugins; the
+   * SessionRuntime supplies its plugin host's nodes). Contributed nodes always
+   * run after the kernel policy nodes.
+   */
+  pluginHookNodes?(
+    point: "beforeToolCall" | "beforeToolExecute",
+  ): HookNode<never, unknown>[];
   readonly sandboxMgr: SandboxManager | undefined;
   readonly extraContext: string;
   readonly ruleContent: string;
@@ -150,23 +160,13 @@ export function createAgentManager(opts: AgentManagerOptions): AgentManager {
     workflowsEnabled: opts.workflowsEnabled ?? false,
     providerName: opts.providerName,
     allow: opts.allow,
-    beforeToolCall: beforeToolCallForPolicy(policy, undefined) ?? undefined,
-    beforeToolExecute: beforeToolExecuteForRuntime(runtime),
-    forcedMode: policy.forcedMode(),
-    resolveMode: (
-      manager: SessionManager | undefined,
-      requestedMode: string,
-    ): string => {
-      if (manager === undefined) {
-        return policy.resolveMode("", requestedMode);
-      }
-      const input: SourceResolutionInput = {
-        current: currentSourceFor(manager),
-        requested: entrySource,
-      };
-      return resolveManagerPolicy(manager, input, "", requestedMode, MODE_YOLO)
-        .mode;
-    },
+    // The tool hooks are one ordered chain per hook point, shared with
+    // `SessionRuntime.BuildAgent` (see ./tool_hook_chains.ts): kernel nodes
+    // pin to KERNEL_RANK, so neither the per-session policy nor the
+    // manager-level policy can be reordered behind an adapter contribution.
+    // The per-session policy resolves from the bound session's own source and
+    // runs first; the manager-level policy resolved for this runtime runs
+    // second, which is the order the previous pairwise composition had.
     beforeToolCallForSession: (
       manager: SessionManager | undefined,
     ):
@@ -181,16 +181,32 @@ export function createAgentManager(opts: AgentManagerOptions): AgentManager {
       };
       try {
         const resolved = resolveManagerSource(manager, input);
-        return (
-          beforeToolCallForPolicy(
-            policyForSource(resolved.source, MODE_YOLO),
-            undefined,
-          ) ?? undefined
-        );
+        return buildManagerBeforeToolCallChain(
+          policyForSource(resolved.source, MODE_YOLO),
+          policy,
+          runtime.pluginHookNodes?.("beforeToolCall"),
+        ).compile(isBlockingToolResult);
       } catch (err) {
         const reason = err instanceof Error ? err.message : String(err);
         return () => ({ block: true, reason });
       }
+    },
+    beforeToolExecute:
+      buildBeforeToolExecuteChain(runtime).compile(isBlockingToolResult),
+    forcedMode: policy.forcedMode(),
+    resolveMode: (
+      manager: SessionManager | undefined,
+      requestedMode: string,
+    ): string => {
+      if (manager === undefined) {
+        return policy.resolveMode("", requestedMode);
+      }
+      const input: SourceResolutionInput = {
+        current: currentSourceFor(manager),
+        requested: entrySource,
+      };
+      return resolveManagerPolicy(manager, input, "", requestedMode, MODE_YOLO)
+        .mode;
     },
     expertIdentity,
     expertRoster,

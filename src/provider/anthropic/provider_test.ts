@@ -24,6 +24,7 @@ import {
   streamUsage,
   thinkingHigh,
   thinkingMedium,
+  thinkingOff,
   thinkingXHigh,
   type ToolCallBlock,
   type ToolDefinition,
@@ -693,6 +694,33 @@ test("AnthropicThinkingOmittedForNonReasoningModel", async () => {
   );
   assertEquals(req.thinking, undefined);
   assertEquals(req.output_config, undefined);
+});
+
+test("AnthropicThinkingFormatDeepSeekOffSendsDisabled", async () => {
+  const req = await captureThinking(
+    [m("deepseek-test", { reasoning: true })],
+    "deepseek",
+    {
+      modelId: "deepseek-test",
+      messages: [createUserMessage("hi")],
+      thinkingLevel: thinkingOff,
+    },
+  );
+  assertEquals((req.thinking as Record<string, unknown>).type, "disabled");
+  assertEquals(req.output_config, undefined);
+});
+
+test("AnthropicThinkingOnlyOffSendsDisabled", async () => {
+  const req = await captureThinking(
+    [m("custom-thinking-model", { reasoning: true })],
+    "thinking-only",
+    {
+      modelId: "custom-thinking-model",
+      messages: [createUserMessage("hi")],
+      thinkingLevel: thinkingOff,
+    },
+  );
+  assertEquals((req.thinking as Record<string, unknown>).type, "disabled");
 });
 
 test("AnthropicThinkingAdaptiveForOpus47", async () => {

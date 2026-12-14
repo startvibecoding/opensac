@@ -247,6 +247,36 @@ const bypassCases: Case[] = [
     want: "direct new Agent",
   },
   {
+    name: "adapter-owned observation bus",
+    path: "src/acp/new_adapter.ts",
+    src: 'import { RuntimeEventHub } from "../agentruntime/event_hub.ts";\nexport const hub = new RuntimeEventHub();\n',
+    want: "direct new RuntimeEventHub",
+  },
+  {
+    name: "anonymous registry mutator bridge",
+    path: "src/acp/new_adapter.ts",
+    src: [
+      'import { buildRegistry } from "../agentruntime/registry.ts";',
+      "export function build(reg: any) {",
+      '  return buildRegistry("/tmp", null, null, {',
+      "    registerDefaults: true,",
+      "    browser: false,",
+      "    mutators: [(registry) => registry],",
+      "  });",
+      "}",
+    ].join("\n"),
+    want: "anonymous registry mutators were removed",
+  },
+  {
+    name: "non-literal dynamic import outside the plugin loader",
+    path: "src/acp/new_adapter.ts",
+    src: [
+      'const name = "tool";',
+      'export const mod = await import("./" + name + ".ts");',
+    ].join("\n"),
+    want: "non-literal dynamic import is restricted to src/agentruntime/plugin/**",
+  },
+  {
     name: "foreign key enforcement DSN pragma",
     path: "src/acp/adapter.ts",
     src: 'export const open = "file:db?_pragma=foreign_keys(ON)";\n',

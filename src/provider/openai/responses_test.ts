@@ -766,6 +766,27 @@ test("OpenAIResponsesAPINoReasoningWhenOff", async () => {
   assert(!("reasoning" in raw));
 });
 
+test("OpenAIResponsesAPIDeepSeekThinkingOffSendsNone", () => {
+  const p = createOpenAIProvider("fake-key", "https://api.test/v1", [
+    model("deepseek-v4.1-flash", { reasoning: true }),
+  ]);
+  p.setUseResponsesAPI(true);
+  const req = buildResponsesRequest(
+    p,
+    params({
+      messages: [createUserMessage("hi")],
+      thinkingLevel: thinkingOff,
+    }),
+    "deepseek-v4.1-flash",
+    p.getModel("deepseek-v4.1-flash"),
+    false,
+    false,
+  );
+  assertEquals(req.reasoning?.effort, "none");
+  // An explicit "none" means thinking is off, so sampling stays valid.
+  assertEquals(req.temperature, undefined);
+});
+
 test("OpenAIResponsesFactoryEnablesResponsesMode", () => {
   const p = createProvider("openai-responses", {
     api: "openai-responses",

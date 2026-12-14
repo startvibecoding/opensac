@@ -1,0 +1,12 @@
+.text {
+  display: block;
+  min-width: 0;
+  overflow-x: auto;
+  white-space: var(--dsl-command-whitespace, pre);
+  overflow-wrap: anywhere;
+}
+
+.text:focus-visible {
+  outline: var(--osaw-focus-ring-width) solid var(--osaw-focus-ring-color, var(--osaw-alias-state-business-primary));
+  outline-offset: -2px;
+}

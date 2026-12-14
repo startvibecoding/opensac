@@ -478,18 +478,31 @@ export class Provider extends BaseProvider implements ProviderInterface {
       model !== undefined &&
       model.reasoning
     ) {
-      // Adaptive third-party models (MiniMax) and DeepSeek-compatible endpoints
-      // think by default when the field is omitted, so honor an explicit off
-      // with the documented disabled switch.
-      const format = this.thinkingFormatForModel(model);
-      if (format === "deepseek" || format === "adaptive") {
-        reqBody.thinking = { type: "disabled" };
+      switch (this.thinkingFormatForModel(model)) {
+        case "deepseek":
+        case "thinking-only":
+          // DeepSeek thinking defaults on; type=disabled is the documented
+          // Anthropic-compatible off switch. "thinking-only" is the same switch
+          // without an effort field, so an explicit off must still send it
+          // instead of silently leaving thinking enabled.
+          reqBody.thinking = { type: "disabled" };
+          break;
+        case "adaptive":
+          // Adaptive third-party models (MiniMax) think by default when the
+          // field is omitted, so honor an explicit off with the disabled
+          // switch, mirroring DeepSeek V4.1's reasoning_effort="none".
+          reqBody.thinking = { type: "disabled" };
+          break;
       }
     }
 
     // The Anthropic API rejects temperature/top_p when thinking is enabled, and
     // some models reject sampling parameters entirely (compat flag).
-    if (reqBody.thinking !== undefined || samplingParamsDisabled(model)) {
+    if (
+      (reqBody.thinking !== undefined &&
+        reqBody.thinking.type !== "disabled") ||
+      samplingParamsDisabled(model)
+    ) {
       delete reqBody.temperature;
       delete reqBody.top_p;
     }
@@ -1273,6 +1286,11 @@ export function anthropicToolChoiceFor(
   return { type: "auto", disable_parallel_tool_use: disableParallel };
 }
 
+/**
+ * Maps a thinking level onto the DeepSeek effort scale. DeepSeek accepts
+ * low/high/max natively and documents minimal->low and
+ * medium/high/xhigh->high (and ultra->max, which has no OpenSAC level).
+ */
 function deepseekReasoningEffort(level: ThinkingLevel): string {
   switch (level) {
     case thinkingMinimal:

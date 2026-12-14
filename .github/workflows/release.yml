@@ -54,11 +54,21 @@ jobs:
             exit 1
           fi
 
+      # The WebUI bundle is shipped inside the package and is a gitignored build
+      # artifact, so a release must build it before assembling the package.
+      - name: Build the WebUI bundle
+        run: npm run webui:storyboard
+
       - name: Build the platform-independent npm package
         run: npm run build:node
 
       - name: Pack the npm tarball
         run: npm run pack:node
+
+      # Never release an artifact that has not been installed and driven as a
+      # user would drive it (version, doctor, plugins, `web`, `acp`).
+      - name: Installed-package smoke
+        run: npm run smoke:installed
 
       - name: Checksum the artifact
         run: |

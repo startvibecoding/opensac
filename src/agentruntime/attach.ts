@@ -17,6 +17,8 @@ import { AttachmentService } from "./input.ts";
 import { defaultInputPolicy, InputMaterializer } from "./input_materializer.ts";
 import { normalizeAdditionalDirectories } from "./session_directories.ts";
 import { SessionRuntime } from "./session_runtime.ts";
+import type { PluginHost } from "./plugin/plugin_host.ts";
+import { installRegistryContributions } from "../tools/contribution.ts";
 import { type ProviderCatalog } from "./session_options.ts";
 import { resolveManagerSource } from "./session_source.ts";
 import {
@@ -44,6 +46,12 @@ export interface AttachedResources {
   workflows?: boolean;
   browser?: boolean;
   artifactEnabled?: boolean;
+  /**
+   * The out-of-repo plugin door (P2). Its tool contributions are installed on
+   * the adapter-provided registry through the same door as built-ins, and the
+   * runtime keeps the host for hook nodes and run observers.
+   */
+  pluginHost?: PluginHost | null;
 }
 
 /**
@@ -115,6 +123,16 @@ export async function attachSessionResources(
   });
   runtime.mailbox = createMemberMailbox();
   runtime.expertCenter = new Center(resources.workDir);
+  // The plugin door: tool contributions go on the adapter-provided registry
+  // through the same door as built-ins, and the runtime keeps the host so
+  // agents it builds later carry the plugin hook nodes and observers.
+  runtime.pluginHost = resources.pluginHost ?? null;
+  if (runtime.pluginHost !== null && registry !== null) {
+    installRegistryContributions(
+      registry,
+      runtime.pluginHost.toolContributions(),
+    );
+  }
   await runtime.rehydrateBoundResources();
   runtime.reloadAdditionalDirectories(manager);
   return runtime;

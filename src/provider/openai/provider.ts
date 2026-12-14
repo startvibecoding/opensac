@@ -41,6 +41,9 @@ import {
   type Message,
   type Model,
   type ModelPricing,
+  parameterReasoningEffort,
+  type ParameterFallback,
+  type ParameterFallbackHandler,
   type ResponseOptions,
   type ResponseStateFailureClass,
   responseStateFailureExpired,
@@ -107,6 +110,10 @@ export class Provider extends BaseProvider implements ProviderInterface {
   responsesConfig: ResponsesWireConfig | undefined;
   maxImagesPerRequest: number;
   retryConfig: RetryConfig | undefined;
+  /** Records parameters the endpoint rejected so later runs can omit them. */
+  parameterFallbackHandler: ParameterFallbackHandler | undefined;
+  /** Per-model fallbacks learned at runtime. */
+  parameterFallbacks = new Map<string, ParameterFallback>();
 
   constructor(
     name: string,
@@ -284,10 +291,22 @@ export class Provider extends BaseProvider implements ProviderInterface {
   }
 
   /**
+   * Registers a best-effort handler for request parameters the endpoint
+   * rejected. An undefined handler disables reporting.
+   */
+  setParameterFallbackHandler(
+    handler: ParameterFallbackHandler | undefined,
+  ): void {
+    this.parameterFallbackHandler = handler;
+  }
+
+  /**
    * Sets the thinking parameter format: "openai" = reasoning_effort, "deepseek"
-   * = thinking + reasoning_effort, "kimi" = reasoning_effort with low/high/max
-   * levels, "doubao-seed" = reasoning_effort with minimal/low/medium/high, or
-   * "xiaomi" = legacy thinking-only format.
+   * = thinking + reasoning_effort, "deepseek-v4.1" = reasoning_effort only,
+   * "kimi" = reasoning_effort with low/high/max levels, "doubao-seed" =
+   * reasoning_effort with minimal/low/medium/high, "zai" = GLM thinking +
+   * low/high/max effort, "thinking-only" = the thinking switch without effort,
+   * or "xiaomi" = legacy thinking-only format.
    */
   setThinkingFormat(format: string): void {
     this.thinkingFormat = format;
@@ -359,13 +378,24 @@ export class Provider extends BaseProvider implements ProviderInterface {
     }
 
     if (!this.disableReasoning && model !== undefined && model.reasoning) {
-      const format = this.thinkingFormatForModel(model);
-      const effortAllowed = supportsReasoningEffort(model);
+      let format = this.thinkingFormatForModel(model);
+      let effortAllowed = supportsReasoningEffort(model);
+      // A previous request may have proved that this endpoint rejects
+      // reasoning_effort. Omit it from then on and use the recorded fallback
+      // format instead of the configured one.
+      const fallback = this.parameterFallbacks.get(model.id);
+      if (fallback !== undefined) {
+        if ((fallback.thinkingFormat ?? "") !== "") {
+          format = fallback.thinkingFormat as string;
+        }
+        effortAllowed = false;
+      }
       if (params.thinkingLevel === thinkingOff) {
         switch (format) {
           case "deepseek-v4.1":
-            // DeepSeek documents reasoning_effort="none" as the off switch; a
-            // gateway that rejects it falls back to the thinking switch.
+            // DeepSeek accepts reasoning_effort="none" and documents it as the
+            // chat-completions off switch. Gateways whose chat template
+            // rejects reasoning_effort fall back to the thinking switch.
             if (effortAllowed) {
               reqBody.reasoning_effort =
                 deepSeekV41ReasoningEffort(thinkingOff);
@@ -375,20 +405,22 @@ export class Provider extends BaseProvider implements ProviderInterface {
             break;
           case "deepseek":
           case "thinking-only":
-            // DeepSeek thinks by default, so omitting the switch keeps thinking
-            // on; type=disabled is the documented off switch.
+            // DeepSeek thinks by default, so omitting the switch would keep
+            // thinking on. The documented off switch is type=disabled.
             reqBody.thinking = { type: "disabled" };
             break;
           case "qwen":
-            // Qwen hybrid models default to thinking on.
+            // Qwen hybrid thinking models default to thinking on; the
+            // documented off switch is enable_thinking=false.
             reqBody.enable_thinking = false;
             break;
           case "zai":
-            // GLM always reasons and rejects thinking.type=disabled, so an
-            // explicit off leaves the default enabled mode.
+            // GLM-5.3 always reasons. Its thinking.type=disabled value is
+            // rejected, so an explicit off leaves the default enabled mode.
             break;
         }
       } else {
+        // Determine thinking format: explicit config > URL auto-detect > default.
         switch (format) {
           case "deepseek":
             reqBody.thinking = { type: "enabled" };
@@ -419,6 +451,7 @@ export class Provider extends BaseProvider implements ProviderInterface {
               );
             }
             break;
+          case "thinking-only":
           case "xiaomi":
             reqBody.thinking = { type: "enabled" };
             break;
@@ -466,6 +499,7 @@ export class Provider extends BaseProvider implements ProviderInterface {
     }
 
     let completionTokenFallbackUsed = false;
+    let reasoningEffortFallbackUsed = false;
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
       if (params.abort?.aborted) {
         yield {
@@ -523,6 +557,45 @@ export class Provider extends BaseProvider implements ProviderInterface {
           reqBody.max_completion_tokens = params.maxTokens;
           body = JSON.stringify(toWireChatRequest(reqBody));
           completionTokenFallbackUsed = true;
+          attempt--;
+          continue;
+        }
+        if (
+          resp.status === 400 &&
+          !reasoningEffortFallbackUsed &&
+          (reqBody.reasoning_effort ?? "") !== "" &&
+          isReasoningEffortUnsupportedResponse(bodyBytes)
+        ) {
+          // The endpoint rejects reasoning_effort. Retry immediately without
+          // it (this does not consume a retry attempt) and remember the
+          // fallback for later requests.
+          const fallback: ParameterFallback = {
+            modelId: modelID,
+            parameter: parameterReasoningEffort,
+          };
+          if (
+            model !== undefined &&
+            this.thinkingFormatForModel(model) === "deepseek-v4.1"
+          ) {
+            // Preserve the old thinking-switch behavior for DeepSeek V4.1
+            // chat templates that only accept that switch.
+            fallback.thinkingFormat = "thinking-only";
+          }
+          reqBody.reasoning_effort = undefined;
+          if (fallback.thinkingFormat === "thinking-only") {
+            reqBody.thinking = { type: "enabled" };
+          }
+          body = JSON.stringify(toWireChatRequest(reqBody));
+          this.parameterFallbacks.set(modelID, fallback);
+          this.parameterFallbackHandler?.(fallback);
+          reasoningEffortFallbackUsed = true;
+          yield {
+            type: streamRetry,
+            retryMaxAttempts: maxRetries,
+            retryDetail: reasoningEffortFallbackDetail(
+              fallback.thinkingFormat ?? "",
+            ),
+          };
           attempt--;
           continue;
         }
@@ -976,6 +1049,10 @@ export class Provider extends BaseProvider implements ProviderInterface {
     if (model !== undefined && isDoubaoSeedModel(model.id)) {
       return "doubao-seed";
     }
+    // MiMo is intentionally not inferred from the model ID here: aggregators
+    // that serve mimo-* models reject the xiaomi thinking switch, so only the
+    // official xiaomimimo host selects that format. The reasoning replay
+    // contract is separate; see requiresReasoningContentOnAssistant.
     const lowerBaseURL = this.baseURL.toLowerCase();
     if (lowerBaseURL.includes("deepseek")) return "deepseek";
     if (lowerBaseURL.includes("xiaomimimo")) return "xiaomi";
@@ -990,12 +1067,18 @@ export class Provider extends BaseProvider implements ProviderInterface {
       return true;
     }
     // The requested ID is authoritative: aggregator gateways can serve a model
-    // the provider never registered, so getModel returns undefined.
+    // that the provider never registered, so getModel returns undefined and
+    // model.id is unavailable. Fall back to the resolved model only when the
+    // caller has no request ID.
     let modelID = normalizeModelID(requestedModelID);
     if (modelID === "" && model !== undefined) {
       modelID = normalizeModelID(model.id);
     }
-    if (isKimiModel(modelID) || isMiMoModel(modelID)) return true;
+    if (isKimiModel(modelID)) return true;
+    // Aggregators (B.AI, Gitee/Moark, ...) serve MiMo models from their own
+    // hosts, so the base URL cannot identify the vendor. Detect the model
+    // family instead and keep the same replay contract as xiaomimimo.com.
+    if (isMiMoModel(modelID)) return true;
     const lowerBaseURL = this.baseURL.toLowerCase();
     return (
       lowerBaseURL.includes("deepseek") ||
@@ -1369,6 +1452,11 @@ export function kimiReasoningEffort(level: ThinkingLevel): string {
   }
 }
 
+/**
+ * Maps a thinking level onto the DeepSeek effort scale. DeepSeek accepts
+ * low/high/max natively and documents minimal->low and
+ * medium/high/xhigh->high (and ultra->max, which has no OpenSAC level).
+ */
 export function deepseekReasoningEffort(level: ThinkingLevel): string {
   switch (level) {
     case thinkingMinimal:
@@ -1527,6 +1615,47 @@ export function isMaxTokensUnsupportedResponse(body: string): boolean {
     (message.includes("max_completion_tokens") ||
       message.includes("not supported"))
   );
+}
+
+/**
+ * Reports whether a provider rejected the reasoning_effort parameter itself (as
+ * opposed to rejecting a particular effort value). Gateways commonly answer
+ * with an unsupported/unknown field or a vLLM chat-template unmarshal error.
+ */
+export function isReasoningEffortUnsupportedResponse(body: string): boolean {
+  const message = body.toLowerCase();
+  if (
+    !message.includes("reasoning_effort") &&
+    !message.includes("reasoning effort")
+  ) {
+    return false;
+  }
+  const markers = [
+    "unsupported",
+    "not supported",
+    "does not support",
+    "unknown",
+    "unrecognized",
+    "unexpected",
+    "cannot unmarshal",
+    "invalid parameter",
+    "extra fields",
+    "extra_forbidden",
+    "unexpected keyword",
+    "not permitted",
+  ];
+  return markers.some((marker) => message.includes(marker));
+}
+
+/**
+ * Sanitized, bounded diagnostic shown by retry projections when
+ * reasoning_effort is dropped for the next attempt.
+ */
+export function reasoningEffortFallbackDetail(thinkingFormat: string): string {
+  if (thinkingFormat === "thinking-only") {
+    return "This endpoint does not support reasoning_effort; continued with the thinking switch only. The model was updated to stop sending reasoning_effort.";
+  }
+  return "This endpoint does not support reasoning_effort; retried without it. The model was updated to stop sending reasoning_effort.";
 }
 
 export function maxTokensField(model: Model | undefined): string {

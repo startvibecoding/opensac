@@ -323,6 +323,7 @@ function ControllerApp({
 /** Approval prompt panel (rendered outside the overlay-safe early return). */
 function renderApproval(controller: AppController): ReactElement {
   const approval = controller.shownApproval!;
+  const deadline = approvalDeadlineLabel(controller, approval.expiresAt);
   return (
     <Box flexDirection="column" borderStyle="round">
       <Text bold color="yellow">
@@ -331,7 +332,25 @@ function renderApproval(controller: AppController): ReactElement {
       <Text>
         {approval.toolName} {JSON.stringify(approval.args ?? {})}
       </Text>
+      {deadline !== undefined && <Text dimColor>{deadline}</Text>}
     </Box>
+  );
+}
+
+/**
+ * The Runtime's own deadline for one approval, or undefined when the Core
+ * grants none. The instant is formatted locally; the value is never recomputed.
+ */
+function approvalDeadlineLabel(
+  controller: AppController,
+  expiresAt: string | undefined,
+): string | undefined {
+  if (expiresAt === undefined || expiresAt === "") return undefined;
+  const parsed = new Date(expiresAt);
+  if (isNaN(parsed.getTime())) return undefined;
+  return controller.translator.text(
+    "approval.deadline",
+    parsed.toLocaleString(),
   );
 }
 

@@ -66,6 +66,38 @@ export interface CoreSkillView {
   active: boolean;
 }
 
+/**
+ * The neutral projection of one plugin package (proposal §6.4/§12.2.6).
+ *
+ * Discovery and trust are projected without importing the package: a management
+ * list must stay safe when a package on disk is broken or hostile, exactly like
+ * `opensac plugin list`. For a discovered package, `loaded` is therefore only
+ * ever true when a resident session of this Core already holds it in its host. A
+ * compiled-in capability has nothing to load; its `loaded` mirrors `enabled`, so
+ * a disabled built-in is never claimed as running.
+ */
+export interface CorePluginView {
+  /** The manifest id, which is the trust key. */
+  id: string;
+  /** Which discovery layer the package came from. */
+  source: string;
+  /** Absolute path of the package directory. */
+  path: string;
+  apiVersion: number;
+  /** The seams the manifest declares (`tools`, `hooks`, ...). */
+  contributes: string[];
+  /** The hook points the manifest declares. */
+  hooks: string[];
+  /** Whether the user granted this id trust. */
+  trusted: boolean;
+  /** Whether discovery kept the package (a declaration may disable it). */
+  enabled: boolean;
+  /** Whether a resident session's host actually loaded it. */
+  loaded: boolean;
+  /** Why the package was skipped or rejected; empty when healthy. */
+  reason: string;
+}
+
 /** Capability discovery metadata keyed by capability name. */
 export type CoreCapabilityView = Record<
   string,
@@ -310,6 +342,25 @@ export interface CoreSessionRuntime {
   prompt(input: CorePromptInput): Promise<CorePromptExecution>;
   cancelRun(runId: string): Promise<void>;
   close(): Promise<void>;
+  /** The run currently executing in this session, when one is active. */
+  activeRunId?(): string;
+  /** Projects this session's decisions that are still waiting on a human. */
+  pendingDecisions(input: {
+    sessionId: string;
+    runId?: string;
+  }): CorePendingDecisionView[];
+  /** Answers one pending approval on behalf of a client without the live socket. */
+  resolveApproval(input: {
+    sessionId: string;
+    requestId: string;
+    approved: boolean;
+  }): Promise<void>;
+  /** Answers one pending question on behalf of a client without the live socket. */
+  resolveQuestion(input: {
+    sessionId: string;
+    requestId: string;
+    answer: string;
+  }): Promise<void>;
   setSkillActive?(input: { name: string; active: boolean }): Promise<void>;
   /** Projects the discovered skill index for this session. */
   listSkills?(): Promise<CoreSkillView[]>;
@@ -377,6 +428,14 @@ export interface CoreSessionRuntime {
    * reprint. Absent when the runtime has no persisted branch to replay.
    */
   transcriptMessages?(): CoreTranscriptMessage[];
+  /**
+   * Projects the plugin packages this session's host holds, by id, with the
+   * host's own verdict for each. Absent when the runtime has no plugin door
+   * (tests and lightweight views).
+   */
+  pluginSnapshot?(): Promise<
+    Array<{ id: string; state: "active" | "rejected"; reason: string }>
+  >;
 }
 
 /** Construction dependencies for the Core Runtime Host. */
@@ -418,6 +477,46 @@ export type CoreExtensionHandler = (
   params: CoreRpcParams,
   signal: AbortSignal,
 ) => Promise<unknown>;
+
+/**
+ * The canonical decision kinds a Core run can pause on.
+ *
+ * They are the Runtime's `DecisionKind` values, re-declared here because the
+ * Core contract is front-end-neutral and must not leak Runtime module types.
+ */
+export const CORE_DECISION_APPROVAL = "approval";
+export const CORE_DECISION_QUESTION = "question";
+
+export type CoreDecisionKind =
+  typeof CORE_DECISION_APPROVAL | typeof CORE_DECISION_QUESTION;
+
+/**
+ * One pending Approval/Question decision of a Core-owned run.
+ *
+ * This is the projection a front end renders, and the only way a client that
+ * did not witness the live reverse request (a reloaded browser tab, a second
+ * tab, a reconnecting front end) learns that a run is waiting on it. It is
+ * read from the Runtime's durable decision ledger, so resolved, cancelled, and
+ * expired decisions are never revived.
+ */
+export interface CorePendingDecisionView {
+  /** The canonical decision identity (first-response-wins key). */
+  requestId: string;
+  kind: CoreDecisionKind;
+  runId: string;
+  sessionId: string;
+  /**
+   * The adapter-neutral request body: `toolName`/`toolArgs` for an approval,
+   * `question`/`options`/`context` for a question.
+   */
+  payload: Record<string, unknown>;
+  /**
+   * ISO instant the Runtime terminalizes this decision at, or absent when the
+   * session's policy grants no deadline. A front end renders it as a countdown
+   * and never invents its own timeout.
+   */
+  expiresAt?: string;
+}
 
 /** Construction options for the shared Core Runtime Host. */
 export interface CoreRuntimeHostOptions {
@@ -467,6 +566,35 @@ export interface CoreRuntimeHost {
     sessionId: string;
     runId: string;
   }): Promise<CoreRunView | undefined>;
+  /**
+   * Projects the decisions of one session that are still waiting on a human.
+   *
+   * The projection is read from the Runtime's durable decision ledger, so it
+   * survives a Core restart and never revives a resolved, cancelled, or expired
+   * decision. `runId` narrows the projection to one run; omitting it returns
+   * every pending decision of the session.
+   */
+  pendingDecisions(input: {
+    sessionId: string;
+    runId?: string;
+  }): Promise<CorePendingDecisionView[]>;
+  /**
+   * Answers one pending approval from a client that holds the decision identity
+   * but not the live reverse request (a reloaded or reconnecting front end).
+   * Throws when the decision is no longer pending, which is what
+   * first-response-wins looks like from the answering side.
+   */
+  resolveApproval(input: {
+    sessionId: string;
+    requestId: string;
+    approved: boolean;
+  }): Promise<void>;
+  /** Answers one pending question; the answer is delivered verbatim. */
+  resolveQuestion(input: {
+    sessionId: string;
+    requestId: string;
+    answer: string;
+  }): Promise<void>;
   listSessions(): Promise<CoreSessionView[]>;
   /** Lists the persisted sessions of one working directory. */
   listPersistedSessions(input: {
@@ -490,6 +618,12 @@ export interface CoreRuntimeHost {
   }): Promise<Record<string, unknown>>;
   /** Projects the discovered skill index of one session. */
   listSessionSkills(input: { sessionId: string }): Promise<CoreSkillView[]>;
+  /**
+   * Projects the plugin packages this Core knows about: discovery, trust, and
+   * what a resident session actually loaded. Never imports a package, so a
+   * broken or hostile package cannot make the projection unsafe.
+   */
+  plugins?(): Promise<CorePluginView[]>;
   /** Materializes one input resource for a session before a run exists. */
   prepareInput(
     input: CorePrepareInput & { sessionId: string },

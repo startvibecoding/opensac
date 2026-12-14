@@ -33,8 +33,7 @@ import {
   type ToolCallResult,
 } from "../agent/mod.ts";
 import {
-  registerTool as registerBrowserTool,
-  removeTool as removeBrowserTool,
+  BROWSER_TOOL_CONTRIBUTION,
   SKILL_NAME as BrowserSkillName,
 } from "../browser/mod.ts";
 import { type AllowConfig } from "../config/allow.ts";
@@ -165,10 +164,16 @@ import {
   type SourceResolution,
   sourceWaitsForMembers,
 } from "./source.ts";
-import { beforeToolCallForPolicy } from "./tool_policy.ts";
-import { beforeToolExecuteForRuntime } from "./tool_fence.ts";
-import { CONTRIBUTED_RANK, HookChain, KERNEL_RANK } from "./hook_chain.ts";
+import type { HookNode } from "./hook_chain.ts";
+import {
+  buildBeforeToolCallChain,
+  buildBeforeToolExecuteChain,
+  isBlockingToolResult,
+} from "./tool_hook_chains.ts";
 import { isMCPServerEnabled, type MCPPolicy } from "./registry.ts";
+import { installRegistryContributions } from "../tools/contribution.ts";
+import type { PluginHost } from "./plugin/plugin_host.ts";
+import type { RuntimeEventHub } from "./event_hub.ts";
 import { type SessionCapabilities } from "../session/session_events.ts";
 
 /** The front-end-neutral state required to construct and run a session. */
@@ -210,6 +215,8 @@ export class SessionRuntime {
   inputs: InputMaterializer | null;
   attachments: AttachmentService | null;
   registry: Registry | null;
+  /** The out-of-repo plugin door for this session (P2). */
+  pluginHost: PluginHost | null = null;
   sandboxMgr: SandboxManager | undefined;
   skillsMgr: SkillsManager | undefined;
   mcpClients: Client[];
@@ -1183,11 +1190,39 @@ export class SessionRuntime {
 
   private synchronizeCoreToolsLocked(browserEnabled: boolean): void {
     if (this.registry === null) return;
+    // The browser tool is a named contribution: enabling the capability is its
+    // register, disabling is its release, and both go through the one door.
     if (browserEnabled) {
-      registerBrowserTool(this.registry);
+      BROWSER_TOOL_CONTRIBUTION.register(this.registry);
     } else {
-      removeBrowserTool(this.registry);
+      BROWSER_TOOL_CONTRIBUTION.release(this.registry);
     }
+  }
+
+  /**
+   * Installs the out-of-repo plugin door for this session (P2). Tool
+   * contributions reach every registry this Runtime builds afterwards, hook
+   * nodes reach every agent built afterwards, and observers reach every run
+   * hub passed to {@link attachPluginObservers}.
+   */
+  setPluginHost(host: PluginHost | null): void {
+    this.pluginHost = host;
+  }
+
+  /**
+   * Attaches the active plugins' read-only observers to one run's observation
+   * hub. Called when a run starts; a plugin released later stops contributing
+   * to runs built after the release.
+   */
+  attachPluginObservers(hub: RuntimeEventHub): void {
+    this.pluginHost?.attachObservers(hub);
+  }
+
+  /** The contributed hook nodes for one interception point (P2 plugins). */
+  pluginHookNodes(
+    point: "beforeToolCall" | "beforeToolExecute",
+  ): HookNode<never, unknown>[] {
+    return this.pluginHost?.hookNodes(point) ?? [];
   }
 
   private applySandboxLevel(enabled: boolean): void {
@@ -1659,12 +1694,16 @@ export class SessionRuntime {
     // they always run first; adapter contributions pin to CONTRIBUTED_RANK and
     // can never be reordered ahead of them. This replaces the pairwise
     // compose helpers while preserving their short-circuit behavior.
-    const beforeToolCall = buildBeforeToolCallChain(policy, opts).compile(
-      isBlockingToolResult,
-    );
-    const beforeToolExecute = buildBeforeToolExecuteChain(this, opts).compile(
-      isBlockingToolResult,
-    );
+    const beforeToolCall = buildBeforeToolCallChain(
+      policy,
+      opts.beforeToolCall,
+      this.pluginHost?.hookNodes("beforeToolCall"),
+    ).compile(isBlockingToolResult);
+    const beforeToolExecute = buildBeforeToolExecuteChain(
+      this,
+      opts.beforeToolExecute,
+      this.pluginHost?.hookNodes("beforeToolExecute"),
+    ).compile(isBlockingToolResult);
     let maxTokens = resolveMaxTokens(opts.model);
     if (opts.maxTokensSet === true) {
       maxTokens = opts.maxTokens ?? maxTokens;
@@ -1745,67 +1784,6 @@ export class SessionRuntime {
     }
     return agent;
   }
-}
-
-/** Blocking predicate shared by both tool hook chains. */
-function isBlockingToolResult(res: ToolCallBlockResult): boolean {
-  return res.block === true;
-}
-
-/**
- * Assembles the `beforeToolCall` chain: the non-overridable source policy at
- * KERNEL_RANK, then any adapter hook at CONTRIBUTED_RANK. Returns `undefined`
- * when no node would run, matching the previous `beforeToolCallForPolicy` null.
- */
-function buildBeforeToolCallChain(
-  policy: ExecutionPolicy,
-  opts: AgentBuildOptions,
-): HookChain<BeforeToolCallContext, ToolCallBlockResult> {
-  let chain = HookChain.empty<BeforeToolCallContext, ToolCallBlockResult>();
-  // Reuse the policy resolver as-is (no logic duplication): it already returns
-  // null when nothing is forced, so only install its hook as a kernel node
-  // when it is present.
-  const policyHook = beforeToolCallForPolicy(policy, undefined);
-  if (policyHook !== null) {
-    chain = chain.with({
-      id: "kernel:source-policy",
-      rank: KERNEL_RANK,
-      run: policyHook,
-    });
-  }
-  if (opts.beforeToolCall !== undefined) {
-    chain = chain.with({
-      id: "adapter:before-tool-call",
-      rank: CONTRIBUTED_RANK,
-      run: opts.beforeToolCall,
-    });
-  }
-  return chain;
-}
-
-/**
- * Assembles the `beforeToolExecute` chain: the Runtime ownership fence at
- * KERNEL_RANK (it always runs first and survives every release), then any
- * adapter hook at CONTRIBUTED_RANK.
- */
-function buildBeforeToolExecuteChain(
-  runtime: SessionRuntime,
-  opts: AgentBuildOptions,
-): HookChain<BeforeToolExecuteContext, ToolCallBlockResult> {
-  let chain = HookChain.empty<BeforeToolExecuteContext, ToolCallBlockResult>();
-  chain = chain.with({
-    id: "kernel:ownership-fence",
-    rank: KERNEL_RANK,
-    run: beforeToolExecuteForRuntime(runtime),
-  });
-  if (opts.beforeToolExecute !== undefined) {
-    chain = chain.with({
-      id: "adapter:before-tool-execute",
-      rank: CONTRIBUTED_RANK,
-      run: opts.beforeToolExecute,
-    });
-  }
-  return chain;
 }
 
 /** Builds the Runtime ownership fence (`beforeToolExecute`) hook. */
@@ -1939,6 +1917,12 @@ export interface BuildOptions {
   browser: boolean;
   artifactEnabled: boolean;
   registryHooks?: RegistryHook[];
+  /**
+   * The out-of-repo plugin door for this session (P2). Adapters discover and
+   * load plugins once and hand the host here; the Runtime then installs its
+   * tool contributions, hook nodes, and observers like any built-in.
+   */
+  pluginHost?: PluginHost | null;
 }
 
 /** Mutable resource-affecting session capabilities. */
@@ -2003,8 +1987,13 @@ export class Builder {
       registry.register(new SkillRefTool(skillsMgr));
     }
     if (opts.browser) {
-      registerBrowserTool(registry);
+      BROWSER_TOOL_CONTRIBUTION.register(registry);
     }
+    // Plugin tools go through the same contribution door as built-ins.
+    installRegistryContributions(
+      registry,
+      opts.pluginHost?.toolContributions(),
+    );
     const resolved = resolveManagerSource(opts.manager, {
       requested: opts.source ?? SOURCE_UNKNOWN,
     });
@@ -2042,6 +2031,7 @@ export class Builder {
     });
     runtime.mailbox = createMemberMailbox();
     runtime.expertCenter = new Center(opts.workDir);
+    runtime.pluginHost = opts.pluginHost ?? null;
     runtime.refreshExpertBinding();
     runtime.applyRegistryHooks(opts.registryHooks ?? []);
     const servers = loadConfiguredServers(opts.workDir);

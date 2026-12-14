@@ -182,6 +182,7 @@ test("uses the initial Core method constants", () => {
     info: "core.info",
     shutdown: "core.shutdown",
     clientsList: "core.clients.list",
+    ticket: "core.ticket",
   });
   assertMatch(CORE_METHODS.health, /^core\./);
   assertMatch(CORE_METHODS.shutdown, /^core\./);

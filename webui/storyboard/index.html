@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>OpenSAC WebUI primitives storyboard</title>
+    <!--
+      The storyboard renders the vendored presentation layer only: the design
+      tokens plus the primitive atoms. It deliberately imports nothing from
+      `src/`, so it proves the vendored tree is self-contained and renderable
+      without any Core/Runtime dependency (W1 acceptance).
+    -->
+    <link rel="stylesheet" href="./index.css" />
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="./index.js"></script>
+  </body>
+</html>

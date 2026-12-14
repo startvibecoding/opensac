@@ -226,6 +226,42 @@ test("decision answers correlate to the originating Core request", async () => {
   await pending;
 });
 
+test("the Runtime's decision deadline reaches the approval panel", async () => {
+  const fake = createFakeTUIService();
+  const rec = recordingService(fake, { liveRunID: "run-live" });
+  const session = makeSession(rec.service);
+  await session.start();
+  const sessionId = session.currentSessionID();
+  const expiresAt = new Date(Date.now() + 60_000).toISOString();
+
+  const pending = session.handleSubmit("do it");
+  await tick();
+  fake.requestDecision({
+    sessionId,
+    runId: "run-live",
+    requestId: "ap-2",
+    kind: "approval",
+    toolName: "write",
+    args: { path: "notes.txt" },
+    expiresAt,
+  });
+  // The projected instant is the Runtime's own value, carried verbatim.
+  assertEquals(session.controller.shownApproval?.expiresAt, expiresAt);
+  session.answerApproval(true);
+  await tick();
+
+  // A Core that grants no deadline projects none, and the panel shows nothing.
+  fake.requestDecision({
+    sessionId,
+    runId: "run-live",
+    requestId: "ap-3",
+    kind: "approval",
+    toolName: "write",
+  });
+  assertEquals(session.controller.shownApproval?.expiresAt, undefined);
+  void pending;
+});
+
 test("an early submit failure unwinds busy without a bound session", async () => {
   const fake = createFakeTUIService();
   const rec = recordingService(fake);

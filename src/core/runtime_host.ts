@@ -13,6 +13,7 @@ import {
 import {
   type CoreAgentView,
   type CoreCapabilityView,
+  type CoreDecisionKind,
   type CoreEsmCommandInput,
   type CoreEsmObjectiveView,
   type CoreEsmView,
@@ -20,10 +21,12 @@ import {
   type CoreExpertStateView,
   type CoreExpertSummaryView,
   type CoreExtensionHandler,
+  type CorePendingDecisionView,
   type CorePreparedInput,
   type CorePrepareInput,
   type CorePromptExecution,
   type CorePromptInput,
+  type CorePluginView,
   type CoreProviderCatalogView,
   type CoreReverseRequest,
   type CoreRuntimeDependencies,
@@ -39,9 +42,15 @@ import {
   type CoreTranscriptMessage,
   type CoreTransientPromptInput,
   type CoreTransientPromptResult,
+  CORE_DECISION_APPROVAL,
+  CORE_DECISION_QUESTION,
 } from "./runtime.ts";
-import { CoreSessionNotResidentError } from "./runtime_protocol.ts";
+import {
+  CORE_RUNTIME_METHODS,
+  CoreSessionNotResidentError,
+} from "./runtime_protocol.ts";
 import { nodeReentryArgs } from "./node_entry.ts";
+import { type CoreRpcResponse } from "./protocol.ts";
 import {
   Builder,
   type SessionRuntime,
@@ -53,6 +62,31 @@ import {
   openSessionForWorkDir,
 } from "../agentruntime/session_lifecycle.ts";
 import { DecisionService } from "../agentruntime/decision.ts";
+import {
+  DECISION_APPROVAL,
+  DECISION_QUESTION,
+  type DecisionKind,
+} from "../agentruntime/decision.ts";
+import {
+  decisionSourceRuntime,
+  DECISION_TIMEOUT_REASON,
+  RuntimeRun,
+} from "../agentruntime/run_handle.ts";
+import {
+  decisionDeadlineMillis,
+  decisionDeadlineMsFromSettings,
+  resolveDecisionDeadline,
+} from "../agentruntime/decision_deadline.ts";
+import {
+  loadRunDecisionRecords,
+  recordDecisionEvent,
+} from "../agentruntime/decision_events.ts";
+import {
+  expiredDecisions,
+  replayDecisions,
+  replayDecisionsAt,
+} from "../agentruntime/decision_replay.ts";
+import { SessionRunEventSink } from "../agentruntime/run_event.ts";
 import { fork } from "../agentruntime/fork.ts";
 import {
   createSessionExecutionRuntime,
@@ -201,6 +235,19 @@ import { createRunContext } from "../agent/run_context.ts";
 import { registerDelegateSubAgentTool } from "../agent/subagent.ts";
 import { createAgentManager } from "../agentruntime/agent_manager.ts";
 import {
+  loadPluginsForHost,
+  type PluginHost,
+} from "../agentruntime/plugin/bootstrap.ts";
+import {
+  builtinPlugins,
+  BUILTIN_PLUGIN_API_VERSION,
+} from "../agentruntime/plugin/builtin.ts";
+import {
+  discoverPlugins,
+  type PluginDiscoveryResult,
+} from "../agentruntime/plugin/discovery.ts";
+import { isPluginTrusted } from "../agentruntime/plugin/trust.ts";
+import {
   AgentManagerESMAdapter,
   type ESMRoleEventSink,
 } from "../agentruntime/esm_role_adapter.ts";
@@ -298,6 +345,12 @@ interface SessionRecord {
   runs: Map<string, CoreRunView>;
   activeSkills: Map<string, boolean>;
   eventWaiters: Set<() => void>;
+  /**
+   * Runs whose canonical event stream this host is consuming. A cancel waits
+   * for such a run's terminal event before reporting completion; a runtime
+   * without an event stream has no event to wait for.
+   */
+  streamingRuns: Set<string>;
 }
 
 function defaultId(): string {
@@ -373,6 +426,12 @@ export interface ProductionCoreExtensionOptions {
   getSessionSkillState?: (
     sessionId: string,
   ) => Promise<Record<string, unknown>>;
+  /**
+   * Projects the Runtime's plugin door for `manage.plugins.list`. Wired by the
+   * Core entry point, which owns the runtime host; absent means the projection
+   * is unavailable rather than empty.
+   */
+  pluginProjection?: () => Promise<CorePluginView[]>;
 }
 
 export function createProductionCoreExtensionHandler(
@@ -800,6 +859,31 @@ export function createProductionCoreExtensionHandler(
       }
       case "manage.providers.list":
         return { providers: providerViews(settings) };
+      case "manage.plugins.list": {
+        // The management surface projects the Runtime's own plugin door
+        // (proposal §12.2.6): discovery, trust, and what a resident session
+        // loaded. It never imports a package, so listing is safe even when a
+        // package on disk is broken or hostile — the same contract
+        // `opensac plugin list` has.
+        const project = options.pluginProjection;
+        if (project === undefined) {
+          return { plugins: [], issues: [], available: false };
+        }
+        const views = await project();
+        return {
+          available: true,
+          plugins: views,
+          // An issue is a package the host skipped; the reason is why, which is
+          // what a user needs to fix it.
+          issues: views
+            .filter((view) => view.reason !== "" && !view.enabled)
+            .map((view) => ({
+              id: view.id,
+              source: view.source,
+              reason: view.reason,
+            })),
+        };
+      }
       case "manage.settings.get":
         return settingsView(settings);
       case "manage.env.get":
@@ -2719,6 +2803,11 @@ function settingsView(settings: Settings): Record<string, unknown> {
     webSearchEnabled: isWebSearchEnabled(settings),
     skillsDisabled: [...(skillsDisabled(settings) ?? [])],
     memoryEnabled: true,
+    // The effective pending-decision deadline, resolved through the one owner.
+    // Zero means "wait for a human"; a front end shows it instead of guessing.
+    decisionTimeoutMs: resolveDecisionDeadline({
+      settingsMs: decisionDeadlineMsFromSettings(settings),
+    }).timeoutMs,
   };
 }
 
@@ -3163,6 +3252,102 @@ function attachmentKindFor(
   return mediaType.startsWith("image/") ? ATTACHMENT_IMAGE : ATTACHMENT_FILE;
 }
 
+/**
+ * One live pending decision of a Core-owned run.
+ *
+ * `answered` is the promise the run loop is parked on; `settle` lets a client
+ * that never saw the live reverse request answer it anyway. `finished` resolves
+ * once the run loop committed the answer, so an answering client can observe a
+ * consistent ledger immediately afterwards.
+ */
+interface CorePendingDecision {
+  requestId: string;
+  kind: CoreDecisionKind;
+  runId: string;
+  payload: Record<string, unknown>;
+  answered: Promise<CoreRpcResponse>;
+  settle: (response: CoreRpcResponse) => void;
+  finished: Promise<void>;
+  close: () => void;
+  /** Resolves once the Runtime-owned deadline terminalized this decision. */
+  expired: Promise<void>;
+  expire: () => void;
+}
+
+/**
+ * Sentinel for the deadline racer: a decision that hit its deadline is not an
+ * answer, so it must never be mistaken for one (a front-end answer is always a
+ * JSON-RPC response object).
+ */
+const CORE_DECISION_EXPIRED: unique symbol = Symbol("core.decision.expired");
+
+/** The type of the expired-decision sentinel, for the race below. */
+type CoreDecisionExpired = typeof CORE_DECISION_EXPIRED;
+
+/** Projects a persisted decision payload as a record, tolerating malformed ones. */
+function asPayloadRecord(payload: unknown): Record<string, unknown> {
+  if (
+    payload === null ||
+    typeof payload !== "object" ||
+    Array.isArray(payload)
+  ) {
+    return {};
+  }
+  return payload as Record<string, unknown>;
+}
+
+/**
+ * Terminalizes persisted decisions no live run can answer any more.
+ *
+ * A Core restart (or a crashed one) leaves the decision ledger with requests
+ * whose run is gone. They are recorded as cancelled here — the same
+ * terminalization ACP performs on session restore — so `pendingDecisions` never
+ * offers a front end a dialog nobody can close. Decisions of the still-active
+ * run are left untouched: the live loop is parked on them.
+ */
+function terminalizeUnrecoverableDecisions(
+  sessionDir: string,
+  sessionId: string,
+  activeRunId: string,
+): void {
+  if (sessionDir === "" || sessionId === "") return;
+  const records = loadRunDecisionRecords(sessionDir, sessionId, "");
+  const now = new Date();
+  const pending = replayDecisionsAt(records, now);
+  const sink = new SessionRunEventSink(sessionDir);
+  for (const record of expiredDecisions(records, now)) {
+    recordDecisionEvent(sink, {
+      request: {
+        id: record.id,
+        sessionId,
+        runId: record.runId,
+        kind: record.kind,
+      },
+      status: "timed_out",
+      value: "",
+      payload: { reason: "decision expired while the session was offline" },
+      source: decisionSourceRuntime,
+    });
+  }
+  for (const record of pending.values()) {
+    if (record.runId === activeRunId && activeRunId !== "") continue;
+    recordDecisionEvent(sink, {
+      request: {
+        id: record.id,
+        sessionId,
+        runId: record.runId,
+        kind: record.kind,
+      },
+      status: "cancelled",
+      value: "",
+      payload: {
+        reason: "decision execution was not recoverable after session restore",
+      },
+      source: decisionSourceRuntime,
+    });
+  }
+}
+
 class ProductionCoreSessionRuntime implements CoreSessionRuntime {
   readonly sessionId: string;
   readonly #settings: Settings;
@@ -3173,6 +3358,7 @@ class ProductionCoreSessionRuntime implements CoreSessionRuntime {
   readonly #mode: string;
   readonly #thinkingLevel: string;
   readonly #providerFactory: typeof createProvider;
+  #pluginHost?: PluginHost;
   readonly #reverseRequest: CoreReverseRequest | undefined;
   readonly #openExisting: boolean;
   readonly #approvalPolicy: string;
@@ -3189,6 +3375,17 @@ class ProductionCoreSessionRuntime implements CoreSessionRuntime {
     { runId: string; cancel: () => void; done: Promise<void> } | undefined;
   /** The ESM role agent currently executing, if any. */
   #esmActiveAgentId = "";
+  /**
+   * Decisions of this session's runs that are waiting on a human, keyed by the
+   * canonical request id.
+   *
+   * The Runtime's durable ledger stays canonical; this map is the live half a
+   * client-driven answer needs: it settles the awaited reverse request of the
+   * run loop that is parked on it. Entries live exactly as long as the decision
+   * does, so a resolved, cancelled, or run-ended decision is never answerable
+   * again (first-response-wins).
+   */
+  readonly #pendingDecisions = new Map<string, CorePendingDecision>();
 
   constructor(input: {
     sessionId: string;
@@ -3313,6 +3510,37 @@ class ProductionCoreSessionRuntime implements CoreSessionRuntime {
     return projected;
   }
 
+  /**
+   * Loads this host's plugins exactly once. The Core host is the shared runtime
+   * for the TUI and CLI print projections, so a plugin discovered here reaches
+   * every session this host serves, exactly as it reaches an ACP session (P2).
+   */
+  async #ensurePluginHost(): Promise<PluginHost> {
+    if (this.#pluginHost !== undefined) return this.#pluginHost;
+    const { host } = await loadPluginsForHost({
+      workDir: this.#workDir,
+      settings: this.#settings,
+    });
+    this.#pluginHost = host;
+    return host;
+  }
+
+  /**
+   * Projects the plugins this session's host holds, without loading anything
+   * new: an already-built host is read, and a session whose runtime was never
+   * built reports nothing rather than importing packages for a projection.
+   */
+  async pluginSnapshot(): Promise<
+    Array<{ id: string; state: "active" | "rejected"; reason: string }>
+  > {
+    if (this.#pluginHost === undefined) return [];
+    return this.#pluginHost.list().map((plugin) => ({
+      id: plugin.id,
+      state: plugin.state,
+      reason: plugin.reason,
+    }));
+  }
+
   async #ensureRuntime(): Promise<{
     manager: Manager;
     runtime: SessionRuntime;
@@ -3321,6 +3549,7 @@ class ProductionCoreSessionRuntime implements CoreSessionRuntime {
       return { manager: this.#manager, runtime: this.#runtime };
     }
     const manager = this.#ensureManager();
+    const pluginHost = await this.#ensurePluginHost();
     const runtime = await new Builder(
       this.#settings,
       sandboxLevelFromSettings(this.#settings),
@@ -3332,6 +3561,7 @@ class ProductionCoreSessionRuntime implements CoreSessionRuntime {
       browser: false,
       artifactEnabled: isArtifactEnabled(this.#settings),
       manager,
+      pluginHost,
     });
     runtime.setDecisions(new DecisionService());
     this.#runtime = runtime;
@@ -3999,6 +4229,30 @@ class ProductionCoreSessionRuntime implements CoreSessionRuntime {
     execution.setAgent(agent);
     const sessionId = this.sessionId;
     const reverseRequest = this.#reverseRequest;
+    // One front-end-neutral decision handle per run: the Runtime owns the
+    // pending set, first-response-wins, and the durable ledger for this run's
+    // approvals and questions, exactly like every other entry point.
+    const decisionRun = new RuntimeRun({
+      execution,
+      decisions: runtime.decisions ?? undefined,
+      runId,
+      sessionId,
+      sessionDir: manager.getSessionDir(),
+      mode,
+      model: created.model.id,
+      source: decisionSourceRuntime,
+      // One owner decides how long this session's decisions wait: the shared
+      // resolver, fed by the resolved settings. The same value is persisted,
+      // projected, and enforced below, so a front end's countdown can never
+      // disagree with the terminal state.
+      decisionDeadlineMs: resolveDecisionDeadline({
+        settingsMs: decisionDeadlineMsFromSettings(this.#settings),
+      }).timeoutMs,
+    });
+    // The event stream is a plain async generator (a generator cannot be an
+    // arrow function), so the session runtime is captured explicitly: the
+    // decision helpers below are private methods of it.
+    const self = this;
     const events = (async function* () {
       let terminal = false;
       let terminalState: RunState = "completed";
@@ -4033,27 +4287,102 @@ class ProductionCoreSessionRuntime implements CoreSessionRuntime {
             (event.type === EVENT_TOOL_APPROVAL_REQUEST ||
               event.type === EVENT_QUESTION_REQUEST)
           ) {
-            const requestId =
-              event.type === EVENT_TOOL_APPROVAL_REQUEST
-                ? (event.approvalId ?? `${runId}:approval`)
-                : (event.questionId ?? `${runId}:question`);
-            const response = await reverseRequest(
+            const approval = event.type === EVENT_TOOL_APPROVAL_REQUEST;
+            const requestId = approval
+              ? (event.approvalId ?? `${runId}:approval`)
+              : (event.questionId ?? `${runId}:question`);
+            const kind: DecisionKind = approval
+              ? DECISION_APPROVAL
+              : DECISION_QUESTION;
+            // The request body is adapter-neutral on purpose: the same payload
+            // travels as the reverse request, into the durable decision ledger,
+            // and back out through `pendingDecisions`, so a front end that
+            // missed the live request is re-issued exactly what it missed.
+            const payload: Record<string, unknown> = {
+              sessionId,
+              runId,
+              ...(approval
+                ? {
+                    approvalId: event.approvalId,
+                    approvalTool: event.approvalTool,
+                    approvalArgs: event.approvalArgs,
+                  }
+                : {
+                    questionId: event.questionId,
+                    questionText: event.questionText,
+                    questionOptions: event.questionOptions,
+                    questionContext: event.questionContext,
+                  }),
+            };
+            // Register in the Runtime's own decision model *before* any front
+            // end sees the request: first-response-wins lives in the
+            // DecisionService, the durable ledger makes the pending decision
+            // recoverable, and both survive the live socket dropping.
+            decisionRun.registerDecision(requestId, kind, payload);
+            const deadlineAt = decisionRun.deadlineFor(requestId);
+            if (deadlineAt !== undefined) {
+              // The deadline is part of the request body a front end renders,
+              // so the live reverse request and the restored projection carry
+              // the same instant the Runtime enforces.
+              payload.expiresAt = deadlineAt.toISOString();
+            }
+            const pending = self.#openDecision(
               requestId,
-              event.type === EVENT_TOOL_APPROVAL_REQUEST
-                ? "approval.request"
-                : "question.request",
-              {
-                sessionId,
-                runId,
-                approvalId: event.approvalId,
-                approvalTool: event.approvalTool,
-                approvalArgs: event.approvalArgs,
-                questionId: event.questionId,
-                questionText: event.questionText,
-                questionOptions: event.questionOptions,
-                questionContext: event.questionContext,
-              },
+              approval ? CORE_DECISION_APPROVAL : CORE_DECISION_QUESTION,
+              runId,
+              payload,
             );
+            let response: CoreRpcResponse | CoreDecisionExpired;
+            let stopDeadline = () => {};
+            try {
+              // The race is what makes a client-driven answer possible: a front
+              // end that holds the request id but not the live socket (a
+              // reloaded tab, a second tab) settles the same promise through
+              // `resolveApproval`/`resolveQuestion`. The third racer is the
+              // Runtime-owned deadline: a front end that never answers must not
+              // park the run forever (proposal §12.2.4).
+              const deadlineAt = decisionRun.deadlineFor(requestId);
+              if (deadlineAt !== undefined) {
+                stopDeadline = self.#scheduleDecisionDeadline(
+                  decisionRun,
+                  requestId,
+                  kind,
+                  pending,
+                  deadlineAt,
+                );
+              }
+              response = await Promise.race([
+                reverseRequest(
+                  requestId,
+                  approval
+                    ? CORE_RUNTIME_METHODS.approvalRequest
+                    : CORE_RUNTIME_METHODS.questionRequest,
+                  payload,
+                ),
+                pending.answered,
+                pending.expired.then(
+                  (): CoreRpcResponse | CoreDecisionExpired =>
+                    CORE_DECISION_EXPIRED,
+                ),
+              ]);
+            } finally {
+              stopDeadline();
+              pending.close();
+              self.#pendingDecisions.delete(requestId);
+            }
+            if (response === CORE_DECISION_EXPIRED) {
+              // The deadline owns the terminal state: the durable transition is
+              // `timed_out` (never a synthetic "resolved"), and the safe answer
+              // is the conservative one — deny the tool call, answer nothing.
+              decisionRun.timeoutDecision(
+                requestId,
+                kind,
+                DECISION_TIMEOUT_REASON,
+              );
+              if (approval) agent.handleApprovalResponse(requestId, false);
+              else agent.handleQuestionResponse(requestId, "");
+              continue;
+            }
             if ("error" in response) {
               throw new Error(
                 response.error === undefined
@@ -4062,7 +4391,7 @@ class ProductionCoreSessionRuntime implements CoreSessionRuntime {
               );
             }
             const result = response.result;
-            if (event.type === EVENT_TOOL_APPROVAL_REQUEST) {
+            if (approval) {
               const approved =
                 typeof result === "boolean"
                   ? result
@@ -4070,6 +4399,12 @@ class ProductionCoreSessionRuntime implements CoreSessionRuntime {
                     result !== null &&
                     (result as Record<string, unknown>).approved === true;
               agent.handleApprovalResponse(requestId, approved);
+              self.#recordDecisionAnswer(
+                decisionRun,
+                requestId,
+                kind,
+                approved ? "allow-once" : "reject-once",
+              );
             } else {
               const answer =
                 typeof result === "string"
@@ -4081,6 +4416,7 @@ class ProductionCoreSessionRuntime implements CoreSessionRuntime {
                     ? (result as Record<string, string>).answer
                     : "";
               agent.handleQuestionResponse(requestId, answer);
+              self.#recordDecisionAnswer(decisionRun, requestId, kind, answer);
             }
             continue;
           }
@@ -4092,7 +4428,10 @@ class ProductionCoreSessionRuntime implements CoreSessionRuntime {
             agentEvent: serializeAgentEvent(event),
           };
           if (event.type === EVENT_ERROR) payload.status = "failed";
-          if (shared.terminal) {
+          // Exactly one terminal per run: the canonical vocabulary carries both
+          // RUN_FINISHED and the legacy DONE/ERROR pair, so a second terminal
+          // event must not commit (or publish) a second transition.
+          if (shared.terminal && !terminal) {
             const status = payload.status;
             terminalState =
               status === "cancelled" || status === "canceled"
@@ -4110,6 +4449,10 @@ class ProductionCoreSessionRuntime implements CoreSessionRuntime {
             // after the commit, so a failed commit still takes the existing
             // failure path below.
             execution.finishWithState(runId, terminalState);
+            // Normalize the Agent's terminal vocabulary (`success`/`canceled`)
+            // onto the durable Run-state names exactly once, so the published
+            // event, the run view, and the durable row agree.
+            payload.status = terminalState;
             terminal = true;
           }
           yield {
@@ -4125,6 +4468,9 @@ class ProductionCoreSessionRuntime implements CoreSessionRuntime {
           throw new Error("agent event stream ended without terminal event");
         }
       } catch (error) {
+        // A run that already reached its terminal event keeps it: a cleanup
+        // failure must not replace a committed terminal with a second one.
+        if (terminal) throw error;
         execution.finishWithState(runId, "failed");
         yield {
           sessionId,
@@ -4138,6 +4484,10 @@ class ProductionCoreSessionRuntime implements CoreSessionRuntime {
           terminal: true,
         };
       } finally {
+        // A run that ended while a decision was still waiting terminalizes it
+        // durably instead of leaving a request no front end can ever answer.
+        decisionRun.clearDecisions(terminalState);
+        self.#dropRunDecisions(runId);
         // The admission guards this run's side effects until it is terminal;
         // abandoning the stream releases it the same way.
         admission?.release();
@@ -4146,9 +4496,205 @@ class ProductionCoreSessionRuntime implements CoreSessionRuntime {
     return { runId, agentId: agent.id(), events };
   }
 
-  async cancelRun(_runId: string): Promise<void> {
+  /**
+   * Registers one pending decision of a live run so a client-driven answer can
+   * settle the reverse request the run loop is parked on.
+   */
+  #openDecision(
+    requestId: string,
+    kind: CoreDecisionKind,
+    runId: string,
+    payload: Record<string, unknown>,
+  ): CorePendingDecision {
+    let settle: (response: CoreRpcResponse) => void = () => {};
+    const answered = new Promise<CoreRpcResponse>((resolve) => {
+      settle = resolve;
+    });
+    let close: () => void = () => {};
+    const finished = new Promise<void>((resolve) => {
+      close = resolve;
+    });
+    let expire: () => void = () => {};
+    const expired = new Promise<void>((resolve) => {
+      expire = resolve;
+    });
+    const pending: CorePendingDecision = {
+      requestId,
+      kind,
+      runId,
+      payload,
+      answered,
+      settle,
+      finished,
+      close,
+      expired,
+      expire,
+    };
+    this.#pendingDecisions.set(requestId, pending);
+    return pending;
+  }
+
+  /**
+   * Arms one decision's Runtime-owned deadline and returns its cancel function.
+   *
+   * The timer is always cleared by the caller, so a long-lived Core never
+   * accumulates one timer per answered decision. A Core restart re-derives the
+   * deadline from the durable record, which is why it is persisted at
+   * registration time rather than kept in memory only.
+   */
+  #scheduleDecisionDeadline(
+    run: RuntimeRun,
+    requestId: string,
+    kind: DecisionKind,
+    pending: CorePendingDecision,
+    deadline: Date,
+  ): () => void {
+    const remaining = deadline.getTime() - Date.now();
+    if (remaining <= 0) {
+      // A deadline that is already in the past (a clock step, a restored
+      // record) terminalizes on the next tick instead of hanging the run.
+      const timer = setTimeout(() => pending.expire(), 0);
+      return () => clearTimeout(timer);
+    }
+    const timer = setTimeout(() => {
+      if (run.timeoutDecision(requestId, kind, DECISION_TIMEOUT_REASON)) {
+        pending.expire();
+      }
+    }, remaining);
+    return () => clearTimeout(timer);
+  }
+
+  /** Persists one answered decision; a second answer is a no-op by contract. */
+  #recordDecisionAnswer(
+    run: RuntimeRun,
+    requestId: string,
+    kind: DecisionKind,
+    value: string,
+  ): void {
+    try {
+      run.resolveDecision(requestId, kind, value);
+    } catch {
+      // First response already won; the durable ledger keeps the first one.
+    }
+  }
+
+  /** Drops the live decision handles of one run (its decisions are terminal). */
+  #dropRunDecisions(runId: string): void {
+    for (const [requestId, pending] of [...this.#pendingDecisions]) {
+      if (pending.runId !== runId) continue;
+      this.#pendingDecisions.delete(requestId);
+      pending.close();
+    }
+  }
+
+  /** Projects the decisions of this session that are still waiting on a human. */
+  pendingDecisions(input: {
+    sessionId: string;
+    runId?: string;
+  }): CorePendingDecisionView[] {
+    const records = loadRunDecisionRecords(
+      // The resolved state directory, not the raw settings field: the ledger is
+      // written under the session's own directory and read from the same one.
+      getSessionDir(this.#settings),
+      input.sessionId,
+      input.runId ?? "",
+    );
+    const pending = replayDecisions(records);
+    const views: CorePendingDecisionView[] = [];
+    for (const record of pending.values()) {
+      const kind: CoreDecisionKind =
+        record.kind === DECISION_QUESTION
+          ? CORE_DECISION_QUESTION
+          : CORE_DECISION_APPROVAL;
+      // The deadline travels with the projection so a front end can render the
+      // countdown the Runtime is actually enforcing — including one restored
+      // from the durable ledger after a reload. `replayDecisions` has already
+      // dropped expired records, so what is left is a live deadline.
+      const expiresMs = decisionDeadlineMillis(record.expiresAt);
+      views.push({
+        requestId: record.id,
+        kind,
+        runId: record.runId,
+        sessionId: record.sessionId === "" ? input.sessionId : record.sessionId,
+        payload: asPayloadRecord(record.payload),
+        ...(expiresMs === undefined
+          ? {}
+          : { expiresAt: new Date(expiresMs).toISOString() }),
+      });
+    }
+    return views.sort((left, right) =>
+      left.requestId.localeCompare(right.requestId),
+    );
+  }
+
+  /**
+   * Answers one pending approval on behalf of a client that holds the decision
+   * identity but not the live reverse request. Throws when the decision is no
+   * longer pending, which is what first-response-wins looks like from here.
+   */
+  async resolveApproval(input: {
+    sessionId: string;
+    requestId: string;
+    approved: boolean;
+  }): Promise<void> {
+    const pending = this.#pendingDecisions.get(input.requestId);
+    if (pending === undefined || pending.kind !== CORE_DECISION_APPROVAL) {
+      throw new Error(`decision is not pending: ${input.requestId}`);
+    }
+    if (pending.runId !== "" && input.sessionId !== this.sessionId) {
+      throw new Error(`decision is not pending: ${input.requestId}`);
+    }
+    pending.settle({
+      jsonrpc: "2.0",
+      id: input.requestId,
+      result: { approved: input.approved },
+    });
+    // Wait for the run loop to finish the bookkeeping so a caller that lists
+    // decisions immediately after answering sees the answer already committed.
+    await pending.finished;
+  }
+
+  /** Answers one pending question; the answer is delivered verbatim. */
+  async resolveQuestion(input: {
+    sessionId: string;
+    requestId: string;
+    answer: string;
+  }): Promise<void> {
+    const pending = this.#pendingDecisions.get(input.requestId);
+    if (pending === undefined || pending.kind !== CORE_DECISION_QUESTION) {
+      throw new Error(`decision is not pending: ${input.requestId}`);
+    }
+    if (pending.runId !== "" && input.sessionId !== this.sessionId) {
+      throw new Error(`decision is not pending: ${input.requestId}`);
+    }
+    pending.settle({
+      jsonrpc: "2.0",
+      id: input.requestId,
+      result: { answer: input.answer },
+    });
+    await pending.finished;
+  }
+
+  async cancelRun(runId: string): Promise<void> {
     await this.#ensureRuntime();
-    this.#runtime?.execution?.cancel();
+    const execution = this.#runtime?.execution;
+    if (execution === undefined) return;
+    const active = execution.active();
+    if (!active.active) return;
+    // Never cancel a newer run: the caller names the run it started.
+    if (runId !== "" && active.runId !== runId) return;
+    // Persist the canonical cancelling state, abort the live loop, and wait for
+    // its terminal transition. Resolving before the durable Run is terminal
+    // would let the next prompt hit the one-active-run unique index.
+    execution.cancelDurable("run cancellation requested by user");
+    await execution.wait();
+  }
+
+  /** The run currently executing in this session, when one is active. */
+  activeRunId(): string {
+    if (this.#runtime === undefined) return "";
+    const active = this.#runtime.execution?.active();
+    return active?.active === true ? active.runId : "";
   }
 
   async close(): Promise<void> {
@@ -4231,6 +4777,40 @@ export async function createCoreRuntimeHost(
     record.eventWaiters.clear();
   };
 
+  /**
+   * Resolves once the run's projection is terminal. It waits on the host's
+   * event notification rather than a timer, so a long-running cancellation is
+   * never abandoned by a wall-clock deadline.
+   */
+  const waitForRunTerminal = (
+    record: SessionRecord,
+    run: CoreRunView,
+  ): Promise<void> => {
+    if (run.status !== "running") return Promise.resolve();
+    return (async () => {
+      while (run.status === "running") {
+        await new Promise<void>((resolve) => record.eventWaiters.add(resolve));
+      }
+    })();
+  };
+
+  /**
+   * Resolves once the host has finished consuming a run's event stream. That
+   * final step releases the run's admission lease, so a cancel response that
+   * waits for it makes the session immediately admissible for the next prompt.
+   */
+  const waitForRunDrain = (
+    record: SessionRecord,
+    runId: string,
+  ): Promise<void> => {
+    if (!record.streamingRuns.has(runId)) return Promise.resolve();
+    return (async () => {
+      while (record.streamingRuns.has(runId)) {
+        await new Promise<void>((resolve) => record.eventWaiters.add(resolve));
+      }
+    })();
+  };
+
   const createRecord = (
     input: CoreSessionCreateInput,
     sessionId = "",
@@ -4304,6 +4884,7 @@ export async function createCoreRuntimeHost(
       runs: new Map(),
       activeSkills: new Map(),
       eventWaiters: new Set(),
+      streamingRuns: new Set(),
     };
     sessions.set(resolvedId, record);
     return record;
@@ -4316,6 +4897,16 @@ export async function createCoreRuntimeHost(
     payload: Record<string, unknown>,
     terminal = false,
   ): CoreRuntimeEvent => {
+    // Exactly one terminal event per run. The Agent vocabulary carries both
+    // RUN_FINISHED and the legacy DONE/ERROR pair, and a stream may report a
+    // cleanup failure after its terminal event; neither may publish a second
+    // transition or replace the committed status.
+    if (terminal) {
+      const existing = record.events.find(
+        (event) => event.runId === run.runId && event.terminal,
+      );
+      if (existing !== undefined) return existing;
+    }
     const event: CoreRuntimeEvent = {
       sessionId: record.view.sessionId,
       runId: run.runId,
@@ -4328,7 +4919,10 @@ export async function createCoreRuntimeHost(
     run.updatedAt = now();
     record.view.updatedAt = run.updatedAt;
     if (terminal && typeof payload.status === "string") {
-      const status = payload.status;
+      // The Agent's terminal vocabulary is `success`; the run view speaks the
+      // durable Run-state names, so the mapping happens exactly once, here.
+      const status =
+        payload.status === "success" ? "completed" : payload.status;
       if (
         status === "completed" ||
         status === "cancelled" ||
@@ -4352,21 +4946,34 @@ export async function createCoreRuntimeHost(
     run: CoreRunView,
     events: AsyncIterable<CoreRuntimeEvent>,
   ): Promise<void> => {
+    let terminal = false;
     try {
       for await (const event of events) {
+        if (event.terminal) terminal = true;
         publish(record, run, event.eventType, event.payload, event.terminal);
       }
     } catch (error) {
-      publish(
-        record,
-        run,
-        "run_finished",
-        {
-          status: "failed",
-          error: error instanceof Error ? error.message : String(error),
-        },
-        true,
-      );
+      // A run that already published its terminal event keeps it: stream
+      // finalization (such as an admission-lease release) may report a cleanup
+      // failure after the terminal event, and that must not replace the
+      // committed status with a second synthetic failure.
+      if (!terminal) {
+        publish(
+          record,
+          run,
+          "run_finished",
+          {
+            status: "failed",
+            error: error instanceof Error ? error.message : String(error),
+          },
+          true,
+        );
+      }
+    } finally {
+      record.streamingRuns.delete(run.runId);
+      // A cancel may be waiting for this run's stream cleanup (and the
+      // admission release it performs) before admitting the next prompt.
+      notifyEventWaiters(record);
     }
   };
 
@@ -4387,13 +4994,37 @@ export async function createCoreRuntimeHost(
       await Promise.resolve();
       const existing = sessions.get(input.sessionId);
       if (existing !== undefined) return cloneSession(existing.view);
-      return cloneSession(
-        createRecord(
-          { workDir: input.workDir ?? options.workDir },
-          input.sessionId,
-          true,
-        ).view,
+      const record = createRecord(
+        { workDir: input.workDir ?? options.workDir },
+        input.sessionId,
+        true,
       );
+      // Session restore is where an unrecoverable decision dies: a request the
+      // previous process left pending belongs to a run that is no longer
+      // active, so it is terminalized durably instead of being offered to a
+      // front end that could never answer it.
+      terminalizeUnrecoverableDecisions(
+        getSessionDir(options.settings),
+        record.view.sessionId,
+        record.runtime.activeRunId?.() ?? "",
+      );
+      return cloneSession(record.view);
+    },
+
+    async pendingDecisions(input) {
+      await Promise.resolve();
+      const record = requireSession(input.sessionId);
+      return record.runtime.pendingDecisions(input);
+    },
+
+    async resolveApproval(input) {
+      const record = requireSession(input.sessionId);
+      await record.runtime.resolveApproval(input);
+    },
+
+    async resolveQuestion(input) {
+      const record = requireSession(input.sessionId);
+      await record.runtime.resolveQuestion(input);
     },
 
     async closeSession(input) {
@@ -4444,6 +5075,7 @@ export async function createCoreRuntimeHost(
       record.runs.set(run.runId, run);
       publish(record, run, "run_started", { text: input.text });
       if (accepted.events !== undefined) {
+        record.streamingRuns.add(run.runId);
         void consumeRuntimeEvents(record, run, accepted.events);
       }
       return {
@@ -4460,9 +5092,19 @@ export async function createCoreRuntimeHost(
       const record = requireSession(input.sessionId);
       const run = record.runs.get(input.runId);
       if (run === undefined) throw new Error(`run not found: ${input.runId}`);
+      // The Runtime owns the run's one canonical terminal event: cancellation
+      // waits for the durable Run to terminalize and for that event to reach
+      // the log, so a front end that starts its next prompt on this response
+      // cannot collide with the one-active-run index and no second terminal
+      // event is synthesized here.
       await record.runtime.cancelRun(input.runId);
-      run.status = "cancelled";
-      publish(record, run, "run_finished", { status: run.status }, true);
+      if (record.streamingRuns.has(input.runId) && run.status === "running") {
+        await waitForRunTerminal(record, run);
+      }
+      // The event stream's final step releases the run's admission lease; a
+      // cancel that returned before that cleanup would let the next prompt
+      // race a still-bound lease and fail admission.
+      await waitForRunDrain(record, input.runId);
       return cloneRun(run);
     },
 
@@ -4535,6 +5177,95 @@ export async function createCoreRuntimeHost(
     async listSessionSkills(input) {
       const record = requireSession(input.sessionId);
       return (await record.runtime.listSkills?.()) ?? [];
+    },
+
+    async plugins() {
+      // Discovery and trust are projected without importing a package: a
+      // management list must stay safe when a package on disk is broken or
+      // hostile, exactly like `opensac plugin list`. Loaded state is free
+      // information read from a resident session's host; nothing is loaded
+      // here, so a Core with no session reports nothing as loaded.
+      const discovery = discoverPlugins({
+        workDir: options.workDir,
+        settings: options.settings,
+      });
+      const active = new Set<string>();
+      const rejected = new Map<string, string>();
+      const capabilities: Record<string, boolean> = {};
+      for (const record of sessions.values()) {
+        const snapshot = record.runtime.pluginSnapshot;
+        if (snapshot !== undefined) {
+          for (const entry of await snapshot.call(record.runtime)) {
+            // Only an active plugin is loaded: a rejected one is known to the
+            // host but contributes nothing, and its reason is the useful part.
+            if (entry.state === "active") active.add(entry.id);
+            else rejected.set(entry.id, entry.reason);
+          }
+        }
+        // Per-session capabilities are the only honest source for a built-in
+        // whose enablement is not a settings field (browser/artifact). Read from
+        // the same snapshot the Runtime answers `session.capabilities` with.
+        const view = record.runtime.capabilityView;
+        if (view === undefined) continue;
+        for (const [id, entry] of Object.entries(
+          await view.call(record.runtime),
+        )) {
+          // A capability any live session enabled is reported enabled: the list
+          // describes what this Core can do, not one session's preference.
+          capabilities[id] = capabilities[id] === true || entry.enabled;
+        }
+      }
+      // The built-in layer first: these are the capabilities every session this
+      // build starts with, and a management list that omitted them described a
+      // plugin system nobody was running (proposal §6.4 item 1).
+      const builtins = builtinPlugins(options.settings, { capabilities });
+      const views: CorePluginView[] = builtins.map((builtin) => ({
+        id: builtin.id,
+        source: "builtin",
+        // Built-ins are compiled in, not packages: there is no directory and no
+        // manifest to point at, and their trust is construction, not a grant.
+        path: "",
+        apiVersion: BUILTIN_PLUGIN_API_VERSION,
+        contributes: [...builtin.contributes],
+        hooks: [],
+        trusted: true,
+        enabled: builtin.enabled,
+        // A compiled-in capability has no package to load: `loaded` reports
+        // whether this build installs it, which is what a management list can
+        // honestly say without a resident session. Session-level enablement is
+        // already folded into `builtin.enabled` above.
+        loaded: builtin.enabled,
+        reason: builtin.reason,
+      }));
+      for (const plugin of discovery.plugins) {
+        views.push({
+          id: plugin.id,
+          source: plugin.source,
+          path: plugin.dir,
+          apiVersion: plugin.manifest.apiVersion,
+          contributes: [...plugin.manifest.contributes],
+          hooks: [...(plugin.manifest.hooks ?? [])],
+          trusted: isPluginTrusted(plugin.id),
+          enabled: true,
+          loaded: active.has(plugin.id),
+          reason: rejected.get(plugin.id) ?? "",
+        });
+      }
+      for (const issue of discovery.issues) {
+        views.push({
+          id: issue.id,
+          source: issue.source,
+          path: "",
+          apiVersion: 0,
+          contributes: [],
+          hooks: [],
+          trusted: isPluginTrusted(issue.id),
+          enabled: false,
+          loaded: false,
+          reason: issue.reason,
+        });
+      }
+      return views;
     },
 
     async prepareInput(input) {
@@ -4740,6 +5471,7 @@ export async function createCoreRuntimeHost(
       record.runs.set(run.runId, run);
       publish(record, run, "run_started", { text: "" });
       if (execution.events !== undefined) {
+        record.streamingRuns.add(run.runId);
         void consumeRuntimeEvents(record, run, execution.events);
       }
       return { runId: run.runId, started: true };
@@ -4793,6 +5525,7 @@ export async function createCoreRuntimeHost(
       record.runs.set(run.runId, run);
       publish(record, run, "run_started", { text: "", compact: true });
       if (execution.events !== undefined) {
+        record.streamingRuns.add(run.runId);
         void consumeRuntimeEvents(record, run, execution.events);
       }
       return {
