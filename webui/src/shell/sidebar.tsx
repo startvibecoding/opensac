@@ -11,7 +11,6 @@
 
 import { useMemo, useSyncExternalStore } from "react";
 
-import { FishLogo } from "../../vendored/primitives/FishLogo.tsx";
 import { StateDot } from "../../vendored/primitives/StateDot.tsx";
 import {
   IconNewChatOutlineMedium,
@@ -74,9 +73,6 @@ export function Sidebar({
         {wide && (
           <span className={sidebarCss.brand}>
             <span className={sidebarCss.brandIdentity} aria-hidden="true">
-              <span className={sidebarCss.brandMark}>
-                <FishLogo size={24} />
-              </span>
               <span className={sidebarCss.brandName}>
                 <span className={sidebarCss.fallbackBrandName}>OpenSAC</span>
               </span>

@@ -13,7 +13,6 @@
 import { useState } from "react";
 
 import "../src/styles.ts";
-import { BrandWordmark } from "../vendored/primitives/BrandWordmark.tsx";
 import { Button } from "../vendored/primitives/Button.tsx";
 import { Checkbox } from "../vendored/primitives/Checkbox.tsx";
 import { CommandText } from "../vendored/primitives/CommandText.tsx";
@@ -22,7 +21,6 @@ import { ConnectionIndicator } from "../vendored/primitives/ConnectionIndicator.
 import { DiffBlock } from "../vendored/primitives/DiffBlock.tsx";
 import { DisclosureRow } from "../vendored/primitives/DisclosureRow.tsx";
 import { FileTypeIcon } from "../vendored/primitives/FileTypeIcon.tsx";
-import { FishLogo } from "../vendored/primitives/FishLogo.tsx";
 import { FoldToggle } from "../vendored/primitives/FoldToggle.tsx";
 import { HoverCard } from "../vendored/primitives/HoverCard.tsx";
 import { ImageLightbox } from "../vendored/primitives/ImageLightbox.tsx";
@@ -127,8 +125,6 @@ export function Storyboard(): React.ReactNode {
   return (
     <main className="storyboard">
       <header className="storyboard-header">
-        <BrandWordmark size={24} />
-        <FishLogo size={32} />
         <h1>OpenSAC WebUI primitives</h1>
         <p>
           Vendored presentation layer (W1): design tokens plus the primitive

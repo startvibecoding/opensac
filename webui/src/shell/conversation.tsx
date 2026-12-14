@@ -20,7 +20,6 @@ import {
 
 import { Button } from "../../vendored/primitives/Button.tsx";
 import { DisclosureRow } from "../../vendored/primitives/DisclosureRow.tsx";
-import { FishLogo } from "../../vendored/primitives/FishLogo.tsx";
 import { StateDot } from "../../vendored/primitives/StateDot.tsx";
 import { TextShimmer } from "../../vendored/primitives/TextShimmer.tsx";
 import { MarkdownText } from "../../vendored/primitives/markdown/MarkdownText.tsx";
@@ -185,9 +184,6 @@ export function ConversationScreen({
                 <div className={heroCss.root}>
                   <div className={heroCss.stack}>
                     <div className={heroCss.headline}>
-                      <span className={heroCss.fishHitbox}>
-                        <FishLogo size={34} className={heroCss.fish} />
-                      </span>
                       <span className={heroCss.titleGroup}>OpenSAC</span>
                     </div>
                   </div>
@@ -675,9 +671,6 @@ function PasswordPrompt(props: {
     <div className={heroCss.root}>
       <div className={heroCss.stack}>
         <div className={heroCss.headline}>
-          <span className={heroCss.fishHitbox}>
-            <FishLogo size={34} className={heroCss.fish} />
-          </span>
           <span className={heroCss.titleGroup}>Connect to Core</span>
         </div>
         <form
