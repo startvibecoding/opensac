@@ -168,11 +168,11 @@ function clampCursor(cursor: number, count: number): number {
 }
 
 function roundedDropdown(lines: string[], contentWidth: number): string {
-  const top = `╭${"─".repeat(contentWidth + 2)}╮`;
-  const bottom = `╰${"─".repeat(contentWidth + 2)}╯`;
+  const top = `╭${"─".repeat(contentWidth)}╮`;
+  const bottom = `╰${"─".repeat(contentWidth)}╯`;
   const body = lines.map((l) => {
     const pad = " ".repeat(Math.max(contentWidth - displayWidth(l), 0));
-    return `│ ${l}${pad} │`;
+    return `│${l}${pad}│`;
   });
   return [top, ...body, bottom].join("\n");
 }

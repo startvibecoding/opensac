@@ -214,6 +214,11 @@ test("suggest view renders dropdown with border and scroll indicator", () => {
   const view = strip(s.view());
   const lines = view.split("\n");
   assertEquals(lines.length, 3 + 2 + 1); // border + maxVisible + more hint
+  assertEquals(
+    lines.every((line) => line.length === 40),
+    true,
+  );
+  assertEquals(lines[1]?.startsWith("│/cmd0"), true);
   assertEquals(view.includes("╭"), true);
   assertEquals(view.includes("↑↓ more"), true);
 });
