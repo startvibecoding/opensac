@@ -21,7 +21,7 @@ import { createRegistry, type Registry } from "../tools/tool.ts";
 import { SkillRefTool } from "../tools/skill_ref.ts";
 
 // The contribution door is re-exported here so `agentruntime` stays the single
-// Runtime surface adapters and the future PluginHost import from.
+// Runtime surface adapters and the PluginLoader import from.
 export {
   installRegistryContributions,
   orderedContributions,

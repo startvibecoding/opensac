@@ -296,6 +296,11 @@ export function isPluginPackage(rel: string): boolean {
   return toSlash(rel).startsWith("src/agentruntime/plugin/");
 }
 
+/** The one Cordis composition root; every other plugin path adapts into it. */
+function isCordisPluginPackage(rel: string): boolean {
+  return toSlash(rel).startsWith("src/plugin/");
+}
+
 function isAgentPackage(rel: string): boolean {
   return toSlash(rel).startsWith("src/agent/");
 }
@@ -613,6 +618,17 @@ function callNames(src: string, names: string[]): string[] {
 function scanFile(rel: string, src: string): Violation[] {
   const violations: Violation[] = [];
   const add = (message: string) => violations.push({ file: rel, message });
+
+  if (!isCordisPluginPackage(rel) && /\bclass\s+PluginHost\b/.test(src)) {
+    add(
+      "PluginHost is owned by src/plugin/; other plugin paths must adapt into that Cordis host",
+    );
+  }
+  if (isPluginPackage(rel) && /\bnew\s+Context\s*\(/.test(src)) {
+    add(
+      "P2 plugin packages must mount on src/plugin/PluginHost; do not create a second Cordis Context",
+    );
+  }
 
   if (isACPBridgePath(rel)) {
     for (const specifier of importSpecifiers(src)) {

@@ -172,7 +172,7 @@ import {
 } from "./tool_hook_chains.ts";
 import { isMCPServerEnabled, type MCPPolicy } from "./registry.ts";
 import { installRegistryContributions } from "../tools/contribution.ts";
-import type { PluginHost } from "./plugin/plugin_host.ts";
+import type { PluginLoader } from "./plugin/plugin_loader.ts";
 import type { RuntimeEventHub } from "./event_hub.ts";
 import { type SessionCapabilities } from "../session/session_events.ts";
 
@@ -216,7 +216,7 @@ export class SessionRuntime {
   attachments: AttachmentService | null;
   registry: Registry | null;
   /** The out-of-repo plugin door for this session (P2). */
-  pluginHost: PluginHost | null = null;
+  pluginHost: PluginLoader | null = null;
   sandboxMgr: SandboxManager | undefined;
   skillsMgr: SkillsManager | undefined;
   mcpClients: Client[];
@@ -1205,7 +1205,7 @@ export class SessionRuntime {
    * nodes reach every agent built afterwards, and observers reach every run
    * hub passed to {@link attachPluginObservers}.
    */
-  setPluginHost(host: PluginHost | null): void {
+  setPluginHost(host: PluginLoader | null): void {
     this.pluginHost = host;
   }
 
@@ -1922,7 +1922,7 @@ export interface BuildOptions {
    * load plugins once and hand the host here; the Runtime then installs its
    * tool contributions, hook nodes, and observers like any built-in.
    */
-  pluginHost?: PluginHost | null;
+  pluginHost?: PluginLoader | null;
 }
 
 /** Mutable resource-affecting session capabilities. */

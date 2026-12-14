@@ -165,7 +165,7 @@ test("startPrivateCore cleans up its state directory when the Core never becomes
           version: TEST_VERSION,
           protocolVersion: TEST_PROTOCOL_VERSION,
           parentDir,
-          startTimeoutMs: 50,
+          startTimeoutMs: 500,
           createLauncher: () => () => new Promise<void>(() => {}),
         }),
       Error,

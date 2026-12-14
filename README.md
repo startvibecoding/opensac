@@ -14,15 +14,17 @@ every push and pull request. The dependency-ordered backlog and migration ledger
 live in
 [`docs/proposal/go-to-typescript-migration.md`](docs/proposal/go-to-typescript-migration.md).
 
-Not yet in this repository: the planned `desktop/` Electron app, the `pypi/`
-installer, a WebUI, and the bilingual `docs/en`/`docs/zh` trees. `AGENTS.md`
-describes those as target architecture; treat them as planned rather than
-existing code.
+The WebUI projection is present under `webui/` (Core client, conversation,
+session, settings, and attachment/artifact screens, plus the vendored
+presentation layer). Not yet in this repository: the planned `desktop/`
+Electron app, the `pypi/` installer, and the bilingual `docs/en`/`docs/zh`
+trees. `AGENTS.md` describes those as target architecture; treat them as
+planned rather than existing code.
 
 Local checks:
 
 ```bash
-npm run check             # type-check src/, sdk/, examples/, scripts/
+npm run check             # type-check src/, sdk/, examples/, scripts/, webui/
 npm run lint              # eslint
 npm run fmt:check         # formatting
 npm test                  # full suite (includes src/architecture guards)
@@ -75,7 +77,7 @@ npm --version
 ## Usage
 
 ```sh
-npm run check         # type check src/, sdk/, examples/, scripts/
+npm run check         # type check src/, sdk/, examples/, scripts/, webui/
 npm test              # node --test
 npm run lint          # eslint
 npm run fmt           # prettier --write

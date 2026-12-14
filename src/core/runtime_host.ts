@@ -236,7 +236,7 @@ import { registerDelegateSubAgentTool } from "../agent/subagent.ts";
 import { createAgentManager } from "../agentruntime/agent_manager.ts";
 import {
   loadPluginsForHost,
-  type PluginHost,
+  type PluginLoader,
 } from "../agentruntime/plugin/bootstrap.ts";
 import {
   builtinPlugins,
@@ -3358,7 +3358,7 @@ class ProductionCoreSessionRuntime implements CoreSessionRuntime {
   readonly #mode: string;
   readonly #thinkingLevel: string;
   readonly #providerFactory: typeof createProvider;
-  #pluginHost?: PluginHost;
+  #pluginHost?: PluginLoader;
   readonly #reverseRequest: CoreReverseRequest | undefined;
   readonly #openExisting: boolean;
   readonly #approvalPolicy: string;
@@ -3515,7 +3515,7 @@ class ProductionCoreSessionRuntime implements CoreSessionRuntime {
    * for the TUI and CLI print projections, so a plugin discovered here reaches
    * every session this host serves, exactly as it reaches an ACP session (P2).
    */
-  async #ensurePluginHost(): Promise<PluginHost> {
+  async #ensurePluginHost(): Promise<PluginLoader> {
     if (this.#pluginHost !== undefined) return this.#pluginHost;
     const { host } = await loadPluginsForHost({
       workDir: this.#workDir,
@@ -4704,7 +4704,11 @@ class ProductionCoreSessionRuntime implements CoreSessionRuntime {
       worker.cancel();
       await worker.done.catch(() => {});
     }
-    if (this.#runtime !== undefined) await this.#runtime.shutdown();
+    try {
+      if (this.#runtime !== undefined) await this.#runtime.shutdown();
+    } finally {
+      await this.#pluginHost?.shutdown();
+    }
   }
 }
 

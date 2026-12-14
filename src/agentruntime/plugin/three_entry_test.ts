@@ -21,7 +21,7 @@ import { closeDatabases } from "../../session/root_db.ts";
 import { ExecutionRuntime } from "../execution.ts";
 import { loadPluginsForHost } from "./bootstrap.ts";
 import { parsePluginManifest } from "./manifest.ts";
-import { PluginHost } from "./plugin_host.ts";
+import { PluginLoader } from "./plugin_loader.ts";
 import { installRegistryContributions } from "../../tools/contribution.ts";
 import { createRegistry } from "../../tools/tool.ts";
 import { test } from "#testing";
@@ -55,7 +55,7 @@ const FIXTURE_SOURCE = [
 async function fixtureHost(
   workDir: string,
   isTrusted: () => boolean = () => true,
-): Promise<{ host: PluginHost; dir: string }> {
+): Promise<{ host: PluginLoader; dir: string }> {
   const dir = nodeRuntime.makeTempDirSync({ prefix: "opensac-three-entry-" });
   // The fixture lives in the project plugin directory, which is where the
   // shared bootstrap discovers it for both runtime owners.
@@ -90,7 +90,7 @@ async function fixtureHost(
 }
 
 /** The three observable effects of one loaded plugin host. */
-function observePlugin(host: PluginHost): {
+function observePlugin(host: PluginLoader): {
   toolInstalled: boolean;
   hookNodeId: string;
   observedEvent: string;
@@ -133,7 +133,7 @@ test("the Core host projection and the ACP bridge install the same plugin", asyn
     // The Core host loads plugins through loadPluginsForHost and hands the host
     // to Builder.build (BuildOptions.pluginHost); the ACP bridge loads through
     // the same bootstrap and hands it to attachSessionResources. Both paths end
-    // in the same PluginHost, so the observable effects must match exactly.
+    // in the same PluginLoader, so the observable effects must match exactly.
     const coreEffects = observePlugin(core.host);
     const acpEffects = observePlugin(acp.host);
     assertEquals(coreEffects, EXPECTED);
@@ -143,8 +143,8 @@ test("the Core host projection and the ACP bridge install the same plugin", asyn
     assertEquals(coreEffects.observedEvent, String(EVENT_TEXT_DELTA));
     assertEquals(acpEffects.observedEvent, coreEffects.observedEvent);
   } finally {
-    core.host.shutdown();
-    acp.host.shutdown();
+    await core.host.shutdown();
+    await acp.host.shutdown();
     closeDatabases();
     nodeRuntime.removeSync(core.dir, { recursive: true });
     nodeRuntime.removeSync(acp.dir, { recursive: true });
@@ -172,9 +172,9 @@ test("the shared bootstrap is the only discovery path for both owners", async ()
       second.host.hookNodes("beforeToolCall").map((node) => node.id),
       built.host.hookNodes("beforeToolCall").map((node) => node.id),
     );
-    second.host.shutdown();
+    await second.host.shutdown();
   } finally {
-    built.host.shutdown();
+    await built.host.shutdown();
     closeDatabases();
     nodeRuntime.removeSync(built.dir, { recursive: true });
     nodeRuntime.removeSync(workDir, { recursive: true });
@@ -198,7 +198,7 @@ test("an untrusted plugin reaches no entry point", async () => {
     assertEquals(host.eventListeners(), []);
     assertEquals(issues.length, 1);
     assert(issues[0].reason.includes("not trusted"));
-    host.shutdown();
+    await host.shutdown();
   } finally {
     closeDatabases();
     nodeRuntime.removeSync(workDir, { recursive: true });
@@ -253,7 +253,7 @@ test("a broken plugin is reported and skipped in every entry point", async () =>
       source: "project",
     });
     assertEquals(healthy.state, "rejected");
-    host.shutdown();
+    await host.shutdown();
   } finally {
     closeDatabases();
     nodeRuntime.removeSync(dir, { recursive: true });

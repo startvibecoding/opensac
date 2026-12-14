@@ -1,22 +1,18 @@
-// The PluginHost: the single door through which out-of-repo code enters the
-// Runtime (proposal §6).
+// The P2 plugin package loader.
 //
-// Responsibilities, in order:
-//   1. trust — a discovered plugin is loaded only if the user trusted its id
-//      (built-ins are compiled in and trusted by construction);
-//   2. manifest validation and API-version negotiation;
-//   3. import of the entry module and `register(context)` under a fresh
-//      `PluginScope`;
-//   4. projection — the collected contributions are what adapters install when
-//      they build a registry or an agent.
+// Discovery, trust, manifest/apiVersion validation, dynamic import, and the
+// public `register(context)` adaptation stay here because they are package
+// boundaries, not a second plugin lifecycle. Every accepted package is mounted
+// as a component on the one Cordis `PluginHost` in `src/plugin/`; its tools,
+// hooks, and observers are Cordis effects owned by that plugin fiber.
 //
 // Every failure is an availability problem, never an ownership problem: a
 // rejected or throwing plugin is recorded and skipped, and the host keeps
-// serving the session (the same reliability rule the rest of the Runtime
-// follows). Nothing here may relax a kernel invariant — plugin hook nodes are
-// contributed at CONTRIBUTED_RANK, so the source policy and the ownership fence
-// always run first.
+// serving the session. Plugin hook nodes stay at CONTRIBUTED_RANK, so the
+// source policy and the ownership fence always run first.
 
+import type { Fiber } from "cordis";
+import { PluginHost as CordisPluginHost } from "../../plugin/host.ts";
 import type { HookNode } from "../hook_chain.ts";
 import type { ToolCallBlockResult } from "../../agent/mod.ts";
 import type { RegistryContribution } from "../../tools/contribution.ts";
@@ -38,7 +34,7 @@ import { resolvePluginGuardPolicy, type PluginGuardPolicy } from "./guard.ts";
 /** The lifecycle state of one loaded plugin. */
 export type PluginState = "active" | "rejected";
 
-/** One plugin the host knows about. */
+/** One plugin the loader knows about. */
 export interface LoadedPlugin {
   readonly id: string;
   readonly source: PluginSource;
@@ -49,15 +45,15 @@ export interface LoadedPlugin {
   readonly scope: PluginScope | undefined;
 }
 
-/** Construction options for the host. */
-export interface PluginHostOptions {
+/** Construction options for the loader. */
+export interface PluginLoaderOptions {
   /** Reports a plugin fault (load, register, or invalid contribution). */
   onError?: (pluginId: string, error: unknown) => void;
   /** Overrides the trust check (tests and the built-in path). */
   isTrusted?: (pluginId: string, source: PluginSource) => boolean;
   /**
    * Host-side hook guards (§6.5). Resolved from settings by the bootstrap; the
-   * product defaults apply when a host is constructed without one.
+   * product defaults apply when a loader is constructed without one.
    */
   guard?: PluginGuardPolicy;
 }
@@ -67,19 +63,28 @@ export interface PluginPackageInput {
   id: string;
   /** Absolute path of the plugin package directory. */
   dir: string;
-  /** Absolute path of the entry module inside the package. */
+  /** Absolute path to the entry module inside the package. */
   entry: string;
   manifest: PluginManifest;
   source: PluginSource;
 }
 
-export class PluginHost {
+/**
+ * Loads trusted plugin packages onto one Cordis composition root and projects
+ * their contributions onto the Runtime's existing seams.
+ */
+export class PluginLoader {
   readonly #plugins = new Map<string, LoadedPlugin>();
+  readonly #fibers = new Map<string, Fiber>();
+  readonly #cordis = new CordisPluginHost({ name: "opensac/p2-plugins" });
+  readonly #ready: Promise<void>;
   readonly #onError: (pluginId: string, error: unknown) => void;
   readonly #isTrusted: (pluginId: string, source: PluginSource) => boolean;
   readonly #guard: PluginGuardPolicy;
+  #shutdown = false;
 
-  constructor(options: PluginHostOptions = {}) {
+  constructor(options: PluginLoaderOptions = {}) {
+    this.#ready = this.#cordis.ready();
     this.#onError = options.onError ?? (() => {});
     this.#isTrusted =
       options.isTrusted ??
@@ -107,14 +112,23 @@ export class PluginHost {
   }
 
   /**
-   * Loads one plugin package. Never throws: a failure is recorded as a rejected
-   * plugin so one bad package cannot take the host (or a session) down.
+   * Loads one plugin package. Never throws for a plugin problem: a failure is
+   * recorded as a rejected plugin so one bad package cannot take the host (or a
+   * session) down.
    */
   async load(input: PluginPackageInput): Promise<LoadedPlugin> {
-    const existing = this.#plugins.get(input.id);
-    if (existing !== undefined) {
-      this.release(input.id);
+    try {
+      await this.#ready;
+    } catch (err) {
+      return this.rejected(
+        input,
+        `plugin host startup failed: ${errorText(err)}`,
+      );
     }
+    if (this.#shutdown)
+      return this.rejected(input, "plugin loader is shut down");
+    const existing = this.#plugins.get(input.id);
+    if (existing !== undefined) await this.release(input.id);
     const pkg: PluginPackage = {
       id: input.id,
       dir: input.dir,
@@ -122,69 +136,65 @@ export class PluginHost {
       manifest: input.manifest,
       source: input.source,
     };
-    const rejected = (reason: string): LoadedPlugin => {
-      const plugin: LoadedPlugin = {
-        id: input.id,
-        source: input.source,
-        manifest: input.manifest,
-        state: "rejected",
-        reason,
-        scope: undefined,
-      };
-      this.#plugins.set(input.id, plugin);
-      this.#onError(input.id, new Error(reason));
-      return plugin;
-    };
     if (!this.#isTrusted(input.id, input.source)) {
-      return rejected(
+      return this.rejected(
+        input,
         "plugin is not trusted; run `opensac plugin install` to grant trust",
       );
     }
     const mismatch = apiVersionMismatch(input.manifest);
-    if (mismatch !== undefined) {
-      return rejected(mismatch);
-    }
+    if (mismatch !== undefined) return this.rejected(input, mismatch);
     let module: PluginModule;
     try {
       module = await importPluginModule(pkg);
     } catch (err) {
-      return rejected(errorText(err));
+      return this.rejected(input, errorText(err));
     }
-    const scope = new PluginScope();
-    const context: PluginContext = {
-      manifest: input.manifest,
-      pluginId: input.id,
-      tools: {
-        contribute: (contribution) =>
-          scope.contributeTool(input.id, contribution),
-      },
-      hooks: {
-        contribute: (point, node) => {
-          if (!(input.manifest.hooks ?? []).includes(point)) {
-            throw new Error(
-              `plugin ${input.id}: hook point ${point} is not declared in the manifest`,
-            );
-          }
-          // Every contributed node goes through the host-side guards: the
-          // budget, the size caps, and the fault isolation are the host's
-          // invariants, not the plugin's promise (§6.5).
-          scope.contributeHook(input.id, point, node, this.#guard);
-        },
-      },
-      events: {
-        subscribe: (listener) => {
-          // The hub belongs to a run, so registering only records the observer;
-          // the returned handle detaches exactly this observer.
-          scope.contributeEvent(listener, () => {});
-          return () => scope.releaseEvent(listener);
-        },
-      },
-    };
+
+    let scope: PluginScope | undefined;
+    let fiber: Fiber;
     try {
-      await module.register(context);
+      fiber = this.#cordis.use({
+        name: `opensac/plugin/${input.id}`,
+        apply: async (ctx) => {
+          const pluginScope = new PluginScope(ctx);
+          scope = pluginScope;
+          const context: PluginContext = {
+            manifest: input.manifest,
+            pluginId: input.id,
+            tools: {
+              contribute: (contribution) =>
+                pluginScope.contributeTool(input.id, contribution),
+            },
+            hooks: {
+              contribute: (point, node) => {
+                if (!(input.manifest.hooks ?? []).includes(point)) {
+                  throw new Error(
+                    `plugin ${input.id}: hook point ${point} is not declared in the manifest`,
+                  );
+                }
+                // Every contributed node goes through the host-side guards: the
+                // budget, the size caps, and the fault isolation are the host's
+                // invariants, not the plugin's promise (§6.5).
+                pluginScope.contributeHook(input.id, point, node, this.#guard);
+              },
+            },
+            events: {
+              subscribe: (listener) => pluginScope.contributeEvent(listener),
+            },
+          };
+          await module.register(context);
+        },
+      });
     } catch (err) {
-      scope.release();
-      return rejected(`register failed: ${errorText(err)}`);
+      return this.rejected(input, `register failed: ${errorText(err)}`);
+    }
+    try {
+      await fiber;
+    } catch (err) {
+      // Cordis rolls back every effect registered before the failure. The fiber
+      // is already unloaded, so no partial contribution can escape this package.
+      return this.rejected(input, `register failed: ${errorText(err)}`);
     }
     const plugin: LoadedPlugin = {
       id: input.id,
@@ -195,6 +205,7 @@ export class PluginHost {
       scope,
     };
     this.#plugins.set(input.id, plugin);
+    this.#fibers.set(input.id, fiber);
     return plugin;
   }
 
@@ -203,19 +214,22 @@ export class PluginHost {
    * safe to call while runs are active: runs built after the release no longer
    * see the plugin's contributions.
    */
-  release(pluginId: string): void {
+  async release(pluginId: string): Promise<void> {
     const plugin = this.#plugins.get(pluginId);
-    if (plugin === undefined) return;
-    plugin.scope?.release();
+    const fiber = this.#fibers.get(pluginId);
+    if (plugin === undefined && fiber === undefined) return;
     this.#plugins.delete(pluginId);
+    this.#fibers.delete(pluginId);
+    await fiber?.dispose();
   }
 
-  /** Releases every plugin (coordinated shutdown). */
-  shutdown(): void {
-    for (const plugin of this.list()) {
-      plugin.scope?.release();
-    }
+  /** Releases every plugin and the shared Cordis composition root. */
+  async shutdown(): Promise<void> {
+    if (this.#shutdown) return;
+    this.#shutdown = true;
     this.#plugins.clear();
+    this.#fibers.clear();
+    await this.#cordis.dispose();
   }
 
   /** The tool contributions of every active plugin, in load order. */
@@ -256,6 +270,20 @@ export class PluginHost {
       out.push(...(plugin.scope?.eventListeners() ?? []));
     }
     return out;
+  }
+
+  private rejected(input: PluginPackageInput, reason: string): LoadedPlugin {
+    const plugin: LoadedPlugin = {
+      id: input.id,
+      source: input.source,
+      manifest: input.manifest,
+      state: "rejected",
+      reason,
+      scope: undefined,
+    };
+    this.#plugins.set(input.id, plugin);
+    this.#onError(input.id, new Error(reason));
+    return plugin;
   }
 }
 

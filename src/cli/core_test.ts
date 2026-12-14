@@ -168,6 +168,52 @@ test("root command registers core while serve and a2a remain absent", async () =
   assertEquals(names.includes("a2a"), false);
 });
 
+test("explicit Core command version wins over a launcher pin", async () => {
+  const previous = nodeRuntime.env.get("OPENSAC_CORE_VERSION");
+  nodeRuntime.env.set("OPENSAC_CORE_VERSION", "ambient-launcher-pin");
+  try {
+    await withStateDir(async (stateDir, paths) => {
+      const handle = await startCoreCommand(options({ stateDir }));
+      try {
+        await waitForRegistration(
+          paths,
+          (registration) => registration.port > 0,
+        );
+        const registration = await new CoreRegistry(paths).read();
+        assertEquals(registration?.version, TEST_VERSION);
+      } finally {
+        await handle.stop();
+      }
+    });
+  } finally {
+    if (previous === undefined) nodeRuntime.env.delete("OPENSAC_CORE_VERSION");
+    else nodeRuntime.env.set("OPENSAC_CORE_VERSION", previous);
+  }
+});
+
+test("Core command uses the launcher pin when no explicit version is supplied", async () => {
+  const previous = nodeRuntime.env.get("OPENSAC_CORE_VERSION");
+  nodeRuntime.env.set("OPENSAC_CORE_VERSION", "ambient-launcher-pin");
+  try {
+    await withStateDir(async (stateDir, paths) => {
+      const handle = await startCoreCommand({ config: config(), stateDir });
+      try {
+        await waitForRegistration(
+          paths,
+          (registration) => registration.port > 0,
+        );
+        const registration = await new CoreRegistry(paths).read();
+        assertEquals(registration?.version, "ambient-launcher-pin");
+      } finally {
+        await handle.stop();
+      }
+    });
+  } finally {
+    if (previous === undefined) nodeRuntime.env.delete("OPENSAC_CORE_VERSION");
+    else nodeRuntime.env.set("OPENSAC_CORE_VERSION", previous);
+  }
+});
+
 test("runCoreCommand starts, registers, and awaits complete cleanup", async () => {
   await withStateDir(async (stateDir, paths) => {
     let signalHandler: (() => void) | undefined;

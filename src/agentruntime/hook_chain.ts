@@ -19,30 +19,19 @@
 
 import { Context, type Disposable } from "cordis";
 import {
+  CONTRIBUTED_RANK,
   HOOK_CHAIN_AFTER_CALL as PUBLIC_AFTER_CALL,
   HOOK_CHAIN_BEFORE_CALL as PUBLIC_BEFORE_CALL,
   HOOK_CHAIN_BEFORE_EXECUTE as PUBLIC_BEFORE_EXECUTE,
+  KERNEL_RANK,
+  type HookNode,
 } from "../../sdk/plugin/mod.ts";
 
-/** One hook node: a named transform from context to an optional block. */
-export interface HookNode<Ctx, Res> {
-  /** Stable identity; duplicates are rejected at install time. */
-  readonly id: string;
-  /**
-   * Lower ranks run earlier. Kernel nodes use {@link KERNEL_RANK}; adapters
-   * and plugins use {@link CONTRIBUTED_RANK} or higher, so they can never be
-   * reordered ahead of the fence by construction.
-   */
-  readonly rank: number;
-  /** Optional tiebreaker within one rank: smaller runs earlier. */
-  readonly order?: number;
-  readonly run: (ctx: Ctx) => Res | undefined;
-}
-
-/** Rank reserved for Runtime-owned kernel nodes (policy gate, ownership fence). */
-export const KERNEL_RANK = 0;
-/** Rank for adapter/plugin contributions; always after every kernel node. */
-export const CONTRIBUTED_RANK = 1000;
+// Keep the Runtime and the public plugin SDK on one definition of the hook
+// shape and kernel ranks. Duplicated constants drift silently and would let a
+// published plugin disagree with the fence ordering inside the Agent Core.
+export { CONTRIBUTED_RANK, KERNEL_RANK };
+export type { HookNode };
 
 /** Comparison: rank asc, then order asc, then insertion seq asc. */
 function compareNodes<Ctx, Res>(

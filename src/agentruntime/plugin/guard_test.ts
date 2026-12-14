@@ -23,7 +23,7 @@ import {
   resolvePluginGuardPolicy,
   type PluginHookFault,
 } from "./guard.ts";
-import { PluginHost } from "./plugin_host.ts";
+import { PluginLoader } from "./plugin_loader.ts";
 
 /** One internal hook context, shaped like the Agent's beforeToolCall input. */
 function hookContext(toolName: string, args: Record<string, unknown>): unknown {
@@ -265,7 +265,7 @@ test("a faulting plugin hook degrades to a no-op inside the host", async () => {
     ].join("\n"),
   );
   const faults: PluginHookFault[] = [];
-  const host = new PluginHost({
+  const host = new PluginLoader({
     isTrusted: () => true,
     guard: resolvePluginGuardPolicy(undefined, (fault) => faults.push(fault)),
   });
@@ -300,7 +300,7 @@ test("a faulting plugin hook degrades to a no-op inside the host", async () => {
       2,
     );
   } finally {
-    host.shutdown();
+    await host.shutdown();
     delete (globalThis as unknown as { __probeCalls?: () => number })
       .__probeCalls;
     nodeRuntime.removeSync(dir, { recursive: true });

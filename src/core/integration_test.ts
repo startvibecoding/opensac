@@ -138,8 +138,12 @@ test("Core foundation exposes the locked, registered, authenticated client path"
     await withStateDir(async (secondStateDir, secondPaths) => {
       let secondHandle: CoreCommandHandle | undefined;
       let secondClient: CoreClient | undefined;
-      const launcher: CoreLauncher = async () => {
-        secondHandle = await startCoreCommand(commandOptions(secondStateDir));
+      let launchPromise: Promise<void> | undefined;
+      const launcher: CoreLauncher = () => {
+        launchPromise = (async () => {
+          secondHandle = await startCoreCommand(commandOptions(secondStateDir));
+        })();
+        return launchPromise;
       };
 
       try {
@@ -157,6 +161,10 @@ test("Core foundation exposes the locked, registered, authenticated client path"
         try {
           await secondClient?.close();
         } finally {
+          // ensureStarted may observe the registration just before the
+          // launcher resolves with its handle. Wait for that assignment so
+          // cleanup never skips stopping the Core it just discovered.
+          await launchPromise?.catch(() => undefined);
           await secondHandle?.stop();
         }
       }

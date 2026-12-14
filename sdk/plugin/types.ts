@@ -3,8 +3,8 @@
 // This module is the only contract an out-of-repo plugin may code against: the
 // manifest it declares, the seams it may contribute to, and the shapes those
 // contributions carry. Like the rest of `sdk/`, it must not import from `src/`;
-// the host-side implementation lives in `src/agentruntime/plugin/` and satisfies
-// these types structurally.
+// the host-side loader in `src/agentruntime/plugin/` satisfies these types
+// structurally and mounts each package on the Cordis host in `src/plugin/`.
 //
 // Deliberately narrow (proposal §11 risk 3): v1 whitelists tool contributions,
 // two interception hook points, and read-only event observation. Everything

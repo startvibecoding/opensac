@@ -268,25 +268,31 @@ export function createCoreCommand(
   version = currentVersion(),
   runners: CoreCommandRunners = {},
 ): Command {
+  // Resolve the launcher pin here, then pass it as the CLI's explicit version.
+  // Programmatic callers still control `CoreCommandOptions.version`, while a
+  // child launched by a client keeps the identity that client expects.
+  const coreVersion = nodeRuntime.env.get("OPENSAC_CORE_VERSION") ?? version;
   const start =
-    runners.start ?? ((v: string) => runCoreCommand({ version: v }));
-  const stop = runners.stop ?? ((v: string) => stopCoreCommand({ version: v }));
+    runners.start ?? (() => runCoreCommand({ version: coreVersion }));
+  const stop =
+    runners.stop ?? (() => stopCoreCommand({ version: coreVersion }));
   const status =
-    runners.status ?? ((v: string) => statusCoreCommand({ version: v }));
+    runners.status ?? (() => statusCoreCommand({ version: coreVersion }));
   const launch =
-    runners.launch ?? ((v: string) => launchCoreCommand({ version: v }));
+    runners.launch ?? (() => launchCoreCommand({ version: coreVersion }));
   const restart =
-    runners.restart ?? ((v: string) => restartCoreCommand({ version: v }));
+    runners.restart ?? (() => restartCoreCommand({ version: coreVersion }));
   const pair =
     runners.pair ??
-    ((v: string, options: CorePairRunOptions) =>
+    ((_v: string, options: CorePairRunOptions) =>
       pairCoreCommand({
-        version: v,
+        version: coreVersion,
         ...(options.password === undefined
           ? {}
           : { password: options.password }),
       }));
-  const list = runners.list ?? ((v: string) => listCoreCommand({ version: v }));
+  const list =
+    runners.list ?? (() => listCoreCommand({ version: coreVersion }));
   const command = new Command()
     .description(
       "Run the shared OpenSAC Core host in the foreground (manage it with status, start, restart, stop, pair)",

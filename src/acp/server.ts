@@ -67,7 +67,7 @@ import { createAgentManager } from "../agentruntime/agent_manager.ts";
 import { attachSessionResources } from "../agentruntime/attach.ts";
 import {
   loadPluginsForHost,
-  PluginHost,
+  PluginLoader,
 } from "../agentruntime/plugin/bootstrap.ts";
 import {
   createSession,
@@ -791,7 +791,7 @@ export class AcpServer {
    * shared bootstrap the Core host uses, so a plugin behaves identically
    * through ACP, the TUI, and CLI print.
    */
-  pluginHost: PluginHost | null = null;
+  pluginHost: PluginLoader | null = null;
   /** Discovery/rejection diagnostics from the plugin bootstrap (P2). */
   pluginIssues: Array<{ id: string; reason: string }> = [];
   sessions = new Map<string, ACPSessionRuntime>();
@@ -2694,6 +2694,8 @@ export class AcpServer {
       }
       if (this.sessions.get(rt.id) === rt) this.sessions.delete(rt.id);
     }
+    await this.pluginHost?.shutdown();
+    this.pluginHost = null;
   }
 
   /**
@@ -3635,12 +3637,12 @@ export class AcpServer {
    * shared Runtime's, so ACP, the TUI, and CLI print see the same plugin set;
    * only the wire projection differs.
    */
-  async loadPlugins(): Promise<PluginHost> {
+  async loadPlugins(): Promise<PluginLoader> {
     if (this.pluginHost !== null) return this.pluginHost;
     if (this.settings === null) {
       // Without settings there is nothing to discover; an empty host keeps the
       // door present so session construction never special-cases it.
-      this.pluginHost = new PluginHost();
+      this.pluginHost = new PluginLoader();
       return this.pluginHost;
     }
     const { host } = await loadPluginsForHost({

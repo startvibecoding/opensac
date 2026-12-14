@@ -268,6 +268,18 @@ const bypassCases: Case[] = [
     want: "anonymous registry mutators were removed",
   },
   {
+    name: "second PluginHost lifecycle",
+    path: "src/agentruntime/plugin/another_host.ts",
+    src: "export class PluginHost {}\n",
+    want: "PluginHost is owned by src/plugin/",
+  },
+  {
+    name: "P2 loader creates a second Cordis Context",
+    path: "src/agentruntime/plugin/another_scope.ts",
+    src: 'import { Context } from "cordis";\nexport const ctx = new Context();\n',
+    want: "do not create a second Cordis Context",
+  },
+  {
     name: "non-literal dynamic import outside the plugin loader",
     path: "src/acp/new_adapter.ts",
     src: [

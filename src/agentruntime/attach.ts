@@ -17,7 +17,7 @@ import { AttachmentService } from "./input.ts";
 import { defaultInputPolicy, InputMaterializer } from "./input_materializer.ts";
 import { normalizeAdditionalDirectories } from "./session_directories.ts";
 import { SessionRuntime } from "./session_runtime.ts";
-import type { PluginHost } from "./plugin/plugin_host.ts";
+import type { PluginLoader } from "./plugin/plugin_loader.ts";
 import { installRegistryContributions } from "../tools/contribution.ts";
 import { type ProviderCatalog } from "./session_options.ts";
 import { resolveManagerSource } from "./session_source.ts";
@@ -51,7 +51,7 @@ export interface AttachedResources {
    * the adapter-provided registry through the same door as built-ins, and the
    * runtime keeps the host for hook nodes and run observers.
    */
-  pluginHost?: PluginHost | null;
+  pluginHost?: PluginLoader | null;
 }
 
 /**

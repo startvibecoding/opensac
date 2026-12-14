@@ -16,10 +16,11 @@
 |---|---|---|
 | `p1-hook-chain.md` | P1a | 工具钩子链与可逆注册的设计与等价性证明 |
 | `p1-plugin-host-cordis.md` | P1a-2 | Cordis PluginHost、公开插件 SDK 与 effect 生命周期 |
+| `p2-cordis-migration-bridge.md` | P2 | P2 包装载为 Cordis Fiber，贡献经 effect 撤销，删除自研 teardown 桥 |
 | `p1b-agent-manager-hook-chain.md` | P1b | agent_manager 装配点迁入同一条链（跨入口共门） |
 | `p1c-event-hub.md` | P1c | canonical 观察事件多播（只读总线与故障隔离） |
 | `p1d-contributions-dogfood.md` | P1d | 命名贡献门（browser/ACP 内置 dogfood）与守卫新规则 |
-| `p2a-plugin-loader.md` | P2a | 仓外装载：SDK 契约、PluginHost、trust 与 dynamic-import 守卫 |
+| `p2a-plugin-loader.md` | P2a | 仓外装载：SDK 契约、PluginLoader、trust 与 dynamic-import 守卫 |
 | `p2b-discovery-wiring.md` | P2b/c | 发现源三层叠加、`settings.json` `plugins` 段、贡献进 Runtime 的接线 |
 | `w1-vendored-primitives.md` | W1 | dsh token/primitives vendored 移植与还原断言 |
 | `w1.5-opensac-web-entry.md` | W1.5 | `opensac web`：WebUI 与 Core 同源伺服 |

@@ -14,7 +14,7 @@
 // The type lives beside `Registry` (its owner) so a tool package can declare a
 // contribution without depending on `src/agentruntime`; the Runtime re-exports
 // it from `agentruntime/registry.ts` as the door adapters and the future
-// PluginHost share.
+// PluginLoader share.
 
 import type { Registry } from "../tools/tool.ts";
 

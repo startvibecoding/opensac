@@ -12,6 +12,8 @@
 //
 // Cordis removes the contribution when the owning plugin fiber unloads, and
 // `PluginHost.dispose()` tears down every mounted plugin in reverse order.
+// The P2 package loader in `src/agentruntime/plugin/` mounts each accepted
+// package here, so package plugins and ordinary Cordis plugins share one root.
 
 import { Context, type Component, type Fiber } from "cordis";
 import {
@@ -22,12 +24,15 @@ import {
   type HookNode,
   HookScope,
 } from "../agentruntime/hook_chain.ts";
-import type { OpenSacHooksService } from "../../sdk/plugin/mod.ts";
+import {
+  OPEN_SAC_HOOKS_SERVICE,
+  type OpenSacHooksService,
+} from "../../sdk/plugin/mod.ts";
 
 export type { HookChainView, HookNode };
 
 /** Default Cordis service name for OpenSAC hook-chain contributions. */
-export const OPEN_SAC_HOOKS_SERVICE = "opensacHooks";
+export { OPEN_SAC_HOOKS_SERVICE };
 
 /** Services every OpenSAC plugin may inject, re-exported from the public SDK. */
 export type { OpenSacHooksService };

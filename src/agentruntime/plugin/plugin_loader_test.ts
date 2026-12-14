@@ -20,7 +20,7 @@ import {
   parsePluginManifest,
   PluginManifestError,
 } from "./manifest.ts";
-import { PluginHost } from "./plugin_host.ts";
+import { PluginLoader } from "./plugin_loader.ts";
 import { pluginEntryUrl, validatePluginModule } from "./loader.ts";
 import { test } from "#testing";
 
@@ -88,8 +88,8 @@ const FIXTURE_SOURCE = [
   "}",
 ].join("\n");
 
-function hostWithTrust(): PluginHost {
-  return new PluginHost({
+function hostWithTrust(): PluginLoader {
+  return new PluginLoader({
     isTrusted: () => true,
     onError: () => {},
   });
@@ -168,7 +168,7 @@ test("apiVersion outside the host range is rejected before import", async () => 
 test("an untrusted plugin is never imported", async () => {
   const fixture = writeFixture(FIXTURE_SOURCE);
   try {
-    const host = new PluginHost({ isTrusted: () => false });
+    const host = new PluginLoader({ isTrusted: () => false });
     const plugin = await host.load({
       id: PLUGIN_ID,
       dir: fixture.dir,
@@ -223,12 +223,71 @@ test("a fixture plugin contributes a tool the Runtime installs and revokes", asy
       "already registered",
     );
     // Releasing the plugin removes exactly its tool.
-    host.release(PLUGIN_ID);
+    await host.release(PLUGIN_ID);
     assert(registry.get("web_search") === undefined, "release must revoke");
     assertEquals(host.active().length, 0);
   } finally {
     delete (globalThis as Record<string, unknown>)["__pluginCalls"];
     nodeRuntime.removeSync(fixture.dir, { recursive: true });
+  }
+});
+
+test("reloading a plugin replaces its Cordis fiber and contributions", async () => {
+  const first = writeFixture(
+    [
+      "export function register(ctx) {",
+      "  ctx.tools.contribute({ id: 'search', tools: () => [{ name: () => 'old_tool' }] });",
+      "}",
+    ].join("\n"),
+  );
+  const second = writeFixture(
+    [
+      "export function register(ctx) {",
+      "  ctx.tools.contribute({ id: 'search', tools: () => [{ name: () => 'new_tool' }] });",
+      "}",
+    ].join("\n"),
+  );
+  try {
+    const host = hostWithTrust();
+    const manifest = parsePluginManifest({
+      id: PLUGIN_ID,
+      entry: "./plugin.ts",
+      apiVersion: 1,
+      contributes: ["tools"],
+    });
+    await host.load({
+      id: manifest.id,
+      dir: first.dir,
+      entry: first.entry,
+      manifest,
+      source: "project",
+    });
+    const oldRegistry = createRegistry(first.dir, undefined);
+    for (const contribution of host.toolContributions()) {
+      contribution.register(oldRegistry);
+    }
+    assert(oldRegistry.get("old_tool") !== undefined);
+
+    await host.load({
+      id: manifest.id,
+      dir: second.dir,
+      entry: second.entry,
+      manifest,
+      source: "project",
+    });
+    assert(
+      oldRegistry.get("old_tool") === undefined,
+      "reloading must revoke the previous fiber's tool",
+    );
+    const newRegistry = createRegistry(second.dir, undefined);
+    for (const contribution of host.toolContributions()) {
+      contribution.register(newRegistry);
+    }
+    assert(newRegistry.get("new_tool") !== undefined);
+    await host.shutdown();
+  } finally {
+    nodeRuntime.removeSync(first.dir, { recursive: true });
+    nodeRuntime.removeSync(second.dir, { recursive: true });
   }
 });
 
@@ -313,14 +372,18 @@ test("a plugin contributing to an undeclared hook point is rejected", async () =
 
 test("a plugin whose register throws is skipped and the host survives", async () => {
   const source = [
-    "export function register() {",
+    "export function register(ctx) {",
+    "  ctx.tools.contribute({",
+    "    id: 'partial',",
+    "    tools: () => [{ name: () => 'partial_tool' }],",
+    "  });",
     "  throw new Error('boom');",
     "}",
   ].join("\n");
   const fixture = writeFixture(source);
   try {
     const errors: string[] = [];
-    const host = new PluginHost({
+    const host = new PluginLoader({
       isTrusted: () => true,
       onError: (_id, err) => errors.push(String(err)),
     });
@@ -339,6 +402,11 @@ test("a plugin whose register throws is skipped and the host survives", async ()
     assertEquals(plugin.state, "rejected");
     assert(plugin.reason.includes("register failed"));
     assertEquals(errors.length, 1);
+    assertEquals(
+      host.toolContributions(),
+      [],
+      "Cordis must roll back contributions made before register threw",
+    );
     // A second, healthy plugin still loads after the failure.
     const healthy = writeFixture(FIXTURE_SOURCE);
     try {
@@ -421,11 +489,12 @@ test("plugin event observers receive the canonical stream", async () => {
       (globalThis as Record<string, unknown>)["__seen"],
       String(EVENT_TEXT_DELTA),
     );
-    host.shutdown();
+    await host.shutdown();
+    await host.shutdown();
     assertEquals(
       host.eventListeners().length,
       0,
-      "shutdown detaches observers",
+      "shutdown detaches observers and is idempotent",
     );
     delete (globalThis as Record<string, unknown>)["__seen"];
   } finally {

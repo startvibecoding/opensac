@@ -1376,7 +1376,10 @@ test("CoreClient reports a launcher failure once the adoption window closes", as
         new CoreLauncherError("Core child exited during startup (code 1)"),
       );
     const client = new CoreClient(
-      clientOptions(stateDir, { launcher, startTimeoutMs: 1500 }),
+      // Keep the startup deadline beyond the 2s launch-adoption grace so the
+      // assertion exercises launcher-failure classification, not baseline I/O
+      // timing under full-suite load.
+      clientOptions(stateDir, { launcher, startTimeoutMs: 5_000 }),
     );
 
     const error = await assertRejects(
@@ -1398,7 +1401,7 @@ test("CoreClient reports a launcher failure that is not an Error", async () => {
     // hides why startup stopped.
     const launcher: CoreLauncher = () => Promise.reject(undefined);
     const client = new CoreClient(
-      clientOptions(stateDir, { launcher, startTimeoutMs: 1500 }),
+      clientOptions(stateDir, { launcher, startTimeoutMs: 5_000 }),
     );
 
     const error = await assertRejects(
@@ -1406,6 +1409,24 @@ test("CoreClient reports a launcher failure that is not an Error", async () => {
       CoreStartupError,
     );
     assertEquals(error.message, "Core launcher failed");
+  });
+});
+
+test("CoreClient reports a synchronous launcher throw as a launcher failure", async () => {
+  await withStateDir(async (stateDir) => {
+    const launcher: CoreLauncher = () => {
+      throw new CoreLauncherError("Core child could not be started");
+    };
+    const client = new CoreClient(
+      clientOptions(stateDir, { launcher, startTimeoutMs: 5_000 }),
+    );
+
+    const error = await assertRejects(
+      () => client.ensureStarted(),
+      CoreStartupError,
+    );
+    assert(error.message.startsWith("Core launcher failed:"));
+    assert(error.cause instanceof CoreLauncherError);
   });
 });
 
@@ -1417,9 +1438,16 @@ test("late launch cleanup keeps a registration whose process is still alive", as
         releaseLauncher = resolve;
       });
     const client = new CoreClient(
-      clientOptions(stateDir, { launcher, startTimeoutMs: 20 }),
+      clientOptions(stateDir, { launcher, startTimeoutMs: 500 }),
     );
-    await assertRejects(() => client.ensureStarted(), CoreStartupError);
+    const error = await assertRejects(
+      () => client.ensureStarted(),
+      CoreStartupError,
+    );
+    assertEquals(
+      error.message,
+      "Core did not become ready before the startup deadline",
+    );
 
     // A peer Core published its registration while our startup failed. Its
     // endpoint does not answer this probe, but its process is alive, so the

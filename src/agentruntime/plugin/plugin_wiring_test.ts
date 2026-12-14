@@ -32,7 +32,7 @@ import {
   createAgentManager,
 } from "../agent_manager.ts";
 import { parsePluginManifest } from "./manifest.ts";
-import { PluginHost } from "./plugin_host.ts";
+import { PluginLoader } from "./plugin_loader.ts";
 import { test } from "#testing";
 
 const PLUGIN_ID = "acme.search";
@@ -87,7 +87,7 @@ async function loadedHost(
   source: string,
   contributes: string[],
   hooks?: string[],
-): Promise<{ host: PluginHost; dir: string }> {
+): Promise<{ host: PluginLoader; dir: string }> {
   const built = fixture(source);
   const manifest = parsePluginManifest({
     id: PLUGIN_ID,
@@ -96,7 +96,7 @@ async function loadedHost(
     contributes,
     ...(hooks === undefined ? {} : { hooks }),
   });
-  const host = new PluginHost({ isTrusted: () => true });
+  const host = new PluginLoader({ isTrusted: () => true });
   const plugin = await host.load({
     id: manifest.id,
     dir: built.dir,
@@ -131,7 +131,7 @@ test("a plugin tool reaches the runtime registry through the contribution door",
     });
     assertEquals((result as { text: string } | undefined)?.text, "results");
     // Releasing the plugin revokes exactly its tool.
-    host.release(PLUGIN_ID);
+    await host.release(PLUGIN_ID);
     scope.release();
     assert(registry.get("web_search") === undefined, "release must revoke");
   } finally {
@@ -245,7 +245,7 @@ test("the AgentManager path installs the plugin hook node after the kernel gate"
     );
   } finally {
     closeDatabases();
-    host.shutdown();
+    await host.shutdown();
     nodeRuntime.removeSync(dir, { recursive: true });
     nodeRuntime.removeSync(workDir, { recursive: true });
     nodeRuntime.removeSync(sessionDir, { recursive: true });
@@ -274,7 +274,7 @@ test("a plugin observer receives a run's canonical events", async () => {
       String(EVENT_TEXT_DELTA),
     );
     // Releasing the plugin detaches its observer from the hub.
-    host.release(PLUGIN_ID);
+    await host.release(PLUGIN_ID);
     delete (globalThis as Record<string, unknown>)["__wireSeen"];
     runtime.observeAgentEvent({
       type: EVENT_TEXT_DELTA,
@@ -287,6 +287,59 @@ test("a plugin observer receives a run's canonical events", async () => {
     );
   } finally {
     delete (globalThis as Record<string, unknown>)["__wireSeen"];
+    nodeRuntime.removeSync(dir, { recursive: true });
+  }
+});
+
+test("a plugin observer stays attached to every run hub until release", async () => {
+  const source = [
+    "export function register(ctx) {",
+    "  ctx.events.subscribe((event) => {",
+    "    globalThis.__multiHub = String(event.type);",
+    "  });",
+    "}",
+  ].join("\n");
+  const { host, dir } = await loadedHost(source, ["events"]);
+  const first = new ExecutionRuntime();
+  const second = new ExecutionRuntime();
+  try {
+    host.attachObservers(first.observerHub);
+    host.attachObservers(second.observerHub);
+    first.observeAgentEvent({
+      type: EVENT_TEXT_DELTA,
+      textDelta: "one",
+    } as never);
+    assertEquals(
+      (globalThis as Record<string, unknown>)["__multiHub"],
+      String(EVENT_TEXT_DELTA),
+    );
+    delete (globalThis as Record<string, unknown>)["__multiHub"];
+    second.observeAgentEvent({
+      type: EVENT_TEXT_DELTA,
+      textDelta: "two",
+    } as never);
+    assertEquals(
+      (globalThis as Record<string, unknown>)["__multiHub"],
+      String(EVENT_TEXT_DELTA),
+      "attaching a second run must not overwrite the first detach handle",
+    );
+    await host.release(PLUGIN_ID);
+    delete (globalThis as Record<string, unknown>)["__multiHub"];
+    first.observeAgentEvent({
+      type: EVENT_TEXT_DELTA,
+      textDelta: "three",
+    } as never);
+    second.observeAgentEvent({
+      type: EVENT_TEXT_DELTA,
+      textDelta: "four",
+    } as never);
+    assertEquals(
+      (globalThis as Record<string, unknown>)["__multiHub"],
+      undefined,
+    );
+  } finally {
+    delete (globalThis as Record<string, unknown>)["__multiHub"];
+    await host.shutdown();
     nodeRuntime.removeSync(dir, { recursive: true });
   }
 });

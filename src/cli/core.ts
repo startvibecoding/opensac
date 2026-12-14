@@ -1788,12 +1788,12 @@ function resolveVersion(
   deps: CoreCommandDependencies,
 ): string {
   const version =
-    // A launcher sets `OPENSAC_CORE_VERSION` to pin the child Core to the
-    // version its client expects, so it wins over the CLI's app-version
-    // default.
-    nodeRuntime.env.get("OPENSAC_CORE_VERSION") ??
+    // An explicit programmatic option wins. Otherwise a launcher's
+    // `OPENSAC_CORE_VERSION` pins the child Core to the version its client
+    // expects, ahead of the CLI's app-version fallback.
     options.version ??
     deps.version ??
+    nodeRuntime.env.get("OPENSAC_CORE_VERSION") ??
     currentVersion();
   if (typeof version !== "string" || version.trim() === "") {
     throw new TypeError("Core command version must be a non-empty string");

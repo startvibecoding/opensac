@@ -1,5 +1,5 @@
 // The one place a host start turns discovered plugin packages into a live
-// PluginHost (P2).
+// PluginLoader (P2).
 //
 // Both runtime owners — the shared Core host (`opensac core`, which serves the
 // TUI and CLI print projections) and the ACP bridge (`opensac acp`) — call this
@@ -13,10 +13,10 @@
 
 import type { Settings } from "../../config/settings.ts";
 import { discoverPlugins, type PluginDiscoveryIssue } from "./discovery.ts";
-import { PluginHost, type LoadedPlugin } from "./plugin_host.ts";
+import { PluginLoader, type LoadedPlugin } from "./plugin_loader.ts";
 import { resolvePluginGuardPolicy } from "./guard.ts";
 
-export { PluginHost };
+export { PluginLoader };
 export type { LoadedPlugin };
 
 /** What a host start needs to load plugins. */
@@ -31,7 +31,7 @@ export interface PluginBootstrapInput {
 
 /** The result of one plugin bootstrap. */
 export interface PluginBootstrapResult {
-  host: PluginHost;
+  host: PluginLoader;
   /** Discovery issues plus rejected plugins, in report order. */
   issues: Array<PluginDiscoveryIssue | LoadedPlugin>;
   /** The plugins that loaded successfully. */
@@ -46,7 +46,7 @@ export interface PluginBootstrapResult {
 export async function loadPluginsForHost(
   input: PluginBootstrapInput,
 ): Promise<PluginBootstrapResult> {
-  const host = new PluginHost({
+  const host = new PluginLoader({
     ...(input.isTrusted === undefined ? {} : { isTrusted: input.isTrusted }),
     // The §6.5 guards are host policy resolved once from settings, so every
     // entry point enforces the same budget and the same size caps.

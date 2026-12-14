@@ -1138,9 +1138,25 @@ export class CoreClient {
       }
 
       const baseline = await this.#readLaunchBaseline();
-      const launchPromise = Promise.resolve().then(() =>
-        this.#launcher(controller.signal),
-      );
+      // The baseline read is asynchronous too. Never start a child after the
+      // startup deadline: its rejection handler cannot run before the polling
+      // loop's first synchronous deadline check, which would hide the launcher
+      // failure behind a generic timeout.
+      if (Date.now() >= deadline) {
+        throw new CoreStartupError(
+          "Core startup deadline elapsed before launch",
+          discovery,
+          this.#startTimeoutMs,
+        );
+      }
+      // Invoke the launcher synchronously and observe a synchronous throw just
+      // like a rejected promise.
+      let launchPromise: Promise<void>;
+      try {
+        launchPromise = Promise.resolve(this.#launcher(controller.signal));
+      } catch (error) {
+        launchPromise = Promise.reject(error);
+      }
       // A launcher may represent a long-lived child rather than a one-shot
       // spawn operation, so its completion is never awaited here. A rejection
       // is remembered instead of failing startup on the spot: a child that
@@ -1278,8 +1294,8 @@ export class CoreClient {
               error,
               (cause) =>
                 new CoreStartupError(
-                  controller.signal.aborted
-                    ? "Core startup was cancelled while waiting for readiness"
+                  deadlineElapsed
+                    ? "Core did not become ready before the startup deadline"
                     : "Core startup polling failed",
                   discovery,
                   this.#startTimeoutMs,

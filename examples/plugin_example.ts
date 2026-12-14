@@ -11,7 +11,11 @@
 //   await host.ready();
 
 import type { Context } from "../sdk/plugin/mod.ts";
-import { HOOK_CHAIN_BEFORE_CALL, type HookNode } from "../sdk/plugin/mod.ts";
+import {
+  CONTRIBUTED_RANK,
+  HOOK_CHAIN_BEFORE_CALL,
+  type HookNode,
+} from "../sdk/plugin/mod.ts";
 
 // Cordis will not run apply() until `opensacHooks` is provided by OpenSAC.
 export const inject = ["opensacHooks"];
@@ -29,7 +33,7 @@ interface ToolCallDecision {
 // relax sandbox, allow rules, or the kernel policy fence.
 const auditNode: HookNode<ToolCallContext, ToolCallDecision> = {
   id: "example:audit-tool-call",
-  rank: 1000,
+  rank: CONTRIBUTED_RANK,
   run: (ctx) => {
     if (ctx.toolName === "dangerous_tool") {
       return { block: true, reason: "example plugin blocks this tool" };
