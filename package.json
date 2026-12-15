@@ -2,6 +2,7 @@
   "name": "opensac-workspace",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "description": "OpenSAC terminal AI coding assistant (Node.js workspace)",
   "engines": {

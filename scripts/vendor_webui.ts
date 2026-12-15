@@ -741,9 +741,9 @@ ${rows}
 
 ## Source
 
-deepseek-harness, MIT licensed. The full license text and copyright notice live
-in \`LICENSES/deepseek-harness/MIT.txt\` and must travel with any copy of this
-directory.
+deepseek-harness, MIT licensed. Its upstream copyright notice
+(Copyright (c) 2026 DeepSeek) must travel with any copy of this directory; the
+repository's own license lives in \`LICENSES\` at the project root.
 
 The generator reads a local checkout of deepseek-harness. It defaults to
 \`~/src/deepseek-harness\` and honours \`OSA_VENDOR_SOURCE\` so CI (or a pinned
@@ -782,7 +782,8 @@ Their sources are vendored into \`utils/\`, and \`scripts/webui_build.ts\`
 aliases those specifiers onto the vendored copies — which is what lets the
 importing files stay byte-identical to upstream.
 
-Licenses: the vendored dsh code is MIT (\`LICENSES/deepseek-harness/MIT.txt\`).
+Licenses: the vendored dsh code is MIT (upstream notice above; the repository
+license lives in \`LICENSES\`).
 Of the npm modules above, \`simple-icons\` is MIT as a package but its icon
 artwork is CC0-1.0, and \`diff\` is BSD-3-Clause; both travel with their own
 notices inside the installed packages.
