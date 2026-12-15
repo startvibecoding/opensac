@@ -4,6 +4,7 @@
 
 import { Node, NodeType } from "./node.ts";
 import { defaultOption, parse as parseDoc } from "./parser.ts";
+import { measureClusters } from "./width.ts";
 
 // ── ANSI Escape Codes ───────────────────────────────────────────────────────
 
@@ -184,58 +185,83 @@ export function parseANSI(s: string): AnsiSegment[] {
 
 /** Returns the terminal display width of a string, ignoring ANSI escapes. */
 export function visualWidth(s: string): number {
+  if (s === "") return 0;
+  if (s.indexOf("\x1b") === -1) return plainWidth(s);
   let w = 0;
-  let inEsc = false;
-  for (const r of s) {
-    if (r === "\x1b") {
-      inEsc = true;
-      continue;
-    }
-    if (inEsc) {
-      if (/[a-zA-Z]/.test(r)) inEsc = false;
-      continue;
-    }
-    w += runeVisualWidth(r);
+  for (const seg of parseANSI(s)) {
+    if (seg.visible) w += plainWidth(seg.text);
   }
   return w;
 }
 
-function runeVisualWidth(ch: string): number {
-  if (ch === "") return 0;
-  const r = ch.codePointAt(0)!;
-  if (r === 0) return 0;
-  if (r < 32 || (r >= 0x7f && r < 0xa0)) return 0;
-  if (isCombiningRune(r)) return 0;
-  if (isWideRune(r)) return 2;
-  return 1;
+/**
+ * Cell width of escape-free text. Printable ASCII never combines and never
+ * straddles a cell, so the common case is a length count; everything else is
+ * measured per grapheme cluster.
+ */
+function plainWidth(text: string): number {
+  let ascii = true;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (c < 0x20 || c > 0x7e) {
+      ascii = false;
+      break;
+    }
+  }
+  if (ascii) return text.length;
+  let w = 0;
+  for (const [, cw] of measureClusters(text)) w += cw;
+  return w;
 }
 
-function isCombiningRune(r: number): boolean {
-  return (
-    (r >= 0x0300 && r <= 0x036f) ||
-    (r >= 0x1ab0 && r <= 0x1aff) ||
-    (r >= 0x1dc0 && r <= 0x1dff) ||
-    (r >= 0x20d0 && r <= 0x20ff) ||
-    (r >= 0xfe00 && r <= 0xfe0f) ||
-    (r >= 0xfe20 && r <= 0xfe2f)
-  );
+/** True when a cluster carries no cells but is not a newline or a space. */
+function isBlankCluster(cluster: string): boolean {
+  return cluster === " " || cluster === "\t";
 }
 
-function isWideRune(r: number): boolean {
-  return (
-    (r >= 0x1100 && r <= 0x115f) ||
-    (r >= 0x2329 && r <= 0x232a) ||
-    (r >= 0x2e80 && r <= 0xa4cf) ||
-    (r >= 0xac00 && r <= 0xd7a3) ||
-    (r >= 0xf900 && r <= 0xfaff) ||
-    (r >= 0xfe10 && r <= 0xfe19) ||
-    (r >= 0xfe30 && r <= 0xfe6f) ||
-    (r >= 0xff00 && r <= 0xff60) ||
-    (r >= 0xffe0 && r <= 0xffe6) ||
-    (r >= 0x1f300 && r <= 0x1f64f) ||
-    (r >= 0x1f900 && r <= 0x1f9ff) ||
-    (r >= 0x20000 && r <= 0x3fffd)
-  );
+/**
+ * Re-applies `style` after every SGR reset inside already-rendered text.
+ *
+ * A block-level wrapper (quote body, table header cell) writes its style around
+ * text a nested renderer already produced; that nested text ends its own inline
+ * spans with a reset, which would otherwise drop the block style for the rest
+ * of the line.
+ */
+function restyleAfterResets(text: string, style: string): string {
+  if (style === "" || !text.includes(ansiReset)) return text;
+  let out = "";
+  let i = 0;
+  for (;;) {
+    const at = text.indexOf(ansiReset, i);
+    if (at < 0) {
+      out += text.slice(i);
+      return out;
+    }
+    out += text.slice(i, at + ansiReset.length) + style;
+    i = at + ansiReset.length;
+  }
+}
+
+/**
+ * Ends one output row: drops trailing spaces, and closes any style the row
+ * still has open so it cannot bleed into the next row.
+ *
+ * The open state is derived from the row itself rather than from the wrapper's
+ * running state, which has already consumed escapes belonging to the row after
+ * this one. No newline is appended.
+ */
+function terminateLine(line: string): string {
+  if (line.indexOf("\x1b") === -1) return line;
+  let open = false;
+  for (const seg of parseANSI(line)) {
+    if (seg.visible) continue;
+    if (seg.text === ansiReset) open = false;
+    else if (/^\x1b\[[0-9;]*m$/.test(seg.text)) open = true;
+  }
+  if (!open) return line;
+  let end = line.length;
+  while (end > 0 && line[end - 1] === " ") end--;
+  return line.slice(0, end) + ansiReset + line.slice(end);
 }
 
 /** Removes all ANSI escape sequences from a string. */
@@ -289,7 +315,10 @@ export function wrapANSI(
   let lineHasContent = false;
 
   const flushLine = (startStyles: string, extraLines = lineSpacing) => {
-    out += line + "\n";
+    // Close every row that still carries an open style. A row left styled
+    // bleeds its colour into whatever Ink prints next — the next wrapped row,
+    // the following transcript row, or the panel that opens later.
+    out += terminateLine(line) + "\n";
     for (let i = 0; i < extraLines; i++) out += "\n";
     line = "";
     col = 0;
@@ -352,13 +381,13 @@ export function wrapANSI(
       else activeStyles += seg.text;
       continue;
     }
-    for (const ch of seg.text) {
-      if (ch === "\n") {
+    for (const [cluster, chW] of measureClusters(seg.text)) {
+      if (cluster === "\n") {
         // A literal newline ends the row without extra line spacing, which is
         // what multi-line table cells and `<br>` rely on.
         flushWord();
         flushLine(activeStyles, 0);
-      } else if (ch === " " || ch === "\t") {
+      } else if (isBlankCluster(cluster)) {
         flushWord();
         // Tabs are normalized to a single space so width math matches output.
         if (col + 1 > availWidth && lineHasContent) {
@@ -370,13 +399,13 @@ export function wrapANSI(
         }
       } else {
         beginWord();
-        word += ch;
-        wordCol += runeVisualWidth(ch);
+        word += cluster;
+        wordCol += chW;
       }
     }
   }
   flushWord();
-  out += line;
+  out += terminateLine(line);
   return out;
 }
 
@@ -416,12 +445,11 @@ function splitStyledWord(
       else styles += seg.text;
       continue;
     }
-    for (const ch of seg.text) {
-      const chW = runeVisualWidth(ch);
+    for (const [cluster, chW] of measureClusters(seg.text)) {
       // A single wide cell can legitimately exceed availWidth (availWidth 1);
       // never split before the first cell, or the chunk loop makes no progress.
       if (width > 0 && width + chW > availWidth) push();
-      text += ch;
+      text += cluster;
       width += chW;
     }
   }
@@ -438,7 +466,7 @@ function hardWrapANSI(text: string, maxWidth: number): string[] {
   let activeStyles = "";
 
   const flushLine = () => {
-    lines.push(line);
+    lines.push(terminateLine(line));
     line = "";
     col = 0;
     if (activeStyles !== "") line += activeStyles;
@@ -451,14 +479,15 @@ function hardWrapANSI(text: string, maxWidth: number): string[] {
       else activeStyles += seg.text;
       continue;
     }
-    for (const ch of seg.text) {
-      const chW = runeVisualWidth(ch);
+    for (const [cluster, chW] of measureClusters(seg.text)) {
       if (col > 0 && col + chW > maxWidth) flushLine();
-      line += ch;
+      line += cluster;
       col += chW;
     }
   }
-  if (line.length > 0 || lines.length === 0) lines.push(line);
+  if (line.length > 0 || lines.length === 0) {
+    lines.push(terminateLine(line));
+  }
   return lines;
 }
 
@@ -470,15 +499,15 @@ function expandTabs(s: string, tabWidth: number): string {
   if (!s.includes("\t")) return s;
   let out = "";
   let col = 0;
-  for (const r of s) {
-    if (r === "\t") {
+  for (const [cluster, cw] of measureClusters(s)) {
+    if (cluster === "\t") {
       const n = tabWidth - (col % tabWidth);
       out += " ".repeat(n);
       col += n;
       continue;
     }
-    out += r;
-    col += runeVisualWidth(r);
+    out += cluster;
+    col += cw;
   }
   return out;
 }
@@ -575,21 +604,24 @@ export class Renderer {
         this.#renderInlineContent(n);
         this.#popStyle();
         this.#buf += " ";
-        this.#buf += this.theme.linkURL;
+        // The URL runs inside the style stack too: a bare style followed by a
+        // reset would drop every enclosing span (bold, quote, heading) for the
+        // rest of the line.
+        this.#pushStyle(this.theme.linkURL);
         this.#buf += "(" + n.url + ")";
-        this.#buf += ansiReset;
+        this.#popStyle();
         break;
       case NodeType.Image: {
         let alt = "";
         if (n.children.length > 0) alt = n.children[0].textContent();
-        this.#buf += this.theme.code;
+        this.#pushStyle(this.theme.code);
         this.#buf += "🖼 " + alt;
-        this.#buf += ansiReset;
+        this.#popStyle();
         if (n.url !== "") {
           this.#buf += " ";
-          this.#buf += this.theme.linkURL;
+          this.#pushStyle(this.theme.linkURL);
           this.#buf += "(" + n.url + ")";
-          this.#buf += ansiReset;
+          this.#popStyle();
         }
         break;
       }
@@ -599,9 +631,9 @@ export class Renderer {
         this.#popStyle();
         break;
       case NodeType.Autolink:
-        this.#buf += this.theme.link;
+        this.#pushStyle(this.theme.link);
         this.#buf += n.url;
-        this.#buf += ansiReset;
+        this.#popStyle();
         break;
       case NodeType.SoftBreak:
         this.#buf += "\n";
@@ -636,13 +668,14 @@ export class Renderer {
 
   #renderHeading(n: Node): void {
     const prefix = "#".repeat(n.level) + " ";
-    const style = this.#getHeadingStyle(n.level);
     const oldBuf = this.#buf;
     this.#buf = "";
-    this.#buf += style;
+    // Pushed, not written raw: a nested inline span ends with a reset, which
+    // would otherwise drop the heading style for the rest of the heading.
+    this.#pushStyle(this.#getHeadingStyle(n.level));
     this.#buf += prefix;
     this.#renderInlineContent(n);
-    this.#buf += ansiReset;
+    this.#popStyle();
     const tmp = this.#buf;
     this.#buf = oldBuf;
     const wrapped = wrapANSI(tmp, this.width, "", this.theme.lineSpacing);
@@ -711,7 +744,13 @@ export class Renderer {
 
     for (const line of content.split("\n")) {
       this.#buf += this.theme.blockQuoteBar + bar;
-      this.#buf += this.theme.blockQuote + line + ansiReset + "\n";
+      // The quote body already carries the inner spans' resets, so the quote
+      // style has to be re-applied after each of them.
+      this.#buf +=
+        this.theme.blockQuote +
+        restyleAfterResets(line, this.theme.blockQuote) +
+        ansiReset +
+        "\n";
     }
     this.#buf += "\n";
   }
@@ -753,20 +792,25 @@ export class Renderer {
       marker = "• ";
     }
 
+    // Continuation rows hang under the first character of the item text, so the
+    // wrap width and the continuation indent both measure the prefix actually
+    // emitted above — a task item prints a checkbox, not the bullet.
+    let prefix = indent;
     if (n.isTaskItem) {
       if (n.checked) {
-        this.#buf += indent + this.theme.taskChecked + "☑ " + ansiReset;
+        prefix += this.theme.taskChecked + "☑ " + ansiReset;
       } else {
-        this.#buf += indent + this.theme.taskUnchecked + "☐ " + ansiReset;
+        prefix += this.theme.taskUnchecked + "☐ " + ansiReset;
       }
     } else if (isOrdered) {
-      this.#buf += indent + this.theme.listNumber + marker + ansiReset;
+      prefix += this.theme.listNumber + marker + ansiReset;
     } else {
-      this.#buf += indent + this.theme.listBullet + marker + ansiReset;
+      prefix += this.theme.listBullet + marker + ansiReset;
     }
+    this.#buf += prefix;
 
-    const markerW = visualWidth(indent) + visualWidth(marker);
-    const contIndent = indent + " ".repeat(visualWidth(marker));
+    const prefixW = visualWidth(prefix);
+    const contIndent = " ".repeat(prefixW);
 
     for (const child of n.children) {
       if (child.type === NodeType.Paragraph) {
@@ -778,7 +822,7 @@ export class Renderer {
 
         const wrapped = wrapANSI(
           tmp,
-          this.width - markerW,
+          this.width - prefixW,
           "",
           this.theme.lineSpacing,
         );
@@ -888,7 +932,13 @@ export class Renderer {
           }
           const padding = " ".repeat(leftPad) + text + " ".repeat(rightPad + 1);
           if (isHeader) {
-            this.#buf += this.theme.tableHeaderText + " " + padding + ansiReset;
+            // The cell text already ends its own inline spans with a reset, so
+            // the header style is re-applied after each of them.
+            this.#buf +=
+              this.theme.tableHeaderText +
+              " " +
+              restyleAfterResets(padding, this.theme.tableHeaderText) +
+              ansiReset;
           } else {
             this.#buf += " " + padding + ansiReset;
           }

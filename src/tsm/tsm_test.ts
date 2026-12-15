@@ -6,6 +6,7 @@
 // wrapped lines and normalizes escapes by code point rather than byte.
 
 import { assert, assertEquals } from "../compat/assert.ts";
+import stringWidth from "string-width";
 import {
   computeIDs,
   createStream,
@@ -213,9 +214,11 @@ test("empty and blank input", () => {
 
 test("render heading golden", () => {
   const out = gsmRender("# Hello **world**", 30);
+  // The heading style is re-opened after the bold span's reset; without it the
+  // heading lost its colour for everything following the span.
   assertEquals(
     out.replaceAll("\x1b", "\\e"),
-    "\\e[1m\\e[96m# Hello \\e[1mworld\\e[0m\\e[0m\n\n",
+    "\\e[1m\\e[96m# Hello \\e[1mworld\\e[0m\\e[1m\\e[96m\\e[0m\n\n",
   );
   assertEquals(stripANSI(out), "# Hello world\n\n");
 });
@@ -362,6 +365,147 @@ test("wrapANSI re-opens the style state at each continuation line", () => {
       /\b(words|must|stay|bold|across|the|wrap)\b/.test(stripANSI(line)) &&
       !stripANSI(line).startsWith("plain");
     if (isMidSpan) assert(line.includes("\x1b[1m"), JSON.stringify(line));
+  }
+});
+
+// ── Terminal style state ────────────────────────────────────────────────────
+
+/**
+ * Replays the SGR sequences of a rendered string the way a terminal would and
+ * returns the style attributes still active after each line. Anything non-empty
+ * means that line bleeds into whatever is printed next.
+ */
+function openStyleAfterEachLine(out: string): string[][] {
+  let open = new Set<string>();
+  const result: string[][] = [];
+  for (const line of out.split("\n")) {
+    for (const m of line.matchAll(/\x1b\[([0-9;]*)m/g)) {
+      const body = m[1];
+      if (body === "" || body === "0") open = new Set();
+      else for (const attr of body.split(";")) open.add(attr);
+    }
+    result.push([...open]);
+  }
+  return result;
+}
+
+test("no rendered row leaves a style open", () => {
+  const sources = [
+    "hello `xx` world",
+    "# Heading `code` and **bold** tail",
+    "> quote `code` and **bold** tail",
+    "| `h1` | h2 |\n|---|---|\n| a | b |",
+    "`aaaa bbbb cccc dddd eeee ffff gggg` tail",
+    "para with **bold that wraps across many lines to force a mid-style break** tail",
+    "- item `code` that is long enough to wrap onto a continuation row",
+    "[link `c`](http://x) tail",
+  ];
+  for (const src of sources) {
+    for (const width of [20, 40]) {
+      for (const [label, out] of [
+        ["full", gsmRender(src, width)],
+        ["stream", gsmRender(src, width, defaultTheme())],
+      ] as const) {
+        openStyleAfterEachLine(out).forEach((open, i) => {
+          assertEquals(
+            open,
+            [],
+            `${label} width ${width} ${JSON.stringify(src)} line ${i} leaves {${open.join(",")}} open`,
+          );
+        });
+      }
+    }
+  }
+});
+
+test("a block style survives a nested inline span", () => {
+  // The heading/quote/table-header style must still apply to the text after an
+  // inline span closed; the span's reset used to drop it for the rest of the row.
+  const heading = gsmRender("# H `c` tail", 40);
+  assert(
+    heading.includes("\x1b[0m\x1b[1m\x1b[96m tail"),
+    `heading style not re-opened: ${JSON.stringify(heading)}`,
+  );
+  const quote = gsmRender("> q `c` tail", 40);
+  assert(
+    quote.includes("\x1b[0m\x1b[3m\x1b[90m tail"),
+    `quote style not re-opened: ${JSON.stringify(quote)}`,
+  );
+  const header = gsmRender("| `h1` | h2 |\n|---|---|\n| a | b |", 40);
+  assert(
+    header.includes("\x1b[0m\x1b[1m\x1b[97m  "),
+    `table header style not re-opened: ${JSON.stringify(header)}`,
+  );
+});
+
+test("a link URL does not drop the enclosing span", () => {
+  const out = gsmRender("**bold [l](http://x) tail** after", 60);
+  assert(
+    out.includes("\x1b[0m\x1b[1m tail"),
+    `enclosing bold lost after link: ${JSON.stringify(out)}`,
+  );
+});
+
+// ── Width model ─────────────────────────────────────────────────────────────
+
+test("visualWidth agrees with the terminal's own measurement", () => {
+  // The TUI hands rendered rows to Ink, which re-wraps any row it measures as
+  // too wide. tsm must therefore never measure a row narrower than Ink does.
+  const samples = [
+    "abc",
+    "日本",
+    "a🎉",
+    "☑ ☐ • │ ─ ┌ ┼",
+    "⚠ warning ✔ ok ▶ go ▪ dot",
+    "★ ☆ ● ○ ■ □ ▪ ▸ ❯ ↳ → …",
+    "© ® ™ ℹ ↔ ↕",
+    "1️⃣ #️⃣ *️⃣ 🇨🇳 👨‍💻 🖼️ 👍🏽 ❤️",
+    "混合 mixed `行内代码` 混排 1234567890",
+    "e\u0301 a\u200db",
+  ];
+  for (const s of samples) {
+    assertEquals(
+      visualWidth(s) >= stringWidth(s),
+      true,
+      `under-count for ${JSON.stringify(s)}: tsm=${visualWidth(s)} ink=${stringWidth(s)}`,
+    );
+  }
+});
+
+test("emoji and wide rows never exceed the render width", () => {
+  const sources = [
+    "☑ ☑ ☑ ☑ ☑ ☑ ☑ ☑ ☑ ☑ ☑ ☑",
+    "> quote `code` with ⚠ warning ✔ ok ▶ go ▪ dot",
+    "emoji 🎉 in `code` and 🚀 text that keeps going",
+    "★ ☆ ● ○ ■ □ ▪ ▸ ❯ ↳ → …",
+  ];
+  for (const src of sources) {
+    for (const width of [20, 30, 40, 60]) {
+      for (const line of gsmRender(src, width).split("\n")) {
+        assert(
+          visualWidth(line) <= width,
+          `too wide at ${width}: ${JSON.stringify(line)}`,
+        );
+      }
+    }
+  }
+});
+
+test("task list continuations hang under the checkbox", () => {
+  const out = stripANSI(
+    gsmRender("- [x] a task item long enough to wrap onto a second row", 20, {
+      ...defaultTheme(),
+      lineSpacing: 0,
+    }),
+  );
+  const lines = out.split("\n").filter((l) => l !== "");
+  assert(lines.length > 1, out);
+  for (const line of lines.slice(1)) {
+    assertEquals(
+      line.slice(0, 2),
+      "  ",
+      `continuation misaligned: ${JSON.stringify(line)}`,
+    );
   }
 });
 
