@@ -76,6 +76,13 @@ export class ProviderAdapter implements PublicProvider {
       ...(params.titleEnabled === undefined
         ? {}
         : { titleEnabled: params.titleEnabled }),
+      ...(params.stopSequences === undefined
+        ? {}
+        : { stopSequences: [...params.stopSequences] }),
+      ...(params.userId === undefined ? {} : { userId: params.userId }),
+      ...(params.safetyCheck === undefined
+        ? {}
+        : { safetyCheck: params.safetyCheck }),
     };
     for await (const ev of this.inner.chat(internalParams)) {
       yield streamEventToPublic(ev);
@@ -214,6 +221,7 @@ function usageToPublic(u: InternalUsage): PublicUsage {
       cacheWrite: u.cost.cacheWrite,
       total: u.cost.total,
     },
+    serverToolUse: u.serverToolUse,
   };
 }
 
@@ -269,6 +277,9 @@ function contentBlockToInternal(cb: PublicContentBlock): InternalContentBlock {
   if (cb.text !== undefined) out.text = cb.text;
   if (cb.thinking !== undefined) out.thinking = cb.thinking;
   if (cb.signature !== undefined) out.signature = cb.signature;
+  if (cb.data !== undefined) out.data = cb.data;
+  if (cb.toolName !== undefined) out.toolName = cb.toolName;
+  if (cb.raw !== undefined) out.raw = decodeArguments(cb.raw);
   if (cb.image !== undefined) {
     out.image = {
       data: cb.image.data ?? "",
@@ -329,6 +340,7 @@ function toolDefinitionToInternal(
     provider: t.provider,
     providerType: t.providerType,
     model: t.model,
+    deferLoading: t.deferLoading,
   };
 }
 

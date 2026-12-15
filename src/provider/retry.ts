@@ -85,8 +85,37 @@ export function isRetryable(err: unknown, statusCode: number): boolean {
   // truncation path owns recovery, so the generic classifier must not replay it.
   if (isContextOverflowError(err)) return false;
 
+  // A provider-reported wait-for-generation-start timeout before any visible
+  // output is retryable. It is retried by the default path below.
+  // A deterministic request-shape rejection is not retryable: the identical
+  // request cannot succeed.
+  if (statusCode >= 400 && statusCode < 600) {
+    if (isDeterministicProviderRequestError(err)) return false;
+    return true;
+  }
+
   // Everything else is retried within the caller's bounded budget.
   return true;
+}
+
+/**
+ * Identifies request-shape failures that repeat identically on every attempt.
+ * DeepSeek's Responses API returns these as HTTP 400 when a tool name or tool
+ * combination is invalid.
+ */
+function isDeterministicProviderRequestError(err: unknown): boolean {
+  if (err == null) return false;
+  const message = errorChainText(err).toLowerCase();
+  for (const fragment of [
+    "is reserved when",
+    "can only be declared once",
+    "cannot be used together with",
+    "cannot be forced",
+    "must have `file_id`",
+  ]) {
+    if (message.includes(fragment)) return true;
+  }
+  return false;
 }
 
 /**

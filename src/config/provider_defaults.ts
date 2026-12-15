@@ -262,13 +262,13 @@ export const defaultProviderConfigs: Record<string, ProviderConfig> = {
     api: "openai-responses",
     models: [
       {
-        id: "deepseek-v4-flash",
-        name: "DeepSeek V4 Flash",
+        id: "deepseek-flash",
+        name: "DeepSeek Flash",
         reasoning: true,
         contextWindow: 1000000,
         maxTokens: 384000,
         cost: { input: 0.14, output: 0.28, cacheRead: 0.0028 },
-        input: ["text"],
+        input: ["text", "image"],
       },
       {
         id: "deepseek-v4-pro",
@@ -278,13 +278,6 @@ export const defaultProviderConfigs: Record<string, ProviderConfig> = {
         maxTokens: 384000,
         cost: { input: 0.435, output: 0.87, cacheRead: 0.003625 },
         input: ["text"],
-      },
-      {
-        id: "deepseek-v4-flash-vision-exp",
-        name: "DeepSeek V4 Flash Vision Exp",
-        reasoning: true,
-        contextWindow: 1000000,
-        input: ["text", "image"],
       },
     ],
   },

@@ -135,6 +135,12 @@ export interface ProviderConfig {
   api?: string;
   thinkingFormat?: string;
   cacheControl?: boolean;
+  /** explicit stop sequences; empty uses provider/model default */
+  stopSequences?: string[];
+  /** provider metadata user identifier */
+  userId?: string;
+  /** optional content-safety review level (DeepSeek supports "high") */
+  safetyCheck?: string;
   maxImagesPerRequest?: number;
   responses?: ResponsesConfig;
   models: ModelConfig[];
@@ -449,6 +455,8 @@ function cloneProviderConfig(
   return {
     ...src,
     headers: cloneStringMap(src.headers),
+    stopSequences:
+      src.stopSequences === undefined ? undefined : [...src.stopSequences],
     responses: src.responses ? cloneResponsesConfig(src.responses) : undefined,
     models: cloneModelConfigs(src.models) ?? [],
     fieldSet: cloneFieldSet(src.fieldSet),
@@ -474,7 +482,7 @@ export function defaultSettings(): Settings {
   return {
     providers: cloneProviderConfigs(defaultProviderConfigs),
     defaultProvider: "deepseek-openai",
-    defaultModel: "deepseek-v4-flash",
+    defaultModel: "deepseek-flash",
     defaultThinkingLevel: "medium",
     defaultMode: "yolo",
     core: defaultCoreConfig(),
@@ -700,6 +708,9 @@ function jsonProvider(c: ProviderConfig): Record<string, unknown> {
   putNonEmpty(o, "api", c.api);
   putNonEmpty(o, "thinkingFormat", c.thinkingFormat);
   put(o, "cacheControl", c.cacheControl);
+  putNonEmpty(o, "stopSequences", c.stopSequences);
+  putNonEmpty(o, "userId", c.userId);
+  putNonEmpty(o, "safetyCheck", c.safetyCheck);
   putNonEmpty(o, "maxImagesPerRequest", c.maxImagesPerRequest);
   if (c.responses !== undefined && responsesConfigHasValues(c.responses)) {
     o.responses = jsonResponses(c.responses);
@@ -1040,6 +1051,9 @@ const PROVIDER_KEYS = new Set([
   "api",
   "thinkingFormat",
   "cacheControl",
+  "stopSequences",
+  "userId",
+  "safetyCheck",
   "maxImagesPerRequest",
   "responses",
   "models",
@@ -2076,6 +2090,27 @@ export function mergeProviderConfig(
     (fs === undefined && overlay.cacheControl !== undefined)
   ) {
     result.cacheControl = overlay.cacheControl;
+  }
+  if (
+    configFieldWasSet(fs, "stopSequences") ||
+    (fs === undefined && (overlay.stopSequences?.length ?? 0) > 0)
+  ) {
+    result.stopSequences =
+      overlay.stopSequences === undefined
+        ? undefined
+        : [...overlay.stopSequences];
+  }
+  if (
+    configFieldWasSet(fs, "userId") ||
+    (fs === undefined && !!overlay.userId)
+  ) {
+    result.userId = overlay.userId;
+  }
+  if (
+    configFieldWasSet(fs, "safetyCheck") ||
+    (fs === undefined && !!overlay.safetyCheck)
+  ) {
+    result.safetyCheck = overlay.safetyCheck;
   }
   if (
     configFieldWasSet(fs, "maxImagesPerRequest") ||

@@ -25,6 +25,8 @@ import {
   responsesConversationID,
 } from "./responses_codec.ts";
 import { validateResponsesCapabilities } from "./responses_config.ts";
+import { isDeepSeekBaseURL } from "../vendor_deepseek.ts";
+import { responsesModelIDFor } from "./responses_deepseek.ts";
 import { generateID } from "../../session/mod.ts";
 import {
   getResponseRun,
@@ -63,6 +65,11 @@ export class ResponsesRunManager {
     if (this.provider.apiKey === "") {
       throw new Error("OPENAI_API_KEY not set");
     }
+    if (isDeepSeekBaseURL(this.provider.baseURL)) {
+      throw new Error(
+        "Responses background runs are not supported by the DeepSeek endpoint",
+      );
+    }
     signal = signal ?? params.abort;
     let modelId = params.modelId;
     if (modelId === "") {
@@ -76,6 +83,7 @@ export class ResponsesRunManager {
       }
       modelId = models[0].id;
     }
+    modelId = responsesModelIDFor(this.provider.baseURL, modelId);
     const model = this.provider.getModel(modelId);
     validateResponsesCapabilities(this.provider, model, params);
     const reqBody = buildResponsesRequest(

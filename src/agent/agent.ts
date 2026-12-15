@@ -69,8 +69,10 @@ import {
   type AgentContext,
   cloneAgentContext,
   cloneMessages,
-  configuredWebSearchToolDefinition,
-  openAIResponsesWebSearchToolDefinition,
+  hostedToolAliases,
+  hostedToolDeepSeekReadURL,
+  hostedToolReservedNames,
+  nativeWebToolDefinitions,
 } from "./agent_support.ts";
 import {
   buildSystemPromptWithOptions,
@@ -671,6 +673,8 @@ export class Agent {
   #frozenSystemPrompt = "";
   #frozenToolDefs: ToolDefinition[] = [];
   #frozenToolNames: string[] = [];
+  /** Maps provider-safe wire tool names back to canonical tool names. */
+  #toolAliases: Record<string, string> = {};
   #abortController = new AbortController();
   #forceCompact = false;
   /** Pending tool-approval decision resolvers keyed by approval ID. */
@@ -807,27 +811,62 @@ export class Agent {
       this.#frozenSystemPrompt = "";
       this.#frozenToolDefs = [];
       this.#frozenToolNames = [];
+      this.#toolAliases = {};
       return;
     }
     let toolDefs = registry.modeTools(this.config.mode ?? "");
+    let hostedTools: ToolDefinition[] = [];
     if (this.config.minimalTools !== true) {
-      const webSearch = configuredWebSearchToolDefinition(this.config.settings);
-      if (webSearch !== undefined) toolDefs = [...toolDefs, webSearch];
-      const responsesSearch = openAIResponsesWebSearchToolDefinition(
-        this.config.provider,
+      hostedTools =
+        nativeWebToolDefinitions(this.config.settings, this.config.provider) ??
+        [];
+    }
+    const aliasToCanonical: Record<string, string> = {};
+    const canonicalToAlias: Record<string, string> = {};
+    if (hostedTools.length > 0) {
+      const reserved = new Set(
+        hostedToolReservedNames(this.config.provider, hostedTools),
       );
-      if (responsesSearch !== undefined) {
-        toolDefs = [...toolDefs, responsesSearch];
+      const effective = [...toolDefs, ...hostedTools];
+      const aliases = hostedToolAliases(this.config.provider, effective);
+      const hasHostedReadURL = hostedTools.some(
+        (t) => t.kind === "hosted" && t.name === hostedToolDeepSeekReadURL,
+      );
+      const filtered: ToolDefinition[] = [];
+      for (const def of toolDefs) {
+        if (def.kind !== "hosted") {
+          if (def.name === "web_search") continue;
+          if (hasHostedReadURL && def.name === "web_fetch") continue;
+          const alias = aliases[def.name];
+          if (alias !== undefined && alias !== "") {
+            aliasToCanonical[alias] = def.name;
+            canonicalToAlias[def.name] = alias;
+            filtered.push({ ...def, name: alias });
+            continue;
+          }
+          if (reserved.has(def.name)) continue;
+        }
+        filtered.push(def);
       }
+      toolDefs = [...filtered, ...hostedTools];
     }
 
     const toolNames: string[] = [];
+    const canonicalNames: string[] = [];
     for (const t of toolDefs) {
       if (t.kind === "hosted") continue;
       toolNames.push(t.name);
+      canonicalNames.push(aliasToCanonical[t.name] ?? t.name);
     }
-    const toolSnippets = registry.toolSnippets(toolNames);
-    const toolGuidelines = registry.toolGuidelines(toolNames);
+    const rawSnippets = registry.toolSnippets(canonicalNames);
+    const toolSnippets: Record<string, string> = {};
+    for (let i = 0; i < toolNames.length; i++) {
+      const snippet = rawSnippets[canonicalNames[i]];
+      if (snippet !== undefined && snippet !== "") {
+        toolSnippets[toolNames[i]] = snippet;
+      }
+    }
+    const toolGuidelines = registry.toolGuidelines(canonicalNames);
     const options: SystemPromptOptions = {
       toolExecutionMode: this.config.toolExecutionMode,
       maxToolConcurrency: this.config.maxToolConcurrency,
@@ -837,6 +876,7 @@ export class Agent {
       // Read from the same Registry the `bash` tool resolves against, so the
       // advertised shell and the executed shell cannot drift.
       shellPath: registry.shellPath(),
+      toolAliases: canonicalToAlias,
     };
     this.#frozenSystemPrompt = buildSystemPromptWithOptions(
       this.config.mode ?? "",
@@ -852,7 +892,13 @@ export class Agent {
       options,
     );
     this.#frozenToolDefs = toolDefs;
-    this.#frozenToolNames = toolNames;
+    this.#frozenToolNames = canonicalNames;
+    this.#toolAliases = aliasToCanonical;
+  }
+
+  /** Maps a provider-safe wire tool name back to its canonical name. */
+  canonicalToolName(name: string): string {
+    return this.#toolAliases[name] ?? name;
   }
 
   /**
@@ -863,6 +909,7 @@ export class Agent {
    */
   isToolRegisteredForRun(name: string): boolean {
     if (name === "") return false;
+    name = this.canonicalToolName(name);
     for (const registered of this.#frozenToolNames) {
       if (registered === name) return true;
     }
@@ -3009,6 +3056,7 @@ export class Agent {
     allowReadOnlyRecovery: boolean,
     launch: ToolLaunchHandle | null,
   ): Promise<Message> {
+    tc.name = this.canonicalToolName(tc.name);
     const toolResult = (
       content: string,
       contents: ContentBlock[] | undefined,
@@ -3866,6 +3914,7 @@ export class Agent {
               case streamToolCall:
                 if (event.toolCall !== undefined) {
                   const toolCall = event.toolCall;
+                  toolCall.name = this.canonicalToolName(toolCall.name);
                   if (toolCall.id === "") {
                     toolCall.id = nextToolCallFallbackID("agent_toolcall");
                   }

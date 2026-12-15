@@ -100,6 +100,9 @@ export function contentBlocksToProvider(
       text: b.text,
       thinking: b.thinking,
       signature: b.signature,
+      data: b.data,
+      toolName: b.toolName,
+      raw: decodeRawBlock(b.raw),
     };
     if (b.image != null) {
       pb.image = {
@@ -123,4 +126,14 @@ export function contentBlocksToProvider(
     out.push(pb);
   }
   return out;
+}
+
+/** Decodes provider-native replay block bytes, tolerating absent/invalid data. */
+function decodeRawBlock(raw: Uint8Array | undefined): unknown {
+  if (raw === undefined || raw.length === 0) return undefined;
+  try {
+    return JSON.parse(new TextDecoder().decode(raw));
+  } catch {
+    return undefined;
+  }
 }

@@ -104,6 +104,54 @@ test("ProviderBridgePreservesRetryMetadata", async () => {
   assertEquals(retry!.retryAfterMs, 1250);
 });
 
+class ParamsCaptureInternalProvider extends ModelCaptureInternalProvider {
+  messages: InternalChatParams["messages"] = [];
+
+  override chat(
+    params: InternalChatParams,
+  ): AsyncIterable<InternalStreamEvent> {
+    this.messages = params.messages;
+    return (async function* () {})();
+  }
+}
+
+test("ProviderBridgePreservesContentBlockReplayFields", async () => {
+  const internal = new ParamsCaptureInternalProvider();
+  const adapter = new ProviderAdapter(internal);
+  const params = publicParams("m");
+  params.messages = [
+    {
+      role: "assistant",
+      contents: [
+        { type: "redacted_thinking", data: "opaque" },
+        { type: "tool_reference", toolName: "read" },
+        {
+          type: "server_tool_use",
+          raw: new TextEncoder().encode(
+            JSON.stringify({
+              type: "server_tool_use",
+              id: "srvtoolu_1",
+              name: "web_search",
+            }),
+          ),
+        },
+      ],
+    },
+  ];
+  for await (const _ev of adapter.chat(params)) {
+    // drain
+  }
+  const contents = internal.messages[0]?.contents ?? [];
+  assertEquals(contents.length, 3);
+  assertEquals(contents[0].data, "opaque");
+  assertEquals(contents[1].toolName, "read");
+  assertEquals(contents[2].raw, {
+    type: "server_tool_use",
+    id: "srvtoolu_1",
+    name: "web_search",
+  });
+});
+
 test("ProviderBridgeMapsToolCallEvent", () => {
   assertEquals(
     streamEventTypeToPublic(internalStreamToolCall),

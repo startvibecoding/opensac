@@ -17,6 +17,13 @@ import {
   type ResponsesTool,
   type ResponsesWireConfig,
 } from "./responses.ts";
+import {
+  applyDeepSeekResponsesCapabilities,
+  deepSeekResponsesUnsupportedToolTypes,
+  isDeepSeekResponsesEndpoint,
+  responsesModelIDFor,
+  responsesToolTypeFor,
+} from "./responses_deepseek.ts";
 
 /**
  * Resolved from immutable model compatibility data for each request. Undefined
@@ -89,6 +96,9 @@ export const responsesCodecCapabilities = {
     "response.function_call_arguments.done",
     "response.custom_tool_call_input.delta",
     "response.custom_tool_call_input.done",
+    "response.web_search_call.in_progress",
+    "response.web_search_call.searching",
+    "response.web_search_call.completed",
     "response.completed",
     "response.incomplete",
     "response.failed",
@@ -102,6 +112,8 @@ export const responsesCodecCapabilities = {
     "custom_tool_call",
     "custom_tool_call_output",
     "item_reference",
+    "tool_search_call",
+    "tool_search_output",
     ...responsesHostedItemTypes,
   ],
   attachments: ["artifact", "citation", "file", "image"],
@@ -116,6 +128,8 @@ export const responsesCodecCapabilities = {
 export interface ResponsesConfigHost {
   apiKey: string;
   client: unknown;
+  /** resolved provider base URL when available */
+  baseURL?: string;
   name(): string;
   api(): string;
   getModel(id: string): Model | undefined;
@@ -130,12 +144,13 @@ export function responsesCapabilityReport(
   p: ResponsesConfigHost,
   modelID: string,
 ): ResponsesCapabilityReport {
+  modelID = responsesModelIDFor(p.baseURL ?? "", modelID);
   const model = p.getModel(modelID);
-  const caps = resolveResponsesCapabilities(model);
+  const caps = resolvedResponsesCapabilities(p.baseURL ?? "", model);
   const supportedInclude: string[] = [];
   for (const key of Object.keys(caps.include)) supportedInclude.push(key);
   supportedInclude.sort();
-  return {
+  const report: ResponsesCapabilityReport = {
     modelId: modelID,
     provider: p.name(),
     api: p.api(),
@@ -156,6 +171,8 @@ export function responsesCapabilityReport(
     attachmentKinds: [...responsesCodecCapabilities.attachments],
     supportedAnnotations: [...responsesCodecCapabilities.annotations],
   };
+  applyDeepSeekResponsesCapabilities(p.baseURL ?? "", report);
+  return report;
 }
 
 export const defaultResponsesInclude: Record<string, boolean> = {
@@ -213,6 +230,25 @@ export function resolveResponsesCapabilities(
       value = value.trim();
       if (value !== "") caps.include[value] = true;
     }
+  }
+  return caps;
+}
+
+/** Applies DeepSeek endpoint compatibility overrides to model capabilities. */
+export function resolvedResponsesCapabilities(
+  baseURL: string,
+  model: Model | undefined,
+): ResponsesCapabilities {
+  const caps = resolveResponsesCapabilities(model);
+  if (!isDeepSeekResponsesEndpoint({ baseURL })) return caps;
+  caps.supportsPreviousResponseID = false;
+  caps.supportsConversation = false;
+  caps.supportsBackground = false;
+  caps.supportsServiceTier = false;
+  caps.supportsParallelTools = false;
+  caps.include = {};
+  for (const toolType of deepSeekResponsesUnsupportedToolTypes) {
+    if (toolType in caps.hostedTools) caps.hostedTools[toolType] = false;
   }
   return caps;
 }
@@ -853,7 +889,7 @@ export function validateResponsesCapabilitiesForRequest(
     promptCacheEnabled: false,
     background: false,
   };
-  const caps = resolveResponsesCapabilities(model);
+  const caps = resolvedResponsesCapabilities(p.baseURL ?? "", model);
   if (!caps.supportsResponses) {
     throw new Error(
       `Responses capability error: model ${JSON.stringify(
@@ -937,12 +973,13 @@ export function validateResponsesCapabilitiesForRequest(
     }
   }
   for (const tool of cfg.hostedTools ?? []) {
-    const supported = caps.hostedTools[tool.type];
+    const toolType = responsesToolTypeFor(p.baseURL ?? "", tool.type);
+    const supported = caps.hostedTools[toolType];
     if (supported !== undefined && !supported) {
       throw new Error(
         `Responses capability error: model ${JSON.stringify(
           modelID(model),
-        )} does not support hosted tool ${JSON.stringify(tool.type)}`,
+        )} does not support hosted tool ${JSON.stringify(toolType)}`,
       );
     }
   }
@@ -954,6 +991,7 @@ export function validateResponsesCapabilitiesForRequest(
     if (tool.kind !== "hosted") continue;
     let toolType = coreHostedToolType(tool.providerType ?? "", tool.name);
     if (toolType === "") toolType = (tool.providerType ?? "").trim();
+    toolType = responsesToolTypeFor(p.baseURL ?? "", toolType);
     const supported = caps.hostedTools[toolType];
     if (supported !== undefined && !supported) {
       throw new Error(
@@ -1140,18 +1178,29 @@ export function mergeResponsesTools(
   if (hosted === undefined || hosted.length === 0) return explicit;
   const result = [...explicit];
   for (const tool of hosted) {
+    const mapped: ResponsesTool = {
+      ...tool,
+      type: responsesToolTypeFor(p.baseURL ?? "", tool.type),
+    };
     // Hosted web search options must replace an explicit request of the same
     // kind so configured options win; other hosted types are additive.
-    if (tool.type === "web_search" || tool.type === "web_search_preview") {
-      const index = result.findIndex((existing) => existing.type === tool.type);
+    if (
+      mapped.type === "web_search" ||
+      mapped.type === "web_search_preview" ||
+      mapped.type === "deepseek_web_search" ||
+      mapped.type === "deepseek_read_url"
+    ) {
+      const index = result.findIndex(
+        (existing) => existing.type === mapped.type,
+      );
       if (index >= 0) {
-        result[index] = tool;
+        result[index] = mapped;
         continue;
       }
-    } else if (result.some((existing) => existing.type === tool.type)) {
+    } else if (result.some((existing) => existing.type === mapped.type)) {
       continue;
     }
-    result.push(tool);
+    result.push(mapped);
   }
   return result;
 }

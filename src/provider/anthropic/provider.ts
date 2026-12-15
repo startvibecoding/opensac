@@ -13,6 +13,20 @@ import { BaseProvider } from "../base.ts";
 import { debugCompleteResponse, debugJSON } from "../debug.ts";
 import { hostedToolType } from "../hosted_tools.ts";
 import {
+  deepSeekReservedHostedToolNamesList,
+  hostedToolDeepSeekReadURL,
+  hostedToolDeepSeekWebSearch,
+  hostedToolWebSearch,
+  isDeepSeekReservedHostedToolName,
+} from "../hosted_tools.ts";
+import {
+  deepSeekReservedClientToolAliases,
+  deepSeekReservedToolAlias,
+  isDeepSeekBaseURL,
+  normalizeDeepSeekModelID,
+} from "../vendor_deepseek.ts";
+import { decodeBase64 } from "../../compat/encoding.ts";
+import {
   applyHeaders,
   createStreamHttpClient,
   type HttpClient,
@@ -24,6 +38,7 @@ import {
 } from "../idle_timeout.ts";
 import {
   type Provider as ProviderInterface,
+  StreamStartTimeoutError,
   supportsNativeTitleBaseURL,
 } from "../provider.ts";
 import {
@@ -40,6 +55,7 @@ import {
   retryDelay,
   retryErrorDetail,
 } from "../retry.ts";
+import { type RequestDefaults } from "../request_defaults.ts";
 import {
   type ChatParams,
   type ContentBlock,
@@ -88,6 +104,17 @@ interface AnthropicRequest {
   thinking?: AnthropicThinking;
   output_config?: AnthropicOutputConfig;
   title?: { enabled: boolean };
+  stop_sequences?: string[];
+  metadata?: AnthropicMetadata;
+  safety_check?: AnthropicSafetyCheck;
+}
+
+interface AnthropicMetadata {
+  user_id: string;
+}
+
+interface AnthropicSafetyCheck {
+  level: string;
 }
 
 // anthropicToolChoice keeps parallel tool use enabled explicitly. Anthropic
@@ -95,6 +122,7 @@ interface AnthropicRequest {
 // compatible gateway from silently changing that default.
 interface AnthropicToolChoice {
   type: string;
+  name?: string;
   disable_parallel_tool_use?: boolean;
 }
 
@@ -125,14 +153,20 @@ interface AnthropicContentBlock {
   /** opaque payload for redacted_thinking blocks */
   data?: string;
   signature?: string;
-  source?: AnthropicImage;
+  source?: AnthropicImage | AnthropicDocumentSource;
+  title?: string;
+  context?: string;
   id?: string;
   name?: string;
+  tool_name?: string;
+  tool?: AnthropicContentBlock;
   input?: Record<string, unknown>;
   tool_use_id?: string;
   content?: unknown;
   is_error?: boolean;
   cache_control?: AnthropicCacheControl;
+  /** decoded provider-native replay record (incoming stream only) */
+  raw?: Record<string, unknown>;
 }
 
 interface AnthropicImage {
@@ -141,11 +175,20 @@ interface AnthropicImage {
   data: string;
 }
 
+interface AnthropicDocumentSource {
+  type: string;
+  media_type?: string;
+  data?: string;
+  url?: string;
+  file_id?: string;
+}
+
 interface AnthropicTool {
   type?: string;
   name?: string;
   description?: string;
   input_schema?: unknown;
+  defer_loading?: boolean;
 }
 
 interface AnthropicResponse {
@@ -188,6 +231,12 @@ interface AnthropicUsage {
   output_tokens?: number;
   cache_creation_input_tokens?: number;
   cache_read_input_tokens?: number;
+  server_tool_use?: AnthropicServerToolUsage;
+}
+
+interface AnthropicServerToolUsage {
+  web_search_requests?: number;
+  tool_search?: number;
 }
 
 // ─── SSE decode guard ──────────────────────────────────────────────────────────
@@ -206,10 +255,10 @@ export function decodeAnthropicStreamEvent(
   const rec = parseJsonRecord(data);
   if (rec === undefined) return undefined;
   const type = optString(rec, "type");
-  // Without a string discriminant the switch cannot dispatch, so skip the
-  // payload exactly like an unhandled event type.
-  if (type === undefined) return undefined;
-  const event: AnthropicResponse = { type };
+  if (type === undefined && !("error" in rec)) {
+    return undefined;
+  }
+  const event: AnthropicResponse = { type: type ?? "" };
   const index = optNumber(rec, "index");
   if (index !== undefined) event.index = index;
   const delta = optRecord(rec, "delta");
@@ -249,7 +298,8 @@ function decodeAnthropicDelta(rec: Record<string, unknown>): AnthropicDelta {
 function decodeAnthropicContentBlock(
   rec: Record<string, unknown>,
 ): AnthropicContentBlock {
-  const block: AnthropicContentBlock = { type: optString(rec, "type") ?? "" };
+  const blockType = optString(rec, "type") ?? "";
+  const block: AnthropicContentBlock = { type: blockType };
   const id = optString(rec, "id");
   if (id !== undefined) block.id = id;
   const name = optString(rec, "name");
@@ -258,7 +308,56 @@ function decodeAnthropicContentBlock(
   if (data !== undefined) block.data = data;
   const input = asJsonRecord(rec["input"]);
   if (input !== undefined) block.input = input;
+  if (isAnthropicReplayBlock(blockType)) {
+    block.raw = rec;
+  }
   return block;
+}
+
+const anthropicReplayBlockTypes = new Set([
+  "server_tool_use",
+  "web_search_tool_result",
+  "web_fetch_tool_result",
+  "tool_search_tool_result",
+  "tool_reference",
+  "tool_addition",
+]);
+
+function isAnthropicReplayBlock(blockType: string): boolean {
+  return anthropicReplayBlockTypes.has(blockType);
+}
+
+function cloneRawRecord(raw: Record<string, unknown>): Record<string, unknown> {
+  try {
+    return structuredClone(raw);
+  } catch {
+    return { ...raw };
+  }
+}
+
+/** Merges streamed input JSON into a provider-native replay block record. */
+function mergeAnthropicBlockInput(
+  raw: Record<string, unknown>,
+  streamed: string,
+): Record<string, unknown> {
+  const copy = cloneRawRecord(raw);
+  const trimmed = streamed.trim();
+  if (trimmed === "") return copy;
+  let input: unknown;
+  try {
+    input = JSON.parse(trimmed);
+  } catch {
+    return copy;
+  }
+  copy["input"] = input;
+  return copy;
+}
+
+/** Converts a decoded provider-native replay record back to a wire block. */
+function rawBlockToAnthropic(raw: unknown): AnthropicContentBlock | undefined {
+  const rec = asJsonRecord(raw);
+  if (rec === undefined) return undefined;
+  return cloneRawRecord(rec) as unknown as AnthropicContentBlock;
 }
 
 function decodeAnthropicMsg(rec: Record<string, unknown>): AnthropicMsg {
@@ -285,6 +384,15 @@ function decodeAnthropicUsage(value: unknown): AnthropicUsage | undefined {
   }
   const cacheRead = optNumber(rec, "cache_read_input_tokens");
   if (cacheRead !== undefined) usage.cache_read_input_tokens = cacheRead;
+  const serverToolUse = optRecord(rec, "server_tool_use");
+  if (serverToolUse !== undefined) {
+    const toolUsage: AnthropicServerToolUsage = {};
+    const webSearch = optNumber(serverToolUse, "web_search_requests");
+    if (webSearch !== undefined) toolUsage.web_search_requests = webSearch;
+    const toolSearch = optNumber(serverToolUse, "tool_search");
+    if (toolSearch !== undefined) toolUsage.tool_search = toolSearch;
+    usage.server_tool_use = toolUsage;
+  }
   return usage;
 }
 
@@ -313,6 +421,16 @@ export class Provider extends BaseProvider implements ProviderInterface {
   private cacheControlEnabled: boolean | undefined = undefined;
 
   private retryConfig: RetryConfig | undefined;
+  private stopSequences: string[] = [];
+  private userId = "";
+  private safetyCheck = "";
+
+  /** Installs provider-level request defaults from the resolved preset. */
+  setRequestDefaults(defaults: RequestDefaults): void {
+    this.stopSequences = [...defaults.stopSequences];
+    this.userId = defaults.userId.trim();
+    this.safetyCheck = defaults.safetyCheck.trim();
+  }
 
   constructor(
     apiKey: string,
@@ -392,7 +510,11 @@ export class Provider extends BaseProvider implements ProviderInterface {
       const models = this.models();
       modelID = models.length > 0 ? models[0].id : "claude-sonnet-4-20250514";
     }
-    const model = this.getModel(modelID);
+    const requestModelID = this.requestModelID(modelID);
+    let model = this.getModel(modelID);
+    if (requestModelID !== modelID && model === undefined) {
+      model = this.getModel(requestModelID);
+    }
 
     let maxTokens = params.maxTokens;
     if (maxTokens <= 0) {
@@ -402,9 +524,23 @@ export class Provider extends BaseProvider implements ProviderInterface {
       // default.
       maxTokens = 16384;
     }
+    const stopSequenceInput =
+      params.stopSequences !== undefined && params.stopSequences.length > 0
+        ? params.stopSequences
+        : this.stopSequences;
+    let stopSequences: string[];
+    try {
+      stopSequences = normalizeStopSequences(stopSequenceInput);
+    } catch (err) {
+      yield {
+        type: streamError,
+        error: err instanceof Error ? err : new Error(String(err)),
+      };
+      return;
+    }
 
     const reqBody: AnthropicRequest = {
-      model: modelID,
+      model: requestModelID,
       messages: this.convertMessages(params),
       tools: this.convertTools(params.tools ?? []),
       temperature: params.temperature,
@@ -412,12 +548,30 @@ export class Provider extends BaseProvider implements ProviderInterface {
       stream: true,
       max_tokens: maxTokens,
     };
-    const toolChoice = anthropicToolChoiceFor(
-      model,
-      reqBody.tools ?? [],
-      params.responseOptions,
-    );
-    if (toolChoice !== undefined) reqBody.tool_choice = toolChoice;
+    if (stopSequences.length > 0) reqBody.stop_sequences = stopSequences;
+    let userID = (params.userId ?? "").trim();
+    if (userID === "") userID = this.userId;
+    if (userID !== "") reqBody.metadata = { user_id: userID };
+    let safetyCheck = (params.safetyCheck ?? "").trim();
+    if (safetyCheck === "") safetyCheck = this.safetyCheck;
+    if (this.isDeepSeekEndpoint()) {
+      switch (safetyCheck.toLowerCase()) {
+        case "high":
+          reqBody.safety_check = { level: "high" };
+          break;
+        case "":
+        case "low":
+          break;
+        default:
+          yield {
+            type: streamError,
+            error: new Error(
+              `unsupported DeepSeek safety_check level ${JSON.stringify(safetyCheck)} (use high or low)`,
+            ),
+          };
+          return;
+      }
+    }
     if (params.titleEnabled === true && this.supportsNativeTitle()) {
       reqBody.title = { enabled: true };
     }
@@ -440,14 +594,17 @@ export class Provider extends BaseProvider implements ProviderInterface {
       }
     }
 
+    let thinkingActive = false;
+    let thinkingFormat = "";
     if (
       params.thinkingLevel !== thinkingOff &&
       model !== undefined &&
       model.reasoning
     ) {
       // Determine thinking format: explicit config > URL auto-detect > default.
-      const format = this.thinkingFormatForModel(model);
-      switch (format) {
+      thinkingActive = true;
+      thinkingFormat = this.thinkingFormatForModel(model);
+      switch (thinkingFormat) {
         case "deepseek":
           reqBody.thinking = { type: "enabled" };
           reqBody.output_config = {
@@ -511,13 +668,23 @@ export class Provider extends BaseProvider implements ProviderInterface {
       }
     }
 
+    const toolChoice = anthropicToolChoiceFor(
+      model,
+      reqBody.tools ?? [],
+      params.responseOptions,
+      thinkingActive,
+      this.deepSeekToolChoiceAliases(params.tools ?? []),
+    );
+    if (toolChoice !== undefined) reqBody.tool_choice = toolChoice;
+
     // The Anthropic API rejects temperature/top_p when thinking is enabled, and
-    // some models reject sampling parameters entirely (compat flag).
-    if (
-      (reqBody.thinking !== undefined &&
-        reqBody.thinking.type !== "disabled") ||
-      samplingParamsDisabled(model)
-    ) {
+    // some models reject sampling parameters entirely (compat flag). DeepSeek
+    // is the exception: its flash model documents an effective top_p in
+    // thinking mode, while temperature is fixed to 1.0.
+    if (thinkingActive) {
+      delete reqBody.temperature;
+      if (thinkingFormat !== "deepseek") delete reqBody.top_p;
+    } else if (samplingParamsDisabled(model)) {
       delete reqBody.temperature;
       delete reqBody.top_p;
     }
@@ -589,6 +756,11 @@ export class Provider extends BaseProvider implements ProviderInterface {
       headers.set("anthropic-version", "2023-06-01");
       headers.set("Accept", "text/event-stream");
       headers.set("User-Agent", providerUserAgent());
+      if (body.includes('"file_id"')) {
+        // File-referenced documents require the Files API beta header on
+        // DeepSeek. Other /messages fields ignore this header.
+        headers.set("anthropic-beta", "files-api-2025-04-14");
+      }
       applyHeaders(headers, this.headers);
 
       let resp: Response;
@@ -693,6 +865,7 @@ export class Provider extends BaseProvider implements ProviderInterface {
     params: ChatParams,
     state: { visibleOutput: boolean },
   ): AsyncGenerator<StreamEvent> {
+    const wireAliases = this.deepSeekWireToolCallAliases(params.tools ?? []);
     let textContent = "";
     let reasonContent = "";
     let thinkSignature = "";
@@ -706,6 +879,8 @@ export class Provider extends BaseProvider implements ProviderInterface {
     const acc: { usage: Usage | undefined } = { usage: undefined };
     let currentBlockType = "";
     let toolCallIndex = -1;
+    let serverBlockRaw: Record<string, unknown> | undefined;
+    let serverBlockInput = "";
 
     yield { type: streamStart };
 
@@ -718,6 +893,16 @@ export class Provider extends BaseProvider implements ProviderInterface {
       const data = line.slice("data: ".length);
       const event = decodeAnthropicStreamEvent(data);
       if (event === undefined) return true;
+      if (event.type === "") {
+        if (event.error !== undefined) {
+          const message = anthropicStreamErrorMessage(event.error);
+          if (isAnthropicStreamStartTimeoutMessage(message)) {
+            throw new StreamStartTimeoutError(message);
+          }
+          throw new Error(message);
+        }
+        return true;
+      }
 
       switch (event.type) {
         case "message_stop":
@@ -725,26 +910,24 @@ export class Provider extends BaseProvider implements ProviderInterface {
           break;
         case "message_start":
           if (event.message?.usage !== undefined) {
-            const u = event.message.usage;
-            acc.usage = {
-              input: u.input_tokens ?? 0,
-              output: u.output_tokens ?? 0,
-              cacheRead: u.cache_read_input_tokens ?? 0,
-              cacheWrite: u.cache_creation_input_tokens ?? 0,
-              totalTokens: 0,
-              cost: {
-                input: 0,
-                output: 0,
-                cacheRead: 0,
-                cacheWrite: 0,
-                total: 0,
-              },
-            };
+            acc.usage = applyAnthropicUsage(
+              acc.usage,
+              event.message.usage,
+              this.isDeepSeekEndpoint(),
+            );
           }
           break;
         case "content_block_start":
           if (event.content_block !== undefined) {
             currentBlockType = event.content_block.type;
+            serverBlockRaw = undefined;
+            serverBlockInput = "";
+            if (isAnthropicReplayBlock(currentBlockType)) {
+              state.visibleOutput = true;
+              if (event.content_block.raw !== undefined) {
+                serverBlockRaw = cloneRawRecord(event.content_block.raw);
+              }
+            }
             if (currentBlockType === "redacted_thinking") {
               state.visibleOutput = true;
               pending.push({
@@ -800,6 +983,9 @@ export class Provider extends BaseProvider implements ProviderInterface {
                   (toolCallBuffers.get(toolCallIndex) ?? "") +
                     (event.delta.partial_json ?? ""),
                 );
+              } else if (isAnthropicReplayBlock(currentBlockType)) {
+                state.visibleOutput = true;
+                serverBlockInput += event.delta.partial_json ?? "";
               }
               break;
           }
@@ -835,6 +1021,12 @@ export class Provider extends BaseProvider implements ProviderInterface {
             );
             const decoded = decodeToolArguments(raw);
             const call = toolCalls[toolCallIndex];
+            if (
+              wireAliases !== undefined &&
+              wireAliases[call.name] !== undefined
+            ) {
+              call.name = wireAliases[call.name];
+            }
             call.arguments = decoded.arguments;
             if (decoded.invalidArguments !== undefined) {
               call.invalidArguments = decoded.invalidArguments;
@@ -842,6 +1034,21 @@ export class Provider extends BaseProvider implements ProviderInterface {
             state.visibleOutput = true;
             pending.push({ type: streamToolCall, toolCall: call });
           }
+          if (
+            isAnthropicReplayBlock(currentBlockType) &&
+            serverBlockRaw !== undefined
+          ) {
+            state.visibleOutput = true;
+            pending.push({
+              type: streamReplayBlock,
+              replayBlock: {
+                type: currentBlockType,
+                raw: mergeAnthropicBlockInput(serverBlockRaw, serverBlockInput),
+              },
+            });
+          }
+          serverBlockRaw = undefined;
+          serverBlockInput = "";
           toolCallIndex = -1;
           blockThinking = "";
           break;
@@ -857,62 +1064,22 @@ export class Provider extends BaseProvider implements ProviderInterface {
             title = event.delta.title;
           }
           if (event.usage !== undefined) {
-            if (acc.usage === undefined) {
-              acc.usage = {
-                input: 0,
-                output: 0,
-                cacheRead: 0,
-                cacheWrite: 0,
-                totalTokens: 0,
-                cost: {
-                  input: 0,
-                  output: 0,
-                  cacheRead: 0,
-                  cacheWrite: 0,
-                  total: 0,
-                },
-              };
-            }
-            // Some proxies send all usage data in message_delta instead of
-            // message_start. Only update values if they haven't been set yet (to
-            // avoid overwriting with partial values).
-            const u = event.usage;
-            // Some proxies replace the initial usage in message_delta with the
-            // authoritative output count; refresh it whenever it is present.
-            if ((u.output_tokens ?? 0) > 0) {
-              acc.usage.output = u.output_tokens ?? 0;
-            }
-            if ((u.input_tokens ?? 0) > 0 && acc.usage.input === 0) {
-              acc.usage.input = u.input_tokens ?? 0;
-            }
-            if (
-              (u.cache_read_input_tokens ?? 0) > 0 &&
-              acc.usage.cacheRead === 0
-            ) {
-              acc.usage.cacheRead = u.cache_read_input_tokens ?? 0;
-            }
-            if (
-              (u.cache_creation_input_tokens ?? 0) > 0 &&
-              acc.usage.cacheWrite === 0
-            ) {
-              acc.usage.cacheWrite = u.cache_creation_input_tokens ?? 0;
-            }
+            // DeepSeek requires the final message_delta usage to be used as-is.
+            // Other Anthropic-compatible gateways may serialize zero-valued
+            // placeholders for fields they report only in message_start, so
+            // keep the first non-zero value for those endpoints.
+            acc.usage = applyAnthropicUsage(
+              acc.usage,
+              event.usage,
+              this.isDeepSeekEndpoint(),
+            );
           }
           break;
         case "error": {
-          let errMsg = "stream error";
-          if (event.error !== undefined) {
-            errMsg = event.error.message;
-            if (event.error.type !== "") {
-              errMsg = `${event.error.type}: ${errMsg}`;
-            }
-          }
-          pending.push({
-            type: streamError,
-            error: new Error(errMsg),
-            stopReason: "error",
-          });
-          return false;
+          // Return the error instead of emitting a terminal StreamError so the
+          // caller's retry loop can classify it (e.g. overloaded_error) and
+          // retry while no visible output has been produced yet.
+          throw new Error(anthropicStreamErrorMessage(event.error));
         }
       }
       return true;
@@ -1020,14 +1187,25 @@ export class Provider extends BaseProvider implements ProviderInterface {
               break;
             case "image":
               if (c.image !== undefined) {
-                block = {
-                  type: "image",
-                  source: {
-                    type: "base64",
-                    media_type: c.image.mimeType,
-                    data: c.image.data,
-                  },
-                };
+                if (msg.role === "assistant" && this.isDeepSeekEndpoint()) {
+                  // DeepSeek rejects assistant images with 400. Preserve the
+                  // reference without turning the replay into a failed request.
+                  block = { type: "text", text: "[Unsupported Image]" };
+                } else {
+                  block = {
+                    type: "image",
+                    source: {
+                      type: "base64",
+                      media_type: c.image.mimeType,
+                      data: c.image.data,
+                    },
+                  };
+                }
+              }
+              break;
+            case "file":
+              if (c.file !== undefined) {
+                block = this.convertDocumentBlock(c.file);
               }
               break;
             case "thinking":
@@ -1039,6 +1217,25 @@ export class Provider extends BaseProvider implements ProviderInterface {
               break;
             case "redacted_thinking":
               block = { type: c.type, data: c.data ?? "" };
+              break;
+            case "tool_reference":
+            case "toolReference":
+              if (c.raw !== undefined) {
+                block = rawBlockToAnthropic(c.raw);
+              } else if ((c.toolName ?? "") !== "") {
+                block = { type: "tool_reference", tool_name: c.toolName };
+              }
+              break;
+            case "tool_addition":
+            case "toolAddition":
+              if (c.raw !== undefined) {
+                block = rawBlockToAnthropic(c.raw);
+              } else if ((c.toolName ?? "") !== "") {
+                block = {
+                  type: "tool_addition",
+                  tool: { type: "tool_reference", tool_name: c.toolName },
+                };
+              }
               break;
             case "toolCall":
               if (c.toolCall !== undefined) {
@@ -1055,14 +1252,21 @@ export class Provider extends BaseProvider implements ProviderInterface {
                 block = {
                   type: "tool_use",
                   id: c.toolCall.id,
-                  name: c.toolCall.name,
+                  name: this.deepSeekHistoryToolName(
+                    params.tools ?? [],
+                    c.toolCall.name,
+                  ),
                   input,
                 };
               }
               break;
           }
           if (block === undefined) {
-            block = { type: c.type };
+            if (c.raw !== undefined) {
+              block = rawBlockToAnthropic(c.raw) ?? { type: c.type };
+            } else {
+              block = { type: c.type };
+            }
           }
           // Pass through cache_control from provider content blocks (only if
           // enabled).
@@ -1095,6 +1299,8 @@ export class Provider extends BaseProvider implements ProviderInterface {
   ): { blocks: AnthropicContentBlock[]; next: number } {
     const resultBlocks: AnthropicContentBlock[] = [];
     const imageBlocks: AnthropicContentBlock[] = [];
+    const fileBlocks: AnthropicContentBlock[] = [];
+    const deepSeek = this.isDeepSeekEndpoint();
     let i = start;
     while (i < messages.length && messages[i].role === "toolResult") {
       const converted = this.convertToolResultMessage(
@@ -1103,17 +1309,26 @@ export class Provider extends BaseProvider implements ProviderInterface {
       );
       resultBlocks.push(converted.block);
       imageBlocks.push(...converted.images);
+      fileBlocks.push(...converted.files);
       i++;
     }
-    return { blocks: [...resultBlocks, ...imageBlocks], next: i };
+    const extra = deepSeek ? fileBlocks : [...imageBlocks, ...fileBlocks];
+    return { blocks: [...resultBlocks, ...extra], next: i };
   }
 
   private convertToolResultMessage(
     msg: Message,
     cacheEnabled: boolean,
-  ): { block: AnthropicContentBlock; images: AnthropicContentBlock[] } {
+  ): {
+    block: AnthropicContentBlock;
+    images: AnthropicContentBlock[];
+    files: AnthropicContentBlock[];
+  } {
     let textContent = msg.content ?? "";
     const imageBlocks: AnthropicContentBlock[] = [];
+    const contentBlocks: AnthropicContentBlock[] = [];
+    const fileBlocks: AnthropicContentBlock[] = [];
+    const deepSeek = this.isDeepSeekEndpoint();
     let hasCacheControl = false;
 
     if (msg.contents !== undefined && msg.contents.length > 0) {
@@ -1126,14 +1341,35 @@ export class Provider extends BaseProvider implements ProviderInterface {
             break;
           case "image":
             if (c.image !== undefined) {
-              imageBlocks.push({
+              const block: AnthropicContentBlock = {
                 type: "image",
                 source: {
                   type: "base64",
                   media_type: c.image.mimeType,
                   data: c.image.data,
                 },
+              };
+              if (deepSeek) {
+                // DeepSeek expects media attached to the tool result itself.
+                contentBlocks.push(block);
+              } else {
+                imageBlocks.push(block);
+              }
+            }
+            break;
+          case "tool_reference":
+          case "toolReference":
+            if ((c.toolName ?? "") !== "") {
+              contentBlocks.push({
+                type: "tool_reference",
+                tool_name: c.toolName,
               });
+            }
+            break;
+          case "file":
+            if (c.file !== undefined) {
+              const block = this.convertDocumentBlock(c.file);
+              if (block.type !== "") fileBlocks.push(block);
             }
             break;
         }
@@ -1143,39 +1379,275 @@ export class Provider extends BaseProvider implements ProviderInterface {
       }
     }
 
-    if (textContent.trim() === "") {
+    if (textContent.trim() === "" && contentBlocks.length === 0) {
       textContent = "Tool completed with no output.";
+    }
+
+    let content: unknown = textContent;
+    if (contentBlocks.length > 0) {
+      const blocks: AnthropicContentBlock[] = [];
+      if (textContent !== "") {
+        blocks.push({ type: "text", text: textContent });
+      }
+      blocks.push(...contentBlocks);
+      content = blocks;
     }
 
     const block: AnthropicContentBlock = {
       type: "tool_result",
       tool_use_id: msg.toolCallId ?? "",
-      content: textContent,
+      content,
     };
     if (msg.isError === true) block.is_error = true;
     if (hasCacheControl && cacheEnabled) {
       block.cache_control = { type: "ephemeral" };
     }
-    return { block, images: imageBlocks };
+    return { block, images: imageBlocks, files: fileBlocks };
   }
 
   private convertTools(tools: ToolDefinition[]): AnthropicTool[] {
-    const result: AnthropicTool[] = [];
+    const serverTools: AnthropicTool[] = [];
+    let clientTools: AnthropicTool[] = [];
+    let allDeferred = true;
+    const deepSeek = this.isDeepSeekEndpoint();
+    const seenServerTypes = new Set<string>();
     for (const t of tools) {
       if (t.kind === "hosted") {
+        if (deepSeek) {
+          switch (t.name) {
+            case hostedToolWebSearch:
+            case hostedToolDeepSeekWebSearch:
+              if (!seenServerTypes.has(hostedToolDeepSeekWebSearch)) {
+                seenServerTypes.add(hostedToolDeepSeekWebSearch);
+                serverTools.push({
+                  type: hostedToolDeepSeekWebSearch,
+                  name: hostedToolDeepSeekWebSearch,
+                });
+              }
+              break;
+            case hostedToolDeepSeekReadURL:
+              if (!seenServerTypes.has(hostedToolDeepSeekReadURL)) {
+                seenServerTypes.add(hostedToolDeepSeekReadURL);
+                serverTools.push({
+                  type: hostedToolDeepSeekReadURL,
+                  name: hostedToolDeepSeekReadURL,
+                });
+              }
+              break;
+          }
+          // DeepSeek forbids mixing its hosted web tools with any other
+          // server tool in the same request.
+          continue;
+        }
+        if (
+          t.name === hostedToolDeepSeekWebSearch ||
+          t.name === hostedToolDeepSeekReadURL
+        ) {
+          continue;
+        }
         const toolType = hostedToolType(t.providerType ?? "", t.name);
         if (toolType === "") continue;
-        result.push({ type: toolType, name: t.name });
+        serverTools.push({ type: toolType, name: t.name });
         continue;
       }
-      const tool: AnthropicTool = {
+      if (t.deferLoading !== true) allDeferred = false;
+      clientTools.push({
         name: t.name,
         description: t.description,
-      };
-      if (t.parameters !== undefined) tool.input_schema = t.parameters;
-      result.push(tool);
+        input_schema: t.parameters,
+        ...(t.deferLoading === true ? { defer_loading: true } : {}),
+      });
     }
-    return result;
+    if (deepSeek && serverTools.length > 0) {
+      const aliases = deepSeekReservedClientToolAliases(tools, true) ?? {};
+      const filtered: AnthropicTool[] = [];
+      for (const tool of clientTools) {
+        const alias = aliases[tool.name ?? ""];
+        if (alias !== undefined && alias !== "") {
+          filtered.push({ ...tool, name: alias });
+        } else if (isDeepSeekReservedHostedToolName(tool.name ?? "")) {
+          continue;
+        } else {
+          filtered.push(tool);
+        }
+      }
+      clientTools = filtered;
+      // DeepSeek does not allow deferred tools together with hosted web tools.
+      clientTools = clientTools.map((tool) => {
+        const copy = { ...tool };
+        delete copy.defer_loading;
+        return copy;
+      });
+    }
+    // At least one tool must be immediately visible. A hosted server tool is
+    // already loaded; otherwise load the first client tool when all deferred.
+    if (serverTools.length === 0 && clientTools.length > 0 && allDeferred) {
+      const first = { ...clientTools[0] };
+      delete first.defer_loading;
+      clientTools[0] = first;
+    }
+    return [...serverTools, ...clientTools];
+  }
+
+  /** Reports whether baseURL targets DeepSeek's official API host. */
+  isDeepSeekEndpoint(): boolean {
+    return isDeepSeekBaseURL(this.baseURL);
+  }
+
+  /** Implements NativeDeepSeekWebToolsProvider. */
+  supportsDeepSeekNativeWebTools(): boolean {
+    return this.isDeepSeekEndpoint();
+  }
+
+  private deepSeekHostedWebToolsDeclared(tools: ToolDefinition[]): boolean {
+    if (!this.isDeepSeekEndpoint()) return false;
+    for (const tool of tools) {
+      if (tool.kind !== "hosted") continue;
+      if (
+        tool.name === hostedToolWebSearch ||
+        tool.name === hostedToolDeepSeekWebSearch ||
+        tool.name === hostedToolDeepSeekReadURL
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** Implements HostedToolAliasProvider. */
+  hostedToolAliases(
+    tools: ToolDefinition[],
+  ): Record<string, string> | undefined {
+    if (
+      !this.isDeepSeekEndpoint() ||
+      !this.deepSeekHostedWebToolsDeclared(tools)
+    ) {
+      return undefined;
+    }
+    return deepSeekReservedClientToolAliases(tools, true);
+  }
+
+  private deepSeekToolChoiceAliases(
+    tools: ToolDefinition[],
+  ): Record<string, string> {
+    if (!this.deepSeekHostedWebToolsDeclared(tools)) return {};
+    const aliases: Record<string, string> = {
+      ...(deepSeekReservedClientToolAliases(tools, true) ?? {}),
+    };
+    const names = new Set<string>();
+    for (const tool of tools) {
+      if (tool.kind !== "hosted") names.add(tool.name.trim());
+    }
+    for (const reserved of deepSeekReservedHostedToolNamesList()) {
+      const mapped = deepSeekReservedToolAlias(reserved);
+      if (
+        mapped.ok &&
+        names.has(mapped.alias) &&
+        !names.has(reserved) &&
+        aliases[reserved] === undefined
+      ) {
+        aliases[reserved] = mapped.alias;
+      }
+    }
+    return aliases;
+  }
+
+  private deepSeekHistoryToolName(
+    tools: ToolDefinition[],
+    name: string,
+  ): string {
+    if (!this.deepSeekHostedWebToolsDeclared(tools)) return name;
+    const mapped = deepSeekReservedToolAlias(name);
+    return mapped.ok ? mapped.alias : name;
+  }
+
+  private deepSeekWireToolCallAliases(
+    tools: ToolDefinition[],
+  ): Record<string, string> | undefined {
+    const aliases = deepSeekReservedClientToolAliases(
+      tools,
+      this.deepSeekHostedWebToolsDeclared(tools),
+    );
+    if (aliases === undefined) return undefined;
+    const inverse: Record<string, string> = {};
+    for (const [canonical, wire] of Object.entries(aliases)) {
+      inverse[wire] = canonical;
+    }
+    return inverse;
+  }
+
+  /** Implements HostedToolReservedNamesProvider. */
+  hostedToolReservedNames(tools: ToolDefinition[]): string[] {
+    if (!this.isDeepSeekEndpoint()) return [];
+    for (const tool of tools) {
+      if (tool.kind !== "hosted") continue;
+      if (
+        tool.name === hostedToolWebSearch ||
+        tool.name === hostedToolDeepSeekWebSearch ||
+        tool.name === hostedToolDeepSeekReadURL
+      ) {
+        return [...deepSeekReservedHostedToolNamesList()];
+      }
+    }
+    return [];
+  }
+
+  private requestModelID(modelID: string): string {
+    if (!this.isDeepSeekEndpoint()) return modelID;
+    return normalizeDeepSeekModelID(modelID);
+  }
+
+  private convertDocumentBlock(
+    file: NonNullable<ContentBlock["file"]>,
+  ): AnthropicContentBlock {
+    const block: AnthropicContentBlock = {
+      type: "document",
+      title: file.title,
+      context: file.description,
+    };
+    if ((file.id ?? "") !== "") {
+      block.source = { type: "file", file_id: file.id };
+      return block;
+    }
+    let mimeType = (file.mimeType ?? "").trim();
+    if (mimeType === "") mimeType = "application/pdf";
+    if ((file.data ?? "") !== "") {
+      if (this.isDeepSeekEndpoint()) {
+        if (mimeType.toLowerCase().startsWith("text/")) {
+          try {
+            const decoded = new TextDecoder().decode(
+              decodeBase64(file.data as string),
+            );
+            block.source = {
+              type: "text",
+              media_type: mimeType,
+              data: decoded,
+            };
+            return block;
+          } catch {
+            // fall through to the explicit unavailable notice
+          }
+        }
+        return {
+          type: "text",
+          text: `[document unavailable: DeepSeek requires a Files API file_id for ${mimeType} attachments]`,
+        };
+      }
+      block.source = {
+        type: "base64",
+        media_type: mimeType,
+        data: file.data,
+      };
+      return block;
+    }
+    if ((file.url ?? "") !== "" && !this.isDeepSeekEndpoint()) {
+      block.source = { type: "url", url: file.url };
+      return block;
+    }
+    return {
+      type: "text",
+      text: `[document unavailable: no inline data or Files API reference for ${mimeType}]`,
+    };
   }
 
   private thinkingFormatForModel(model: Model): string {
@@ -1197,6 +1669,85 @@ export class Provider extends BaseProvider implements ProviderInterface {
     }
     return "";
   }
+}
+
+function anthropicStreamErrorMessage(
+  streamErr: AnthropicStreamError | undefined,
+): string {
+  if (streamErr === undefined || streamErr.message === "") {
+    return "stream error";
+  }
+  if (streamErr.type !== "") {
+    return `${streamErr.type}: ${streamErr.message}`;
+  }
+  return streamErr.message;
+}
+
+function isAnthropicStreamStartTimeoutMessage(message: string): boolean {
+  const lower = message.toLowerCase();
+  return (
+    lower.includes("timeout") ||
+    lower.includes("timed out") ||
+    message.includes("超时")
+  );
+}
+
+function applyAnthropicUsage(
+  dst: Usage | undefined,
+  src: AnthropicUsage,
+  finalWins: boolean,
+): Usage {
+  const usage: Usage = dst ?? {
+    input: 0,
+    output: 0,
+    cacheRead: 0,
+    cacheWrite: 0,
+    totalTokens: 0,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+  };
+  if (finalWins) {
+    if (src.input_tokens !== undefined) usage.input = src.input_tokens;
+    if (src.output_tokens !== undefined) usage.output = src.output_tokens;
+    if (src.cache_read_input_tokens !== undefined) {
+      usage.cacheRead = src.cache_read_input_tokens;
+    }
+    if (src.cache_creation_input_tokens !== undefined) {
+      usage.cacheWrite = src.cache_creation_input_tokens;
+    }
+  } else {
+    if (
+      src.input_tokens !== undefined &&
+      src.input_tokens > 0 &&
+      usage.input === 0
+    ) {
+      usage.input = src.input_tokens;
+    }
+    if (src.output_tokens !== undefined && src.output_tokens > 0) {
+      usage.output = src.output_tokens;
+    }
+    if (
+      src.cache_read_input_tokens !== undefined &&
+      src.cache_read_input_tokens > 0 &&
+      usage.cacheRead === 0
+    ) {
+      usage.cacheRead = src.cache_read_input_tokens;
+    }
+    if (
+      src.cache_creation_input_tokens !== undefined &&
+      src.cache_creation_input_tokens > 0 &&
+      usage.cacheWrite === 0
+    ) {
+      usage.cacheWrite = src.cache_creation_input_tokens;
+    }
+  }
+  if (src.server_tool_use !== undefined) {
+    usage.serverToolUse = {
+      webSearchRequests: src.server_tool_use.web_search_requests ?? 0,
+      toolSearch: src.server_tool_use.tool_search ?? 0,
+      toolFetchRequests: 0,
+    };
+  }
+  return usage;
 }
 
 function cloneHeaders(
@@ -1287,6 +1838,8 @@ export function anthropicToolChoiceFor(
   model: Model | undefined,
   tools: AnthropicTool[],
   opts: ResponseOptions | undefined,
+  thinkingActive = false,
+  toolAliases: Record<string, string> = {},
 ): AnthropicToolChoice | undefined {
   if (
     tools.length === 0 ||
@@ -1304,7 +1857,62 @@ export function anthropicToolChoiceFor(
   if (opts?.parallelTools !== undefined) {
     disableParallel = !opts.parallelTools;
   }
-  return { type: "auto", disable_parallel_tool_use: disableParallel };
+  let choiceType = "auto";
+  let choiceName = "";
+  if (opts?.toolChoice !== undefined) {
+    switch (opts.toolChoice.type ?? "") {
+      case "none":
+        return { type: "none" };
+      case "auto":
+        choiceType = "auto";
+        break;
+      case "required":
+      case "any":
+        choiceType = "any";
+        if (thinkingActive) choiceType = "auto";
+        break;
+      case "function":
+      case "tool": {
+        choiceType = "tool";
+        choiceName = opts.toolChoice.name ?? "";
+        if (toolAliases[choiceName] !== undefined) {
+          choiceName = toolAliases[choiceName];
+        }
+        let available = false;
+        for (const tool of tools) {
+          if ((tool.type ?? "") === "" && tool.name === choiceName) {
+            available = true;
+            break;
+          }
+        }
+        if (thinkingActive || choiceName === "" || !available) {
+          choiceType = "auto";
+          choiceName = "";
+        }
+        break;
+      }
+    }
+  }
+  return {
+    type: choiceType,
+    ...(choiceName !== "" ? { name: choiceName } : {}),
+    disable_parallel_tool_use: disableParallel,
+  };
+}
+
+function normalizeStopSequences(values: string[]): string[] {
+  const result: string[] = [];
+  for (const value of values) {
+    if (value === "") continue;
+    if (new TextEncoder().encode(value).length > 512) {
+      throw new Error("stop sequence exceeds the 512-byte API limit");
+    }
+    result.push(value);
+  }
+  if (result.length > 16) {
+    throw new Error(`too many stop sequences: ${result.length} (maximum 16)`);
+  }
+  return result;
 }
 
 /**

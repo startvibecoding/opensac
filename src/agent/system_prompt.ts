@@ -55,6 +55,16 @@ export interface SystemPromptOptions {
    * executed one.
    */
   shellPath?: string;
+  /** Maps canonical tool names to provider-safe wire names. */
+  toolAliases?: Record<string, string>;
+}
+
+function promptToolName(
+  aliases: Record<string, string> | undefined,
+  name: string,
+): string {
+  const alias = aliases?.[name];
+  return alias !== undefined && alias !== "" ? alias : name;
 }
 
 const authoredSystemPrompt = `When creating a git commit, include this trailer exactly:
@@ -90,11 +100,15 @@ export function buildSystemPromptWithOptions(
   const shell = resolveBashShell(options.shellPath ?? "");
 
   // Core identity and environment
+  const lsTool = promptToolName(options.toolAliases, "ls");
+  const findTool = promptToolName(options.toolAliases, "find");
+  const grepTool = promptToolName(options.toolAliases, "grep");
+  const readTool = promptToolName(options.toolAliases, "read");
   out += `You are OpenSAC, an AI coding assistant operating in a terminal environment.
 
 ## IMPORTANT WORKFLOW
 When working on a project that has context files (AGENTS.md, CLAUDE.md, .cursorrules, etc.),
-always read and follow those files first before exploring the codebase with ls, find, or grep.
+always read and follow those files first before exploring the codebase with ${lsTool}, ${findTool}, or ${grepTool}.
 Context files contain project-specific conventions, architecture details, and coding guidelines
 that should guide your approach.
 
@@ -132,7 +146,7 @@ Prefer POSIX shell syntax and $VAR environment variables. Path separators work w
 You are in READ-ONLY mode. You can analyze code and create plans but CANNOT modify files or execute commands.
 
 Permissions:
-- READ: ✅ (read, grep, find, ls)
+- READ: ✅ (${readTool}, ${grepTool}, ${findTool}, ${lsTool})
 - PLAN: ✅
 - WRITE: ❌
 - EDIT: ❌
@@ -228,7 +242,7 @@ ${toolsList}
 - Local execution policy: ${toolExecutionMode} mode, at most ${maxToolConcurrency} local tool call(s) in flight per batch. This limit does not control provider-hosted tools.
 
 ## Tool Selection Rules
-- For file inspection and discovery, use dedicated tools first: read for file contents, ls for directory listings, grep for content search, and find for filename/path search.
+- For file inspection and discovery, use dedicated tools first: ${readTool} for file contents, ${lsTool} for directory listings, ${grepTool} for content search, and ${findTool} for filename/path search.
 - Avoid using bash for basic file inspection when an equivalent dedicated tool is available.
 - Bash commands already run in the working directory shown above. Do not prefix bash commands with cd ${cwd} && unless you intentionally need a different directory.
 - Use bash for builds, tests, package managers, generated-code commands, git commands, and other shell operations that dedicated tools cannot express.
@@ -237,7 +251,7 @@ ${toolsList}
 	`;
 
   // Guidelines section
-  const guidelines = buildGuidelines(toolGuidelines);
+  const guidelines = buildGuidelines(toolGuidelines, options.toolAliases);
   out += `Guidelines:
 ${guidelines}
 
@@ -421,7 +435,10 @@ function formatToolListWithSnippets(
 }
 
 /** Builds the guidelines section for the system prompt. */
-function buildGuidelines(toolGuidelines: string[]): string {
+function buildGuidelines(
+  toolGuidelines: string[],
+  toolAliases?: Record<string, string>,
+): string {
   let out = "";
 
   for (const g of toolGuidelines) {
@@ -431,7 +448,7 @@ function buildGuidelines(toolGuidelines: string[]): string {
   const generalGuidelines = [
     "Be concise in your responses",
     "Show file paths clearly when working with files",
-    "Prefer dedicated tools for file inspection and discovery: read for file contents, ls for directory listing, grep for content search, and find for filename search",
+    `Prefer dedicated tools for file inspection and discovery: ${promptToolName(toolAliases, "read")} for file contents, ${promptToolName(toolAliases, "ls")} for directory listing, ${promptToolName(toolAliases, "grep")} for content search, and ${promptToolName(toolAliases, "find")} for filename search`,
     "Use bash only when a task needs a shell command that dedicated tools cannot express well",
     "Read files before modifying them to understand context",
     "Verify your changes work when possible",

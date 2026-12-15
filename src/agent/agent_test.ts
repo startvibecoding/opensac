@@ -10,6 +10,11 @@ import {
   createUserMessage,
 } from "../provider/types.ts";
 import { createMockProvider } from "../provider/mock.ts";
+import {
+  deepSeekReservedClientToolAliases,
+  deepSeekReservedHostedToolNamesList,
+} from "../provider/mod.ts";
+import { defaultSettings } from "../config/settings.ts";
 import { createRegistry } from "../tools/mod.ts";
 import { type Tool } from "../tools/mod.ts";
 import {
@@ -198,6 +203,119 @@ test("no registry means no registered tools", () => {
   const a = createAgentWithLoopConfig({ mode: "agent" }, undefined);
   assertEquals(a.isToolRegisteredForRun("read"), false);
   assertEquals(a.frozenSystemPrompt(), "");
+});
+
+function fakeAgentTool(name: string): Tool {
+  return {
+    name: () => name,
+    description: () => name,
+    promptSnippet: () => `${name} snippet`,
+    promptGuidelines: () => [],
+    parameters: () => ({ type: "object" }),
+    execute: () => ({ text: "ok" }),
+  };
+}
+
+test("AgentKeepsLocalWebSearchWhenProviderDeclinesHostedSearch", () => {
+  const p = createMockProvider("deepseek", [], []);
+  p.setAPI("openai-responses");
+  (p as unknown as Record<string, unknown>)["supportsNativeHostedWebSearch"] =
+    () => false;
+  const settings = defaultSettings();
+  settings.webSearch = { enabled: true };
+  const registry = createRegistry("/tmp", undefined);
+  registry.register(fakeAgentTool("web_search"));
+  registry.register(fakeAgentTool("web_fetch"));
+  const a = createAgentWithLoopConfig(
+    { provider: p, mode: "agent", settings },
+    registry,
+  );
+  const names = a.frozenToolDefinitions().map((d) => d.name);
+  assert(!names.some((n) => n === "openai_responses_web_search"));
+  assert(names.includes("web_search"));
+  assert(names.includes("web_fetch"));
+});
+
+test("AgentExposesDeepSeekAnthropicHostedWebTools", () => {
+  const p = createMockProvider("anthropic", [], []);
+  p.setAPI("anthropic-messages");
+  const caps = p as unknown as Record<string, unknown>;
+  caps["supportsDeepSeekNativeWebTools"] = () => true;
+  caps["hostedToolReservedNames"] = () => deepSeekReservedHostedToolNamesList();
+  caps["hostedToolAliases"] = (tools: unknown[]) =>
+    deepSeekReservedClientToolAliases(tools as never, true);
+  const settings = defaultSettings();
+  settings.webSearch = { enabled: false };
+  const registry = createRegistry("/tmp", undefined);
+  for (const name of ["read", "find", "web_search", "web_fetch"]) {
+    registry.register(fakeAgentTool(name));
+  }
+  const a = createAgentWithLoopConfig(
+    { provider: p, mode: "agent", settings },
+    registry,
+  );
+  const defs = a.frozenToolDefinitions();
+  const hosted = defs.filter((d) => d.kind === "hosted");
+  assert(
+    hosted.some(
+      (d) =>
+        d.name === "deepseek_web_search" &&
+        d.providerType === "anthropic-messages",
+    ),
+  );
+  assert(hosted.some((d) => d.name === "deepseek_read_url"));
+  const clientNames = defs
+    .filter((d) => d.kind !== "hosted")
+    .map((d) => d.name);
+  assert(!clientNames.includes("web_search"));
+  assert(!clientNames.includes("web_fetch"));
+  assert(!clientNames.includes("find"));
+  assert(clientNames.includes("find_files"));
+  assert(a.isToolRegisteredForRun("find"));
+  assert(a.isToolRegisteredForRun("find_files"));
+  assertEquals(a.canonicalToolName("find_files"), "find");
+  const prompt = a.frozenSystemPrompt();
+  assert(prompt.includes("find_files"));
+  assert(!prompt.includes("ls, find, or grep"));
+});
+
+test("AgentExposesDeepSeekResponsesHostedWebTools", () => {
+  const p = createMockProvider("openai", [], []);
+  p.setAPI("openai-responses");
+  const caps = p as unknown as Record<string, unknown>;
+  caps["supportsDeepSeekNativeWebTools"] = () => true;
+  caps["hostedToolReservedNames"] = () => deepSeekReservedHostedToolNamesList();
+  caps["hostedToolAliases"] = (tools: unknown[]) =>
+    deepSeekReservedClientToolAliases(tools as never, true);
+  const settings = defaultSettings();
+  settings.webSearch = { enabled: false };
+  const registry = createRegistry("/tmp", undefined);
+  for (const name of ["read", "find", "web_search", "web_fetch"]) {
+    registry.register(fakeAgentTool(name));
+  }
+  const a = createAgentWithLoopConfig(
+    { provider: p, mode: "agent", settings },
+    registry,
+  );
+  const defs = a.frozenToolDefinitions();
+  assert(
+    defs.some(
+      (d) =>
+        d.kind === "hosted" &&
+        d.name === "deepseek_web_search" &&
+        d.providerType === "openai-responses",
+    ),
+  );
+  assert(
+    defs.some((d) => d.kind === "hosted" && d.name === "deepseek_read_url"),
+  );
+  const clientNames = defs
+    .filter((d) => d.kind !== "hosted")
+    .map((d) => d.name);
+  assert(!clientNames.includes("web_search"));
+  assert(!clientNames.includes("web_fetch"));
+  assert(clientNames.includes("find_files"));
+  assert(a.isToolRegisteredForRun("find_files"));
 });
 
 test("supportsImages reflects model input capabilities", () => {

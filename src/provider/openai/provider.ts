@@ -37,6 +37,7 @@ import {
   retryDelay,
   retryErrorDetail,
 } from "../retry.ts";
+import { type RequestDefaults } from "../request_defaults.ts";
 import { nextToolCallFallbackId } from "../toolcall_id.ts";
 import {
   type ChatParams,
@@ -97,6 +98,14 @@ import {
   validateResponsesConfig,
 } from "./responses_config.ts";
 import { ResponsesRunManager } from "./responses_runtime.ts";
+import {
+  deepSeekHostedToolAliases,
+  deepSeekHostedToolReservedNames,
+  deepSeekResponsesHostedWebToolsDeclared,
+  isDeepSeekResponsesEndpoint,
+  responsesModelIDFor,
+  responsesToolTypeFor,
+} from "./responses_deepseek.ts";
 import { ThinkSplitter } from "./think_split.ts";
 
 /** Implements the OpenAI Chat Completions API. */
@@ -113,6 +122,11 @@ export class Provider extends BaseProvider implements ProviderInterface {
   responsesConfig: ResponsesWireConfig | undefined;
   maxImagesPerRequest: number;
   retryConfig: RetryConfig | undefined;
+  safetyCheck = "";
+  /** Installs provider-level request defaults from the resolved preset. */
+  setRequestDefaults(defaults: RequestDefaults): void {
+    this.safetyCheck = defaults.safetyCheck.trim();
+  }
   /** Records parameters the endpoint rejected so later runs can omit them. */
   parameterFallbackHandler: ParameterFallbackHandler | undefined;
   /** Per-model fallbacks learned at runtime. */
@@ -153,6 +167,47 @@ export class Provider extends BaseProvider implements ProviderInterface {
   /** Reports whether this endpoint supports native conversation titles. */
   supportsNativeTitle(): boolean {
     return supportsNativeTitleBaseURL(this.baseURL);
+  }
+
+  /** Reports whether baseURL targets DeepSeek's official API host. */
+  isDeepSeekResponsesEndpoint(): boolean {
+    return isDeepSeekResponsesEndpoint(this);
+  }
+
+  /** Maps retired DeepSeek Responses model IDs to canonical IDs. */
+  responsesModelID(modelID: string): string {
+    return responsesModelIDFor(this.baseURL, modelID);
+  }
+
+  /** Maps a hosted Responses tool type for the endpoint. */
+  responsesToolType(toolType: string): string {
+    return responsesToolTypeFor(this.baseURL, toolType);
+  }
+
+  /** Implements NativeHostedWebSearchProvider. */
+  supportsNativeHostedWebSearch(): boolean {
+    return true;
+  }
+
+  /** Implements NativeDeepSeekWebToolsProvider. */
+  supportsDeepSeekNativeWebTools(): boolean {
+    return this.isDeepSeekResponsesEndpoint();
+  }
+
+  deepSeekResponsesHostedWebToolsDeclared(tools: ToolDefinition[]): boolean {
+    return deepSeekResponsesHostedWebToolsDeclared(this.baseURL, tools);
+  }
+
+  /** Implements HostedToolAliasProvider. */
+  hostedToolAliases(
+    tools: ToolDefinition[],
+  ): Record<string, string> | undefined {
+    return deepSeekHostedToolAliases(this.baseURL, tools);
+  }
+
+  /** Implements HostedToolReservedNamesProvider. */
+  hostedToolReservedNames(tools: ToolDefinition[]): string[] {
+    return deepSeekHostedToolReservedNames(this.baseURL, tools);
   }
 
   /** Implements ResponseStateModeProvider. */

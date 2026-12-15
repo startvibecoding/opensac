@@ -74,6 +74,19 @@ import {
   supportsReasoningSummary,
   validateResponsesCapabilitiesForRequest,
 } from "./responses_config.ts";
+import { hostedToolType } from "../hosted_tools.ts";
+import {
+  deepSeekReservedToolAlias,
+  isDeepSeekBaseURL,
+} from "../vendor_deepseek.ts";
+import {
+  deepSeekHostedToolAliases,
+  deepSeekResponsesHostedWebToolsDeclared,
+  deepSeekWireToolCallAliases,
+  responsesModelIDFor,
+  responsesToolTypeFor,
+  sanitizeDeepSeekResponsesRequest,
+} from "./responses_deepseek.ts";
 
 // ─── wire types (JSON tag names) ─────────────────────────────────────────────
 
@@ -103,7 +116,10 @@ export interface ResponsesRequest {
   service_tier?: string;
   metadata?: Record<string, string>;
   safety_identifier?: string;
+  safety_check?: { level: string };
   title?: { enabled: boolean };
+  /** local compatibility diagnostics (never serialized) */
+  diagnostics?: Array<Record<string, unknown>>;
 }
 
 export interface ResponsesReasoning {
@@ -226,6 +242,11 @@ export interface ResponsesUsage {
   total_tokens: number;
   input_tokens_details?: { cached_tokens: number };
   output_tokens_details?: { reasoning_tokens: number };
+  server_tool_use?: {
+    web_search_requests: number;
+    tool_search: number;
+    tool_fetch_requests: number;
+  };
 }
 
 export interface ResponsesInputItem {
@@ -380,6 +401,14 @@ function decodeResponsesUsage(value: unknown): ResponsesUsage | undefined {
       reasoning_tokens: optNumber(outputDetails, "reasoning_tokens") ?? 0,
     };
   }
+  const serverToolUse = optRecord(rec, "server_tool_use");
+  if (serverToolUse !== undefined) {
+    usage.server_tool_use = {
+      web_search_requests: optNumber(serverToolUse, "web_search_requests") ?? 0,
+      tool_search: optNumber(serverToolUse, "tool_search") ?? 0,
+      tool_fetch_requests: optNumber(serverToolUse, "tool_fetch_requests") ?? 0,
+    };
+  }
   return usage;
 }
 
@@ -405,6 +434,7 @@ export interface ResponsesProviderHost extends ResponsesConfigHost {
   client: { fetch(input: string | URL, init?: RequestInit): Promise<Response> };
   headers?: Record<string, string>;
   disableReasoning: boolean;
+  safetyCheck?: string;
   retryConfig?: RetryConfig;
   models(): Model[];
   getModel(id: string): Model | undefined;
@@ -436,6 +466,7 @@ export async function* chatResponses(
     }
   }
 
+  modelID = responsesModelIDFor(p.baseURL, modelID);
   const model = p.getModel(modelID);
   try {
     validateResponsesCapabilitiesForRequest(p, model, params, false);
@@ -662,6 +693,7 @@ function toWireRequest(req: ResponsesRequest): Record<string, unknown> {
   if (req.safety_identifier !== undefined && req.safety_identifier !== "") {
     out["safety_identifier"] = req.safety_identifier;
   }
+  if (req.safety_check !== undefined) out["safety_check"] = req.safety_check;
   if (req.title !== undefined) out["title"] = req.title;
   return out;
 }
@@ -736,7 +768,10 @@ export function buildResponsesRequest(
     model: modelID,
     instructions: params.systemPrompt,
     input,
-    tools: mergeResponsesTools(p, convertResponsesTools(params.tools ?? [])),
+    tools: mergeResponsesTools(
+      p,
+      convertResponsesTools(params.tools ?? [], p.baseURL),
+    ),
     temperature: params.temperature,
     top_p: params.topP,
     stream,
@@ -752,12 +787,24 @@ export function buildResponsesRequest(
   if (params.maxTokens > 0) {
     reqBody.max_output_tokens = params.maxTokens;
   }
-  if (
-    params.titleEnabled === true &&
-    supportsNativeTitleBaseURL(p.baseURL) &&
-    !responsesToolsUseWebSearch(reqBody.tools ?? [])
-  ) {
+  if (params.titleEnabled === true && supportsNativeTitleBaseURL(p.baseURL)) {
     reqBody.title = { enabled: true };
+  }
+  if (isDeepSeekBaseURL(p.baseURL)) {
+    let safetyCheck = params.safetyCheck ?? "";
+    if (safetyCheck.trim() === "") safetyCheck = p.safetyCheck ?? "";
+    switch (safetyCheck.trim().toLowerCase()) {
+      case "high":
+        reqBody.safety_check = { level: "high" };
+        break;
+      case "":
+      case "low":
+        break;
+      default:
+        throw new Error(
+          `unsupported DeepSeek safety_check level ${JSON.stringify(safetyCheck)} (use high or low)`,
+        );
+    }
   }
 
   if (
@@ -816,6 +863,7 @@ export function buildResponsesRequest(
     reqBody.temperature = undefined;
     reqBody.top_p = undefined;
   }
+  reqBody.diagnostics = sanitizeDeepSeekResponsesRequest(p.baseURL, reqBody);
   return reqBody;
 }
 
@@ -828,7 +876,7 @@ export function responsesRequestDiagnostics(
   params: ChatParams,
   req: ResponsesRequest,
 ): Array<Record<string, unknown>> {
-  const result: Array<Record<string, unknown>> = [];
+  const result: Array<Record<string, unknown>> = [...(req.diagnostics ?? [])];
   if (
     (params.temperature !== undefined || params.topP !== undefined) &&
     req.temperature === undefined &&
@@ -971,6 +1019,10 @@ export function convertResponsesInput(
   params: ChatParams,
 ): ResponsesInputItem[] {
   let messages = params.messages;
+  const hostedAliases = deepSeekResponsesHostedWebToolsDeclared(
+    p.baseURL,
+    params.tools ?? [],
+  );
   const maxImages = p.maxImagesPerRequestForRequest(params);
   if (maxImages > 0) {
     messages = limitImageHistory(messages, maxImages);
@@ -1019,18 +1071,23 @@ export function convertResponsesInput(
         }
         for (const c of msg.contents ?? []) {
           if (c.type === "toolCall" && c.toolCall != null) {
+            let name = c.toolCall.name;
+            if (hostedAliases) {
+              const aliased = deepSeekReservedToolAlias(name);
+              if (aliased.ok && aliased.alias !== "") name = aliased.alias;
+            }
             if (c.toolCall.kind === "custom") {
               items.push({
                 type: "custom_tool_call",
                 call_id: c.toolCall.id,
-                name: c.toolCall.name,
+                name,
                 input: c.toolCall.input,
               });
             } else {
               items.push({
                 type: "function_call",
                 call_id: c.toolCall.id,
-                name: c.toolCall.name,
+                name,
                 arguments: rawArguments(c.toolCall),
               });
             }
@@ -1183,29 +1240,37 @@ export function responseCustomToolOutput(msg: Message): unknown {
 
 export function convertResponsesTools(
   tools: ToolDefinition[],
+  baseURL = "",
 ): ResponsesTool[] {
   const result: ResponsesTool[] = [];
   const seenHosted = new Set<string>();
+  const aliases = deepSeekHostedToolAliases(baseURL, tools) ?? {};
   for (const t of tools) {
     if (t.kind === "hosted") {
       // Resolved via the shared hosted-tool registry in the caller; unknown
       // hosted tools are skipped so gateways never receive guesses.
-      const toolType =
-        t.providerType === "responses" || t.providerType === "openai-responses"
-          ? t.name === "web_search" || t.name === "openai_responses_web_search"
-            ? "web_search"
-            : t.name
-          : "";
-      if (toolType === "") continue;
+      let toolType = hostedToolType(t.providerType ?? "", t.name);
+      if (toolType === "") {
+        if (
+          t.providerType === "responses" ||
+          t.providerType === "openai-responses"
+        ) {
+          toolType = t.name;
+        } else {
+          continue;
+        }
+      }
+      toolType = responsesToolTypeFor(baseURL, toolType);
       if (seenHosted.has(toolType)) continue;
       seenHosted.add(toolType);
       result.push({ type: toolType });
       continue;
     }
+    const name = aliases[t.name] ?? t.name;
     if (t.kind === "custom") {
       result.push({
         type: "custom",
-        name: t.name,
+        name,
         description: t.description,
         format: t.format,
       });
@@ -1213,7 +1278,7 @@ export function convertResponsesTools(
     }
     result.push({
       type: "function",
-      name: t.name,
+      name,
       description: t.description,
       parameters: t.parameters,
     });
@@ -1249,6 +1314,10 @@ export async function* parseResponsesSSE(
   diagnostics: Array<Record<string, unknown>>,
   state: { visibleOutput: boolean },
 ): AsyncGenerator<StreamEvent> {
+  const wireAliases = deepSeekWireToolCallAliases(
+    p.baseURL,
+    params.tools ?? [],
+  );
   let textContent = "";
   let reasoning = "";
   let stopReason = "";
@@ -1518,9 +1587,13 @@ export async function* parseResponsesSSE(
     let id = call.id;
     if (id === "") id = call.itemID;
     if (id === "") id = nextToolCallFallbackId("openai_toolcall");
+    let name = call.name;
+    if (wireAliases !== undefined && wireAliases[name] !== undefined) {
+      name = wireAliases[name];
+    }
     const tc = {
       id,
-      name: call.name,
+      name,
       kind: call.kind,
       input: call.input,
       arguments: decodeArguments(call.arguments),
@@ -1655,6 +1728,13 @@ export function convertResponsesUsage(
   }
   if (u.output_tokens_details !== undefined) {
     usage.reasoning = u.output_tokens_details.reasoning_tokens;
+  }
+  if (u.server_tool_use !== undefined) {
+    usage.serverToolUse = {
+      webSearchRequests: u.server_tool_use.web_search_requests,
+      toolSearch: u.server_tool_use.tool_search,
+      toolFetchRequests: u.server_tool_use.tool_fetch_requests,
+    };
   }
   return usage;
 }

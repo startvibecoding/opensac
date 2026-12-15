@@ -101,6 +101,7 @@ export function cloneContentBlock(block: ContentBlock): ContentBlock {
   if (block.cache_control !== undefined) {
     cloned.cache_control = { ...block.cache_control };
   }
+  if (block.raw !== undefined) cloned.raw = cloneJSON(block.raw);
   return cloned;
 }
 

@@ -251,6 +251,9 @@ export class ResponsesNormalizer {
       case "response.reasoning_summary_text.done":
       case "response.reasoning_text.delta":
       case "response.reasoning_text.done":
+      case "response.web_search_call.in_progress":
+      case "response.web_search_call.searching":
+      case "response.web_search_call.completed":
       case "response.completed":
       case "response.incomplete":
       case "response.failed":
@@ -999,6 +1002,8 @@ export function isKnownResponsesItemType(itemType: string): boolean {
     case "custom_tool_call":
     case "custom_tool_call_output":
     case "item_reference":
+    case "tool_search_call":
+    case "tool_search_output":
     case "web_search_call":
     case "file_search_call":
     case "code_interpreter_call":

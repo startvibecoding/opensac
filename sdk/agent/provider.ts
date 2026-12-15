@@ -45,6 +45,12 @@ export interface ChatParams {
   abort?: AbortSignal;
   /** Requests an in-band conversation title from endpoints that support it. */
   titleEnabled?: boolean;
+  /** Explicit stop sequences; empty uses the provider default. */
+  stopSequences?: string[];
+  /** Provider metadata user identifier. */
+  userId?: string;
+  /** Provider content-safety review level (DeepSeek supports "high"). */
+  safetyCheck?: string;
 }
 
 /** ThinkingLevel represents the thinking/reasoning level. */

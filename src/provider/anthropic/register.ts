@@ -4,6 +4,7 @@ import {
   type ProviderConfig,
 } from "../../config/mod.ts";
 import { register } from "../registry.ts";
+import { applyRequestDefaults } from "../request_defaults.ts";
 import { type Model, type ModelCompat, type ModelPricing } from "../types.ts";
 import { createAnthropicProvider, defaultModels } from "./provider.ts";
 
@@ -91,12 +92,14 @@ function cloneBool(v: boolean | undefined): boolean | undefined {
 function anthropicProviderFromConfig(
   cfg: ProviderConfig,
 ): ReturnType<typeof createAnthropicProvider> {
-  return createAnthropicProvider(
+  const p = createAnthropicProvider(
     cfg.apiKey ?? "",
     cfg.baseUrl ?? "",
     resolveAnthropicModels(cfg),
     { proxyUrl: cfg.httpProxy ?? "" },
   );
+  applyRequestDefaults(p, cfg);
+  return p;
 }
 
 // Mirrors the Go init(): register the generic Anthropic-compatible provider

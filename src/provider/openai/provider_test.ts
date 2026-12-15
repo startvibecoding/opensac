@@ -46,6 +46,7 @@ import {
 import {
   chatAndCollect,
   createMockOpenAIProvider,
+  decodeBody,
   dummyClient,
   errorAfterStream,
   mockClient,
@@ -1136,6 +1137,153 @@ test("OpenAIRequiresReasoningContentOnAssistant", async () => {
   assert(messages.length > 0);
   assert("reasoning_content" in messages[0]);
   assertEquals(messages[0]["reasoning_content"], "");
+});
+
+test("OpenAIOfficialDeepSeekRequiresReasoningContent", () => {
+  const p = createOpenAIProvider("key", "https://api.deepseek.com", []);
+  assertEquals(
+    p.requiresReasoningContentOnAssistant(
+      model("deepseek-v4.1-flash", { reasoning: true }),
+      "deepseek-v4.1-flash",
+    ),
+    true,
+  );
+});
+
+test("OpenAIGatewayDeepSeekDoesNotSynthesizeEmptyReasoning", async () => {
+  const gatewayModel = model("deepseek-v4.1-flash-1017", { reasoning: true });
+  const { provider: p, requests } = createMockOpenAIProvider(
+    [gatewayModel],
+    "data: [DONE]\n",
+  );
+  assertEquals(
+    p.requiresReasoningContentOnAssistant(
+      gatewayModel,
+      "deepseek-v4.1-flash-1017",
+    ),
+    false,
+  );
+  await chatAndCollect(
+    p,
+    params({
+      modelId: "deepseek-v4.1-flash-1017",
+      messages: [
+        createUserMessage("hi"),
+        createAssistantToolCall([{ type: "text", text: "answer" }]),
+      ],
+    }),
+  );
+  const messages = decodeBody(requests[0])["messages"] as Array<
+    Record<string, unknown>
+  >;
+  assert(!("reasoning_content" in messages[1]));
+});
+
+test("OpenAIReplaysActualAssistantReasoningOnToolContinuations", async () => {
+  const models: Array<{ id: string; compat?: Model["compat"] }> = [
+    { id: "qwen3.5-flash" },
+    { id: "qwen3.8-flash" },
+    { id: "glm-5.3-flash" },
+    { id: "minimax-m3" },
+    { id: "step-3.7-flash", compat: { thinkingFormat: "kimi" } },
+    { id: "deepseek-v4.1-flash-1017" },
+  ];
+  for (const tc of models) {
+    const { provider: p, requests } = createMockOpenAIProvider(
+      [model(tc.id, { reasoning: true, compat: tc.compat })],
+      "data: [DONE]\n",
+    );
+    await chatAndCollect(
+      p,
+      params({
+        modelId: tc.id,
+        messages: [
+          createUserMessage("hi"),
+          createAssistantToolCall([
+            { type: "thinking", thinking: "prior reasoning text" },
+            {
+              type: "toolCall",
+              toolCall: { id: "call_1", name: "read", arguments: {} },
+            },
+          ]),
+          createToolResultMessage("call_1", "read", "ok", false),
+        ],
+        tools: [
+          { name: "read", description: "", parameters: { type: "object" } },
+        ],
+      }),
+    );
+    const messages = decodeBody(requests[0])["messages"] as Array<
+      Record<string, unknown>
+    >;
+    assertEquals(
+      messages[1]["reasoning_content"],
+      "prior reasoning text",
+      `${tc.id} should replay recorded reasoning`,
+    );
+  }
+});
+
+test("OpenAIMiMoReplaysReasoningContentWithToolCalls", async () => {
+  const toolCall = {
+    type: "toolCall",
+    toolCall: { id: "call_1", name: "read", arguments: {} },
+  };
+  const tools = [
+    { name: "read", description: "", parameters: { type: "object" } },
+  ];
+
+  async function requestFor(
+    models: Model[],
+    modelId: string,
+    messages: Message[],
+  ): Promise<Array<Record<string, unknown>>> {
+    const p = createOpenAIProvider("fake-key", "https://api.b.ai/v1", models);
+    let body = "";
+    p.client = mockClient((req) => {
+      body = req.body;
+      return new Response("data: [DONE]\n", { status: 200 });
+    });
+    await chatAndCollect(p, params({ modelId, messages, tools }));
+    return JSON.parse(body)["messages"] as Array<Record<string, unknown>>;
+  }
+
+  const recorded = await requestFor(
+    [model("mimo-v2.5-pro", { reasoning: true })],
+    "mimo-v2.5-pro",
+    [
+      createUserMessage("hi"),
+      createAssistantToolCall([
+        { type: "thinking", thinking: "prior reasoning text" },
+        toolCall,
+      ]),
+      createToolResultMessage("call_1", "read", "ok", false),
+    ],
+  );
+  assertEquals(recorded[1]["reasoning_content"], "prior reasoning text");
+  assert(Array.isArray(recorded[1]["tool_calls"]));
+
+  const missing = await requestFor(
+    [model("mimo-v2.5-pro", { reasoning: true })],
+    "mimo-v2.5-pro",
+    [
+      createUserMessage("hi"),
+      createAssistantToolCall([toolCall]),
+      createToolResultMessage("call_1", "read", "ok", false),
+    ],
+  );
+  assertEquals(missing[1]["reasoning_content"], "");
+
+  const unregistered = await requestFor(
+    [model("another-model", { reasoning: true })],
+    "mimo-v2.5-pro",
+    [
+      createUserMessage("hi"),
+      createAssistantToolCall([toolCall]),
+      createToolResultMessage("call_1", "read", "ok", false),
+    ],
+  );
+  assertEquals(unregistered[1]["reasoning_content"], "");
 });
 
 // ─── normalizeToolResultSequence ─────────────────────────────────────────────

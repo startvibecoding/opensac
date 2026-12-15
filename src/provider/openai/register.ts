@@ -4,6 +4,7 @@ import {
 } from "../../config/mod.ts";
 import { modelMaxTokensWasSet } from "../../config/mod.ts";
 import { register } from "../registry.ts";
+import { applyRequestDefaults } from "../request_defaults.ts";
 import { type Model, type ModelCompat, type ModelPricing } from "../types.ts";
 import {
   createOpenAIProvider,
@@ -119,6 +120,7 @@ export function openaiProviderFromConfig(
     p.setUseResponsesAPI(true);
     p.setResponsesConfig(cfg.responses ?? {});
   }
+  applyRequestDefaults(p, cfg);
   return p;
 }
 

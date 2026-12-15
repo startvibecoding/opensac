@@ -113,6 +113,7 @@ function createMockAnthropicProvider(
   sse: string,
   bodies?: CapturedRequest[],
   check?: (req: CapturedRequest) => void,
+  baseURL = "https://api.anthropic.com",
 ): Provider {
   const client: HttpClient = {
     fetch(_input, init) {
@@ -130,7 +131,7 @@ function createMockAnthropicProvider(
   };
   return createAnthropicProviderWithHTTPClient(
     "fake-key",
-    "https://api.anthropic.com",
+    baseURL,
     models,
     client,
   );
@@ -977,6 +978,168 @@ test("AnthropicEmitsRedactedThinkingReplayBlock", async () => {
   assertEquals(replay.replayBlock.data, "opaque");
 });
 
+test("AnthropicEmitsServerToolReplayBlockWithStreamedInput", async () => {
+  const sse =
+    'data: {"type":"content_block_start","index":1,"content_block":{"type":"server_tool_use","id":"srvtoolu_1","name":"web_search","caller":{"type":"direct"}}}\n' +
+    'data: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\\"query\\":\\"python\\"}"}}\n' +
+    'data: {"type":"content_block_stop","index":1}\n' +
+    'data: {"type":"message_stop"}\n';
+  const p = createMockAnthropicProvider([m("claude-test")], sse);
+  const events = await chatAndCollect(p, {
+    ...abortParams(),
+    modelId: "claude-test",
+    messages: [createUserMessage("hi")],
+  });
+  const replay = events.find(
+    (e) =>
+      e.type === streamReplayBlock && e.replayBlock?.type === "server_tool_use",
+  );
+  assert(replay?.replayBlock?.raw !== undefined);
+  assertEquals(replay.replayBlock.raw, {
+    type: "server_tool_use",
+    id: "srvtoolu_1",
+    name: "web_search",
+    caller: { type: "direct" },
+    input: { query: "python" },
+  });
+
+  const messages = p.convertMessages({
+    ...abortParams(),
+    modelId: "claude-test",
+    messages: [
+      createAssistantMessage([
+        { type: "server_tool_use", raw: replay.replayBlock.raw },
+      ]),
+    ],
+  });
+  const serialized = JSON.parse(JSON.stringify(messages)) as Array<{
+    content: Array<Record<string, unknown>>;
+  }>;
+  assertEquals(serialized[0].content[0].type, "server_tool_use");
+  assertEquals(serialized[0].content[0].id, "srvtoolu_1");
+  assertEquals(serialized[0].content[0].input, { query: "python" });
+});
+
+test("AnthropicConvertMessagesPreservesRawReplayBlock", () => {
+  const p = createAnthropicProvider("fake-key", "https://api.anthropic.com", [
+    m("claude-test"),
+  ]);
+  const messages = p.convertMessages({
+    ...abortParams(),
+    messages: [
+      createAssistantMessage([
+        {
+          type: "tool_reference",
+          raw: { type: "tool_reference", tool_name: "read" },
+        },
+      ]),
+    ],
+  });
+  const serialized = JSON.parse(JSON.stringify(messages)) as Array<{
+    content: Array<Record<string, unknown>>;
+  }>;
+  assertEquals(serialized[0].content[0], {
+    type: "tool_reference",
+    tool_name: "read",
+  });
+});
+
+test("AnthropicToolReferenceAndAdditionReplay", () => {
+  const p = createAnthropicProvider("fake-key", "https://api.anthropic.com", [
+    m("claude-test"),
+  ]);
+  const messages = p.convertMessages({
+    ...abortParams(),
+    messages: [
+      {
+        role: "user",
+        contents: [{ type: "tool_reference", toolName: "read" }],
+        timestamp: new Date(),
+      },
+      {
+        role: "assistant",
+        contents: [{ type: "tool_addition", toolName: "write" }],
+        timestamp: new Date(),
+      },
+    ],
+  });
+  const serialized = JSON.parse(JSON.stringify(messages)) as Array<{
+    content: Array<Record<string, unknown>>;
+  }>;
+  assertEquals(serialized[0].content[0], {
+    type: "tool_reference",
+    tool_name: "read",
+  });
+  assertEquals(serialized[1].content[0], {
+    type: "tool_addition",
+    tool: { type: "tool_reference", tool_name: "write" },
+  });
+});
+
+test("AnthropicToolResultCarriesToolReference", () => {
+  const p = createAnthropicProvider("fake-key", "https://api.anthropic.com", [
+    m("claude-test"),
+  ]);
+  const messages = p.convertMessages({
+    ...abortParams(),
+    messages: [
+      createToolResultMessage("call-1", "read", "loaded", false, [
+        { type: "text", text: "loaded" },
+        { type: "tool_reference", toolName: "read" },
+      ]),
+    ],
+  });
+  const serialized = JSON.parse(JSON.stringify(messages)) as Array<{
+    content: Array<Record<string, unknown>>;
+  }>;
+  assert(Array.isArray(serialized[0].content));
+  const blocks = serialized[0].content[0].content as Array<
+    Record<string, unknown>
+  >;
+  assertEquals(blocks.length, 2);
+  assertEquals(blocks[0], { type: "text", text: "loaded" });
+  assertEquals(blocks[1], { type: "tool_reference", tool_name: "read" });
+});
+
+test("AnthropicReplaysSignedThinkingWithToolCall", () => {
+  const p = createAnthropicProvider("fake-key", "https://api.anthropic.com", [
+    m("claude-test"),
+  ]);
+  const messages = p.convertMessages({
+    ...abortParams(),
+    messages: [
+      createUserMessage("hi"),
+      createAssistantMessage([
+        { type: "thinking", thinking: "plan", signature: "sig" },
+        {
+          type: "toolCall",
+          toolCall: {
+            id: "call_1",
+            name: "read",
+            arguments: { path: "a" },
+          },
+        },
+      ]),
+      createToolResultMessage("call_1", "read", "ok", false),
+    ],
+  });
+  const serialized = JSON.parse(JSON.stringify(messages)) as Array<{
+    role: string;
+    content: Array<Record<string, unknown>>;
+  }>;
+  const assistant = serialized[1];
+  assertEquals(assistant.role, "assistant");
+  assertEquals(assistant.content[0], {
+    type: "thinking",
+    thinking: "plan",
+    signature: "sig",
+  });
+  assertEquals(assistant.content[1].type, "tool_use");
+  assertEquals(assistant.content[1].id, "call_1");
+  assertEquals(serialized[2].role, "user");
+  assertEquals(serialized[2].content[0].type, "tool_result");
+});
+
 test("ResolveAnthropicModelsDefaults", () => {
   const models = resolveAnthropicModels(null);
   assertEquals(models.length, 4);
@@ -991,4 +1154,397 @@ test("ResolveAnthropicModelsFromConfig", () => {
   assertEquals(models.length, 1);
   assertEquals(models[0].id, "custom");
   assertEquals(models[0].input, ["text", "image"]);
+});
+
+// ─── DeepSeek official channel compatibility ────────────────────────────────
+
+test("AnthropicDeepSeekHostedWebTools", async () => {
+  const bodies: CapturedRequest[] = [];
+  const p = createMockAnthropicProvider(
+    [m("deepseek-flash", { reasoning: true })],
+    'data: {"type":"message_stop"}\n',
+    bodies,
+    undefined,
+    "https://api.deepseek.com/anthropic",
+  );
+  const req = await captureBody(
+    p,
+    {
+      ...abortParams(),
+      modelId: "deepseek-flash",
+      messages: [createUserMessage("search")],
+      tools: [
+        {
+          name: "web_search",
+          description: "",
+          kind: "hosted",
+          providerType: "anthropic-messages",
+        },
+        {
+          name: "deepseek_web_search",
+          description: "",
+          kind: "hosted",
+          providerType: "anthropic-messages",
+        },
+        {
+          name: "deepseek_read_url",
+          description: "",
+          kind: "hosted",
+          providerType: "anthropic-messages",
+        },
+        {
+          name: "openai_responses_web_search",
+          description: "",
+          kind: "hosted",
+          providerType: "openai-responses",
+        },
+        {
+          name: "read",
+          description: "",
+          parameters: { type: "object" },
+          deferLoading: true,
+        },
+        { name: "find", description: "", parameters: { type: "object" } },
+      ],
+      responseOptions: {
+        toolChoice: { type: "function", name: "find" },
+      },
+    },
+    bodies,
+  );
+  const tools = req["tools"] as Array<Record<string, unknown>>;
+  assertEquals(tools.length, 4);
+  assertEquals(tools[0]["type"], "deepseek_web_search");
+  assertEquals(tools[0]["name"], "deepseek_web_search");
+  assertEquals(tools[1]["type"], "deepseek_read_url");
+  assertEquals(tools[1]["name"], "deepseek_read_url");
+  assertEquals(tools[2]["name"], "read");
+  assertEquals(tools[2]["defer_loading"], undefined);
+  assertEquals(tools[3]["name"], "find_files");
+  const choice = req["tool_choice"] as Record<string, unknown>;
+  assertEquals(choice["type"], "tool");
+  assertEquals(choice["name"], "find_files");
+});
+
+test("AnthropicDeepSeekToolResultImageInsideContent", () => {
+  const p = createAnthropicProvider(
+    "fake-key",
+    "https://api.deepseek.com/anthropic",
+    [m("deepseek-flash")],
+  );
+  const messages = p.convertMessages({
+    ...abortParams(),
+    messages: [
+      createToolResultMessage("toolu_1", "read", "first", false),
+      createToolResultMessage("toolu_2", "screenshot", "second", false, [
+        { type: "text", text: "second" },
+        {
+          type: "image",
+          image: { mimeType: "image/png", data: "abc123" },
+        },
+      ]),
+    ],
+  });
+  const serialized = JSON.parse(JSON.stringify(messages)) as Array<{
+    content: Array<Record<string, unknown>>;
+  }>;
+  assertEquals(serialized.length, 1);
+  const blocks = serialized[0].content;
+  assertEquals(blocks.length, 2);
+  const toolContent = blocks[1]["content"] as Array<Record<string, unknown>>;
+  assertEquals(toolContent.length, 2);
+  assertEquals(toolContent[0]["type"], "text");
+  assertEquals(toolContent[1]["type"], "image");
+});
+
+test("AnthropicDeepSeekDocumentSources", () => {
+  const p = createAnthropicProvider(
+    "fake-key",
+    "https://api.deepseek.com/anthropic",
+    [m("deepseek-flash")],
+  );
+  const inline = p.convertMessages({
+    ...abortParams(),
+    messages: [
+      {
+        role: "user",
+        contents: [
+          {
+            type: "file",
+            file: {
+              data: "aGVsbG8=",
+              mimeType: "text/plain",
+              title: "notes",
+            },
+          },
+        ],
+        timestamp: new Date(),
+      },
+    ],
+  });
+  const inlineJson = JSON.parse(JSON.stringify(inline)) as Array<{
+    content: Array<Record<string, unknown>>;
+  }>;
+  const doc = inlineJson[0].content[0];
+  assertEquals(doc["type"], "document");
+  assertEquals(doc["title"], "notes");
+  assertEquals(doc["source"], {
+    type: "text",
+    media_type: "text/plain",
+    data: "hello",
+  });
+
+  const byId = p.convertMessages({
+    ...abortParams(),
+    messages: [
+      {
+        role: "user",
+        contents: [
+          {
+            type: "file",
+            file: { id: "file_123", mimeType: "application/pdf" },
+          },
+        ],
+        timestamp: new Date(),
+      },
+    ],
+  });
+  const byIdJson = JSON.parse(JSON.stringify(byId)) as Array<{
+    content: Array<Record<string, unknown>>;
+  }>;
+  assertEquals(byIdJson[0].content[0]["source"], {
+    type: "file",
+    file_id: "file_123",
+  });
+});
+
+test("AnthropicDeepSeekAssistantImageReplaced", () => {
+  const p = createAnthropicProvider(
+    "fake-key",
+    "https://api.deepseek.com/anthropic",
+    [m("deepseek-flash")],
+  );
+  const messages = p.convertMessages({
+    ...abortParams(),
+    messages: [
+      createAssistantMessage([
+        {
+          type: "image",
+          image: { mimeType: "image/png", data: "aW1n" },
+        },
+      ]),
+    ],
+  });
+  assertEquals(messages[0].content, "[Unsupported Image]");
+});
+
+test("AnthropicDeepSeekRequestExtensions", async () => {
+  const bodies: CapturedRequest[] = [];
+  const p = createMockAnthropicProvider(
+    [m("deepseek-flash", { reasoning: true })],
+    'data: {"type":"message_stop"}\n',
+    bodies,
+    undefined,
+    "https://api.deepseek.com/anthropic",
+  );
+  const req = await captureBody(
+    p,
+    {
+      ...abortParams(),
+      modelId: "deepseek-flash",
+      messages: [createUserMessage("hi")],
+      stopSequences: ["END", ""],
+      userId: "user-123",
+      safetyCheck: "high",
+    },
+    bodies,
+  );
+  assertEquals(req["stop_sequences"], ["END"]);
+  assertEquals(req["metadata"], { user_id: "user-123" });
+  assertEquals(req["safety_check"], { level: "high" });
+});
+
+test("AnthropicDeepSeekThinkingKeepsTopP", async () => {
+  const bodies: CapturedRequest[] = [];
+  const p = createMockAnthropicProvider(
+    [m("deepseek-flash", { reasoning: true })],
+    'data: {"type":"message_stop"}\n',
+    bodies,
+    undefined,
+    "https://api.deepseek.com/anthropic",
+  );
+  const req = await captureBody(
+    p,
+    {
+      ...abortParams(),
+      modelId: "deepseek-flash",
+      messages: [createUserMessage("hi")],
+      thinkingLevel: thinkingHigh,
+      temperature: 0.7,
+      topP: 0.96,
+    },
+    bodies,
+  );
+  assertEquals(req["temperature"], undefined);
+  assertEquals(req["top_p"], 0.96);
+});
+
+test("AnthropicDeepSeekLegacyModelIDsMapToCanonical", async () => {
+  for (const legacy of ["deepseek-v4-flash", "deepseek-v4-flash-vision-exp"]) {
+    const bodies: CapturedRequest[] = [];
+    const p = createMockAnthropicProvider(
+      [m(legacy, { reasoning: true })],
+      'data: {"type":"message_stop"}\n',
+      bodies,
+      undefined,
+      "https://api.deepseek.com/anthropic",
+    );
+    const req = await captureBody(
+      p,
+      {
+        ...abortParams(),
+        modelId: legacy,
+        messages: [createUserMessage("hi")],
+      },
+      bodies,
+    );
+    assertEquals(req["model"], "deepseek-flash");
+  }
+});
+
+test("AnthropicDeepSeekToolAliasesInHistoryAndStream", async () => {
+  const bodies: CapturedRequest[] = [];
+  const p = createMockAnthropicProvider(
+    [m("deepseek-flash", { reasoning: true })],
+    'data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"call-1","name":"find_files","input":{}}}\n' +
+      'data: {"type":"content_block_stop","index":0}\n' +
+      'data: {"type":"message_stop"}\n',
+    bodies,
+    undefined,
+    "https://api.deepseek.com/anthropic",
+  );
+  const tools = [
+    { name: "find", description: "", parameters: { type: "object" } },
+    {
+      name: "deepseek_web_search",
+      description: "",
+      kind: "hosted",
+      providerType: "anthropic-messages",
+    },
+  ];
+  const messages = p.convertMessages({
+    ...abortParams(),
+    tools,
+    messages: [
+      createAssistantMessage([
+        {
+          type: "toolCall",
+          toolCall: {
+            id: "call-1",
+            name: "find",
+            arguments: { pattern: "*.go" },
+          },
+        },
+      ]),
+    ],
+  });
+  const serialized = JSON.parse(JSON.stringify(messages)) as Array<{
+    content: Array<Record<string, unknown>>;
+  }>;
+  assertEquals(serialized[0].content[0]["type"], "tool_use");
+  assertEquals(serialized[0].content[0]["name"], "find_files");
+
+  const events = await chatAndCollect(p, {
+    ...abortParams(),
+    modelId: "deepseek-flash",
+    messages: [createUserMessage("hi")],
+    tools,
+  });
+  const call = events.find((e) => e.type === streamToolCall)?.toolCall;
+  assert(call !== undefined);
+  assertEquals(call!.name, "find");
+});
+
+test("AnthropicDeferredToolsRequireOneLoaded", async () => {
+  const bodies: CapturedRequest[] = [];
+  const p = createMockAnthropicProvider(
+    [m("mock")],
+    'data: {"type":"message_stop"}\n',
+    bodies,
+  );
+  const req = await captureBody(
+    p,
+    {
+      ...abortParams(),
+      modelId: "mock",
+      messages: [createUserMessage("hi")],
+      tools: [
+        {
+          name: "first",
+          description: "",
+          parameters: { type: "object" },
+          deferLoading: true,
+        },
+        {
+          name: "second",
+          description: "",
+          parameters: { type: "object" },
+          deferLoading: true,
+        },
+      ],
+    },
+    bodies,
+  );
+  const tools = req["tools"] as Array<Record<string, unknown>>;
+  assertEquals(tools.length, 2);
+  assertEquals(tools[0]["defer_loading"], undefined);
+  assertEquals(tools[1]["defer_loading"], true);
+});
+
+test("AnthropicServerToolUsageUsesFinalMessageDelta", async () => {
+  const sse =
+    'data: {"type":"message_start","message":{"id":"msg","content":[]}}\n' +
+    'data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"input_tokens":12,"output_tokens":4,"server_tool_use":{"web_search_requests":2,"tool_search":1}}}\n' +
+    'data: {"type":"message_stop"}\n';
+  const p = createMockAnthropicProvider([m("mock")], sse);
+  const u = mustUsage(
+    await chatAndCollect(p, {
+      ...abortParams(),
+      modelId: "mock",
+      messages: [createUserMessage("hi")],
+    }),
+  );
+  assertEquals(u.serverToolUse, {
+    webSearchRequests: 2,
+    toolSearch: 1,
+    toolFetchRequests: 0,
+  });
+});
+
+test("AnthropicProviderRequestDefaults", async () => {
+  const bodies: CapturedRequest[] = [];
+  const p = createMockAnthropicProvider(
+    [m("deepseek-flash", { reasoning: true })],
+    'data: {"type":"message_stop"}\n',
+    bodies,
+    undefined,
+    "https://api.deepseek.com/anthropic",
+  );
+  p.setRequestDefaults({
+    stopSequences: ["END"],
+    userId: "preset-user",
+    safetyCheck: "high",
+  });
+  const req = await captureBody(
+    p,
+    {
+      ...abortParams(),
+      modelId: "deepseek-flash",
+      messages: [createUserMessage("hi")],
+    },
+    bodies,
+  );
+  assertEquals(req["stop_sequences"], ["END"]);
+  assertEquals(req["metadata"], { user_id: "preset-user" });
+  assertEquals(req["safety_check"], { level: "high" });
 });

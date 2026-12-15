@@ -53,6 +53,20 @@ export {
   responseToolOutput,
 } from "./responses.ts";
 export {
+  applyDeepSeekResponsesCapabilities,
+  deepSeekHostedToolAliases,
+  deepSeekHostedToolReservedNames,
+  deepSeekResponsesHostedWebToolsDeclared,
+  deepSeekResponsesUnsupportedToolTypes,
+  deepSeekResponsesWebToolTypes,
+  deepSeekToolChoiceAliases as deepSeekResponsesToolChoiceAliases,
+  deepSeekWireToolCallAliases as deepSeekResponsesWireToolCallAliases,
+  isDeepSeekResponsesEndpoint,
+  responsesModelIDFor,
+  responsesToolTypeFor,
+  sanitizeDeepSeekResponsesRequest,
+} from "./responses_deepseek.ts";
+export {
   archiveBackgroundResponse,
   createResponsesRunManager,
   ResponsesRunManager,

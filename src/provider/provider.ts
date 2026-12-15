@@ -1,4 +1,10 @@
-import { type ChatParams, type Model, type StreamEvent } from "./types.ts";
+import {
+  type ChatParams,
+  type Model,
+  type StreamEvent,
+  type ToolDefinition,
+} from "./types.ts";
+import { isDeepSeekBaseURL } from "./vendor_deepseek.ts";
 
 /** Provider is the interface that all LLM providers must implement. */
 export interface Provider {
@@ -25,11 +31,41 @@ export interface Provider {
   supportsNativeTitle?(): boolean;
 }
 
+/** Lets a provider decline automatic injection of its hosted web-search tool. */
+export interface NativeHostedWebSearchProvider {
+  supportsNativeHostedWebSearch(): boolean;
+}
+
+/** Reports client tool names rejected when the provided hosted tools are declared. */
+export interface HostedToolReservedNamesProvider {
+  hostedToolReservedNames(tools: ToolDefinition[]): string[];
+}
+
+/** Reports provider-safe wire names for client tools colliding with hosted tools. */
+export interface HostedToolAliasProvider {
+  hostedToolAliases(
+    tools: ToolDefinition[],
+  ): Record<string, string> | undefined;
+}
+
+/** Identifies endpoints declaring DeepSeek's hosted web tools. */
+export interface NativeDeepSeekWebToolsProvider {
+  supportsDeepSeekNativeWebTools(): boolean;
+}
+
+/** Marks a provider-reported wait-for-generation-start timeout. */
+export class StreamStartTimeoutError extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "StreamStartTimeoutError";
+  }
+}
+
 /**
  * Reports whether a base URL targets an endpoint that implements the in-band
  * conversation-title extension. Only DeepSeek's Messages, Responses, and Chat
  * Completions endpoints document it today.
  */
 export function supportsNativeTitleBaseURL(baseURL: string): boolean {
-  return baseURL.toLowerCase().includes("api.deepseek.com");
+  return isDeepSeekBaseURL(baseURL);
 }

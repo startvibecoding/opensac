@@ -23,6 +23,10 @@ export interface ContentBlock {
   thinking?: string;
   /** opaque payload for provider-specific blocks such as redacted_thinking */
   data?: string;
+  /** target tool name for provider-native tool_reference/tool_addition blocks */
+  toolName?: string;
+  /** provider-native replay block (decoded JSON) for hosted/tool-search content */
+  raw?: unknown;
   /** required for thinking block replay */
   signature?: string;
   image?: ImageContent;
@@ -171,6 +175,14 @@ export interface Usage {
   cacheWrite: number;
   totalTokens: number;
   cost: Cost;
+  serverToolUse?: ServerToolUsage;
+}
+
+/** Counts provider-executed hosted tool calls reported separately from tokens. */
+export interface ServerToolUsage {
+  webSearchRequests: number;
+  toolSearch: number;
+  toolFetchRequests: number;
 }
 
 /**
@@ -528,6 +540,8 @@ export interface ToolDefinition {
   provider?: string;
   providerType?: string;
   model?: string;
+  /** keep the tool out of the prompt until referenced */
+  deferLoading?: boolean;
 }
 
 /**
@@ -750,4 +764,10 @@ export interface ChatParams {
    */
   titleEnabled?: boolean;
   responseOptions?: ResponseOptions;
+  /** explicit stop sequences; empty falls back to the provider default */
+  stopSequences?: string[];
+  /** provider metadata user identifier */
+  userId?: string;
+  /** provider content-safety review level (DeepSeek supports "high") */
+  safetyCheck?: string;
 }

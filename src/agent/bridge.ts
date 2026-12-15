@@ -181,6 +181,7 @@ export function messageFromPublic(m: PublicMessage): InternalMessage {
       cacheWrite: m.usage.cacheWrite,
       totalTokens: m.usage.totalTokens,
       cost: { ...m.usage.cost },
+      serverToolUse: serverToolUsageFromPublic(m.usage.serverToolUse),
     };
   }
   if (m.contents !== undefined) {
@@ -198,6 +199,9 @@ export function contentBlockToPublic(
     text: cb.text,
     thinking: cb.thinking,
     signature: cb.signature,
+    data: cb.data,
+    toolName: cb.toolName,
+    raw: encodeArguments(cb.raw),
   };
   if (cb.toolCall !== undefined) {
     pub.toolCall = toolCallBlockToPublic(cb.toolCall);
@@ -248,6 +252,9 @@ export function contentBlockFromPublic(
     text: cb.text,
     thinking: cb.thinking,
     signature: cb.signature,
+    data: cb.data,
+    toolName: cb.toolName,
+    raw: decodeArguments(cb.raw),
   };
   if (cb.toolCall !== undefined) {
     internal.toolCall = {
@@ -604,6 +611,29 @@ export function usageToPublic(
     cacheWrite: u.cacheWrite,
     totalTokens: u.totalTokens,
     cost: newCostBreakdown(),
+    serverToolUse: serverToolUsageToPublic(u.serverToolUse),
+  };
+}
+
+function serverToolUsageFromPublic(
+  u: PublicUsage["serverToolUse"],
+): InternalUsage["serverToolUse"] {
+  if (u === undefined) return undefined;
+  return {
+    webSearchRequests: u.webSearchRequests,
+    toolSearch: u.toolSearch,
+    toolFetchRequests: u.toolFetchRequests,
+  };
+}
+
+function serverToolUsageToPublic(
+  u: InternalUsage["serverToolUse"],
+): PublicUsage["serverToolUse"] {
+  if (u === undefined) return undefined;
+  return {
+    webSearchRequests: u.webSearchRequests,
+    toolSearch: u.toolSearch,
+    toolFetchRequests: u.toolFetchRequests,
   };
 }
 
@@ -617,6 +647,11 @@ export function chatParamsFromPublic(p: PublicChatParams): InternalChatParams {
     maxTokens: p.maxTokens,
     modelId: p.modelId,
     abort: p.abort,
+    titleEnabled: p.titleEnabled,
+    stopSequences:
+      p.stopSequences === undefined ? undefined : [...p.stopSequences],
+    userId: p.userId,
+    safetyCheck: p.safetyCheck,
   };
 }
 
@@ -875,6 +910,11 @@ export function chatParamsToPublic(p: InternalChatParams): PublicChatParams {
     maxTokens: p.maxTokens,
     modelId: p.modelId,
     abort: p.abort,
+    titleEnabled: p.titleEnabled,
+    stopSequences:
+      p.stopSequences === undefined ? undefined : [...p.stopSequences],
+    userId: p.userId,
+    safetyCheck: p.safetyCheck,
   };
 }
 
@@ -922,6 +962,7 @@ export function streamEventFromPublic(
       cacheWrite: e.usage.cacheWrite,
       totalTokens: e.usage.totalTokens,
       cost: { ...e.usage.cost },
+      serverToolUse: serverToolUsageFromPublic(e.usage.serverToolUse),
     };
   }
   return ev;
@@ -939,6 +980,7 @@ function toolDefinitionFromPublic(
     provider: t.provider,
     providerType: t.providerType,
     model: t.model,
+    deferLoading: t.deferLoading,
   };
 }
 
@@ -954,6 +996,7 @@ function toolDefinitionToPublic(
     provider: t.provider,
     providerType: t.providerType,
     model: t.model,
+    deferLoading: t.deferLoading,
   };
 }
 

@@ -43,6 +43,7 @@ import {
   skillsDisabled,
   toolExecutionEffectiveMaxConcurrency,
   toolExecutionEffectiveMode,
+  resolveProviderConfig,
 } from "./mod.ts";
 import { test } from "#testing";
 
@@ -81,7 +82,7 @@ function withConfigDir(fn: (tmp: string) => void): void {
 test("defaultSettings", () => {
   const s = defaultSettings();
   assertEquals(s.defaultProvider, "deepseek-openai");
-  assertEquals(s.defaultModel, "deepseek-v4-flash");
+  assertEquals(s.defaultModel, "deepseek-flash");
   assertEquals(s.defaultMode, "yolo");
   assertEquals(s.authored, false);
   assert(!isArtifactEnabled(s) && !isACPArtifactEnabled(s));
@@ -235,8 +236,8 @@ test("getProviderConfig and getModelConfig", () => {
     "openai-responses",
   );
   assertEquals(getProviderConfig(s, "nonexistent"), undefined);
-  const mc = getModelConfig(s, "deepseek-openai", "deepseek-v4-flash");
-  assertEquals(mc!.name, "DeepSeek V4 Flash");
+  const mc = getModelConfig(s, "deepseek-openai", "deepseek-flash");
+  assertEquals(mc!.name, "DeepSeek Flash");
   assertEquals(getModelConfig(s, "deepseek-openai", "nonexistent"), undefined);
   assertEquals(getModelConfig(s, "nonexistent", "model"), undefined);
 });
@@ -592,7 +593,7 @@ test("loadSettingsWithMeta creates sparse default file", () => {
     }
     for (const want of [
       `"defaultProvider": "deepseek-openai"`,
-      `"defaultModel": "deepseek-v4-flash"`,
+      `"defaultModel": "deepseek-flash"`,
       `"defaultMode": "yolo"`,
       `"statusLine"`,
       `"webSearch"`,
@@ -610,6 +611,48 @@ test("loadSettingsWithMeta creates sparse default file", () => {
       assert(text.includes(want), `missing ${want}`);
     }
   });
+});
+
+test("ResolveProviderConfigMergesRequestDefaults", () => {
+  const s = defaultSettings();
+  s.providers = {
+    ...(s.providers ?? {}),
+    "deepseek-anthropic": {
+      models: [],
+      stopSequences: ["END"],
+      userId: "user-1",
+      safetyCheck: "high",
+      fieldSet: {
+        stopSequences: true,
+        userId: true,
+        safetyCheck: true,
+      },
+    },
+  };
+  const pc = resolveProviderConfig("deepseek-anthropic", s);
+  assertEquals(pc.stopSequences, ["END"]);
+  assertEquals(pc.userId, "user-1");
+  assertEquals(pc.safetyCheck, "high");
+});
+
+test("DeepSeekOfficialProviderCatalogs", () => {
+  for (const id of ["deepseek-anthropic", "deepseek-openai"]) {
+    const pc = defaultProviderConfig(id);
+    assert(pc !== undefined);
+    const models = pc!.models.map((m) => m.id);
+    assertEquals(models, ["deepseek-flash", "deepseek-v4-pro"]);
+    const flash = pc!.models[0];
+    assert(flash.input?.includes("image") === true);
+    assert(!pc!.models[1].input?.includes("image"));
+  }
+  assertEquals(
+    defaultProviderConfig("deepseek-openai")?.api,
+    "openai-responses",
+  );
+  assertEquals(
+    defaultProviderConfig("deepseek-anthropic")?.api,
+    "anthropic-messages",
+  );
 });
 
 test("maintenance defaults and sparse patch", () => {

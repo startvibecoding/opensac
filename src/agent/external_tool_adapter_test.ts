@@ -5,7 +5,10 @@ import {
   type ExternalTool,
   type ExternalToolPromptInfo,
 } from "../../sdk/agent/external_tool.ts";
-import { createExternalToolAdapter } from "./external_tool_adapter.ts";
+import {
+  contentBlocksToProvider,
+  createExternalToolAdapter,
+} from "./external_tool_adapter.ts";
 import { test } from "#testing";
 
 function encode(value: unknown): Uint8Array {
@@ -101,4 +104,18 @@ test("external adapter maps image contents", async () => {
   assert(result.contents != null);
   assertEquals(result.contents![0].type, "image");
   assertEquals(result.contents![0].image?.data, "AAAA");
+});
+
+test("external adapter preserves replay content fields", () => {
+  const blocks = contentBlocksToProvider([
+    { type: "redacted_thinking", data: "opaque" },
+    { type: "tool_reference", toolName: "read" },
+    {
+      type: "server_tool_use",
+      raw: encode({ type: "server_tool_use", id: "s1" }),
+    },
+  ]);
+  assertEquals(blocks[0].data, "opaque");
+  assertEquals(blocks[1].toolName, "read");
+  assertEquals(blocks[2].raw, { type: "server_tool_use", id: "s1" });
 });

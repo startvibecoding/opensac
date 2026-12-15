@@ -25,11 +25,22 @@ import {
   type Settings,
 } from "../config/settings.ts";
 import {
+  deepSeekReservedHostedToolNamesList,
+  hostedToolDeepSeekReadURL,
+  hostedToolDeepSeekWebSearch,
   hostedToolImageGeneration,
   hostedToolOpenAIResponsesWebSearch,
+  hostedToolType,
   hostedToolWebSearch,
+  isDeepSeekReservedHostedToolName,
   resolveAdapterConfig,
 } from "../provider/mod.ts";
+import {
+  type HostedToolAliasProvider,
+  type HostedToolReservedNamesProvider,
+  type NativeDeepSeekWebToolsProvider,
+  type NativeHostedWebSearchProvider,
+} from "../provider/provider.ts";
 import {
   type ExecutionTimeoutProvider,
   type Tool,
@@ -98,6 +109,9 @@ export function cloneContentBlock(block: ContentBlock): ContentBlock {
   }
   if (block.cache_control !== undefined) {
     cloned.cache_control = { ...block.cache_control };
+  }
+  if (block.raw !== undefined) {
+    cloned.raw = cloneArguments(block.raw);
   }
   return cloned;
 }
@@ -583,3 +597,123 @@ export function openAIResponsesWebSearchToolDefinition(
     providerType: p.api(),
   };
 }
+
+/** Builds provider-native hosted web tool definitions for the provider. */
+export function nativeWebToolDefinitions(
+  settings: Settings | undefined,
+  p: Provider | undefined,
+): ToolDefinition[] | undefined {
+  if (p === undefined) return undefined;
+  const caps = p as Partial<
+    NativeDeepSeekWebToolsProvider & NativeHostedWebSearchProvider
+  >;
+  switch (p.api()) {
+    case "responses":
+    case "openai-responses":
+      if (
+        typeof caps.supportsNativeHostedWebSearch === "function" &&
+        !caps.supportsNativeHostedWebSearch()
+      ) {
+        return undefined;
+      }
+      if (
+        typeof caps.supportsDeepSeekNativeWebTools === "function" &&
+        caps.supportsDeepSeekNativeWebTools()
+      ) {
+        return [
+          {
+            name: hostedToolDeepSeekWebSearch,
+            description: "",
+            kind: "hosted",
+            provider: p.name(),
+            providerType: p.api(),
+          },
+          {
+            name: hostedToolDeepSeekReadURL,
+            description: "",
+            kind: "hosted",
+            provider: p.name(),
+            providerType: p.api(),
+          },
+        ];
+      }
+      return [
+        {
+          name: hostedToolOpenAIResponsesWebSearch,
+          description: "",
+          kind: "hosted",
+          provider: p.name(),
+          providerType: p.api(),
+        },
+      ];
+    case "messages":
+    case "anthropic-messages":
+      if (
+        typeof caps.supportsDeepSeekNativeWebTools === "function" &&
+        caps.supportsDeepSeekNativeWebTools()
+      ) {
+        return [
+          {
+            name: hostedToolDeepSeekWebSearch,
+            description: "",
+            kind: "hosted",
+            provider: p.name(),
+            providerType: "anthropic-messages",
+          },
+          {
+            name: hostedToolDeepSeekReadURL,
+            description: "",
+            kind: "hosted",
+            provider: p.name(),
+            providerType: "anthropic-messages",
+          },
+        ];
+      }
+      if (!isWebSearchEnabled(settings)) return undefined;
+      return [
+        {
+          name: hostedToolWebSearch,
+          description: "",
+          kind: "hosted",
+          provider: p.name(),
+          providerType: "anthropic-messages",
+        },
+      ];
+    default:
+      return undefined;
+  }
+}
+
+/** Reports provider-reserved client tool names when hosted tools are declared. */
+export function hostedToolReservedNames(
+  p: Provider | undefined,
+  hostedTools: ToolDefinition[],
+): string[] {
+  if (p === undefined) return [];
+  const caps = p as Partial<HostedToolReservedNamesProvider>;
+  if (typeof caps.hostedToolReservedNames === "function") {
+    return caps.hostedToolReservedNames(hostedTools);
+  }
+  return [];
+}
+
+/** Returns provider-safe wire names for colliding client tools. */
+export function hostedToolAliases(
+  p: Provider | undefined,
+  tools: ToolDefinition[],
+): Record<string, string> {
+  if (p === undefined) return {};
+  const caps = p as Partial<HostedToolAliasProvider>;
+  if (typeof caps.hostedToolAliases === "function") {
+    return caps.hostedToolAliases(tools) ?? {};
+  }
+  return {};
+}
+
+export {
+  deepSeekReservedHostedToolNamesList,
+  hostedToolDeepSeekReadURL,
+  hostedToolDeepSeekWebSearch,
+  hostedToolType,
+  isDeepSeekReservedHostedToolName,
+};

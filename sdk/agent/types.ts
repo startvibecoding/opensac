@@ -114,12 +114,19 @@ export interface Message {
 
 /** ContentBlock represents a typed block within a message. */
 export interface ContentBlock {
-  /** "text", "toolCall", "thinking", "image", "file" */
+  /** "text", "toolCall", "thinking", "redacted_thinking", "image", "file" */
   type: string;
   text?: string;
   toolCall?: ToolCallBlock;
   thinking?: string;
+  /** opaque payload for provider-specific blocks such as redacted_thinking */
+  data?: string;
+  /** required for thinking block replay */
   signature?: string;
+  /** target tool name for provider-native tool_reference/tool_addition blocks */
+  toolName?: string;
+  /** provider-native replay block (JSON bytes) for hosted/tool-search content */
+  raw?: Uint8Array;
   image?: ImageContent;
   file?: FileContent;
   cacheControl?: CacheControl;
@@ -187,6 +194,8 @@ export interface ToolDefinition {
   provider?: string;
   providerType?: string;
   model?: string;
+  /** keep the tool out of the prompt until referenced */
+  deferLoading?: boolean;
 }
 
 /** Usage tracks token consumption for a single LLM response. */
@@ -197,6 +206,14 @@ export interface Usage {
   cacheWrite: number;
   totalTokens: number;
   cost: CostBreakdown;
+  serverToolUse?: ServerToolUsage;
+}
+
+/** ServerToolUsage reports provider-executed hosted-tool calls separately. */
+export interface ServerToolUsage {
+  webSearchRequests: number;
+  toolSearch: number;
+  toolFetchRequests: number;
 }
 
 /**

@@ -146,22 +146,20 @@
 
 | 模型 | Context | MaxTokens | 推理 | 输入 |
 |------|---------|-----------|------|------|
-| deepseek-v4-flash | 1M | 384K | **是** | text |
+| deepseek-flash | 1M | 384K | **是** | text,image |
 | deepseek-v4-pro | 1M | 384K | **是** | text |
-| deepseek-v4-flash-vision-exp | 1M | - | **是** | text,image |
 
 #### 3b. DeepSeek OpenAI 模式
 
 - **Vendor**: `deepseek`
 - **BaseURL**: `https://api.deepseek.com`
-- **API**: `openai-chat`
+- **API**: `openai-responses`
 - **ThinkingFormat**: `deepseek`
 
 | 模型 | Context | MaxTokens | 推理 | 输入 |
 |------|---------|-----------|------|------|
-| deepseek-v4-flash | 1M | 384K | **是** | text |
+| deepseek-flash | 1M | 384K | **是** | text,image |
 | deepseek-v4-pro | 1M | 384K | **是** | text |
-| deepseek-v4-flash-vision-exp | 1M | - | **是** | text,image |
 
 ---
 

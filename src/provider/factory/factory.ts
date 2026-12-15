@@ -20,6 +20,7 @@ import { createOpenAIProvider } from "../openai/provider.ts";
 import { type Provider } from "../provider.ts";
 import { type HTTPClientOptions } from "../http_client.ts";
 import { type RetryConfig } from "../retry.ts";
+import { applyRequestDefaults } from "../request_defaults.ts";
 import { resolveAdapterConfig } from "../vendor.ts";
 import {
   type Model,
@@ -141,6 +142,7 @@ export function create(
         cacheControl = opts.builtinAnthropicCacheControl;
       }
       if (cacheControl !== undefined) ap.setCacheControlEnabled(cacheControl);
+      applyRequestDefaults(ap, pc);
       configureRetry(ap, settings);
       p = ap;
       break;
@@ -191,6 +193,7 @@ export function create(
         }
       }
       configureRetry(op, settings);
+      applyRequestDefaults(op, pc);
       p = op;
       break;
     }

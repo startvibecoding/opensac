@@ -30,12 +30,16 @@ export {
   resolveSecretRef,
 } from "./discover.ts";
 export {
+  deepSeekReservedHostedToolNamesList,
+  hostedToolDeepSeekReadURL,
+  hostedToolDeepSeekWebSearch,
   hostedToolImageGeneration,
   hostedToolOpenAIResponsesWebSearch,
   hostedToolType,
   hostedToolWebSearch,
   hostedToolWebSearchAnthropicMessages,
   hostedWebSearchToolType,
+  isDeepSeekReservedHostedToolName,
 } from "./hosted_tools.ts";
 export {
   applyHeaders,
@@ -59,7 +63,15 @@ export {
   mapRectToOriginal,
 } from "./image_coordinates.ts";
 export { createMockProvider, MockProvider } from "./mock.ts";
-export { type Provider, supportsNativeTitleBaseURL } from "./provider.ts";
+export {
+  type HostedToolAliasProvider,
+  type HostedToolReservedNamesProvider,
+  type NativeDeepSeekWebToolsProvider,
+  type NativeHostedWebSearchProvider,
+  type Provider,
+  StreamStartTimeoutError,
+  supportsNativeTitleBaseURL,
+} from "./provider.ts";
 export {
   createProvider,
   globalProviderRegistry,
@@ -89,7 +101,18 @@ export {
   sanitizeRetryDetail,
   truncateErr,
 } from "./retry.ts";
+export {
+  applyRequestDefaults,
+  type RequestDefaults,
+  type RequestDefaultsProvider,
+} from "./request_defaults.ts";
 export { nextToolCallFallbackId } from "./toolcall_id.ts";
+export {
+  deepSeekReservedClientToolAliases,
+  deepSeekReservedToolAlias,
+  isDeepSeekBaseURL,
+  normalizeDeepSeekModelID,
+} from "./vendor_deepseek.ts";
 export {
   type AdapterConfig,
   getVendorAdapter,
