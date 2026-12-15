@@ -244,6 +244,7 @@ test("getProviderConfig and getModelConfig", () => {
 test("moark model maxTokens table", () => {
   const s = defaultSettings();
   const want: Record<string, number> = {
+    "deepseek-v4.1-flash-1214": 0,
     "deepseek-v4.1-flash-1017": 0,
     "deepseek-v4.1-flash": 0,
     "hy4-flash": 0,
@@ -293,6 +294,23 @@ test("moark model maxTokens table", () => {
   for (const model of moark.models) {
     assert(model.id in want, `unexpected moark model ${model.id}`);
     assertEquals(model.maxTokens ?? 0, want[model.id], `moark ${model.id}`);
+  }
+});
+
+test("moark deepseek-v4.1-flash defaults", () => {
+  const s = defaultSettings();
+  assertEquals(s.providers!["moark"].models[0].id, "deepseek-v4.1-flash-1214");
+  for (const [id, name] of [
+    ["deepseek-v4.1-flash-1214", "DeepSeek-V4.1-Flash-1214"],
+    ["deepseek-v4.1-flash-1017", "DeepSeek-V4.1-Flash-1017"],
+    ["deepseek-v4.1-flash", "DeepSeek-V4.1-Flash"],
+  ]) {
+    const model = getModelConfig(s, "moark", id);
+    assert(model, `moark missing ${id}`);
+    assertEquals(model.name, name);
+    assert(model.reasoning && model.contextWindow === 1000000);
+    assertEquals(model.input, ["text", "image"]);
+    assertEquals(model.maxTokens, undefined);
   }
 });
 

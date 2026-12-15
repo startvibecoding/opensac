@@ -2501,6 +2501,13 @@ export const defaultProviderConfigs: Record<string, ProviderConfig> = {
     maxImagesPerRequest: 5,
     models: [
       {
+        id: "deepseek-v4.1-flash-1214",
+        name: "DeepSeek-V4.1-Flash-1214",
+        reasoning: true,
+        contextWindow: 1000000,
+        input: ["text", "image"],
+      },
+      {
         id: "deepseek-v4.1-flash-1017",
         name: "DeepSeek-V4.1-Flash-1017",
         reasoning: true,
