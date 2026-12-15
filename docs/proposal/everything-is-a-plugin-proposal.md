@@ -224,7 +224,7 @@ dogfood 判定标准：内置功能的接入代码与第三方插件接入代码
 | P1b agent_manager 装配点迁移 | ✅ 完成 | `src/agentruntime/tool_hook_chains.ts` 共享 builder（内核节点 id 常量 + manager 双策略链）；`agent_manager.ts` 两个钩子改走 builder，SessionRuntime.BuildAgent 与 createAgentManager 共一条门；`tool_hook_chains_test.ts` 8 例（含跨入口契约 + createAgentManager 端到端） |
 | P1c EventHub 观察事件多播 | ✅ 完成 | `src/agentruntime/event_hub.ts`（`RuntimeEventHub` 多播 + 浅冻结克隆只读 + `EventSubscriptionScope` 可逆撤销）；`ExecutionRuntime.observeAgentEvent` 为唯一发布点，hub 常驻 Runtime；`event_hub_test.ts` 10 例；`src/architecture` 新增“adapter 不得自建 bus”规则 |
 | P1d 内置 dogfood + 守卫新规则 | ✅ 完成 | `src/tools/contribution.ts`（`RegistryContribution`/`RegistryContributionScope`/`installRegistryContributions`）作为唯一注册门；`BROWSER_TOOL_CONTRIBUTION` 与 ACP 四组命名贡献（`src/acp/tool_contributions.ts`）替换硬编码分支与匿名 `mutators`；`mutators` 一度降级为有 removal condition 的桥，其最后内部调用者迁完即于 W4 删除（守卫改为拒绝重新引入该字段）；另 P1c 的“adapter 不得自建 bus”规则；PluginHost/loader 属 P2 |
-| W1 token+primitives vendored 移植 | ✅ 完成 | `scripts/vendor_webui.ts`（白名单闭包 + 单一变换 + 还原断言）；62 个 primitive 文件 + 7 份 token 表；`LICENSES/deepseek-harness` + vendored README |
+| W1 token+primitives vendored 移植 | ✅ 完成 | `scripts/vendor_webui.ts`（白名单闭包 + 单一变换 + 还原断言）；62 个 primitive 文件 + 7 份 token 表；根目录 `LICENSE.md` + vendored README（上游 copyright notice） |
 | W2 对话屏 | ✅ 完成 | `sdk/events` 词汇与 parity、前端禁自定义 EVENT_ 常量（发现一）；client 身份双通道（发现三）；`webui/src/{transcript,store,conversation-screen}.tsx`——行折叠纯函数（replay 与直播同源）、React-free store（队列/草稿/取消）、输入区与消息队列；storyboard 退到 `#/storyboard`。W2b 补齐 markdown 链：`webui/vendored/{primitives/markdown,DiffBlock,FileTypeIcon,PathLabel,utils/}` + 两个上游 dsh 包经 alias 落 `utils/`、React 打进 bundle（修掉 W1 起“bundle 留裸 react import、浏览器加载即崩”的 bug）、lazy grammar 保持 chunk 化；助手文本与 plan 走真 markdown（流式与回放收敛同一组元素） |
 | W3 拦截屏 | ✅ 完成 | Core 决策投影面（`decision.list` + `approval.resolve`/`question.resolve`，从 extension 前缀收回到 Host 域方法）+ run 级 `RuntimeRun` 决策生命周期（register/persist/resolve/terminalize，与 ACP 同一 DecisionService）；WebUI 对话框（直播 socket 应答 / 刷新后 Core 答题两条路径在同一 race 汇合）、pending 折叠（replay 与直播同源）、retry/compaction/plan 卡；端到端用 WebUI 自己的 `CoreClient` 打穿真 Core |
 | W5 认证事件 socket + 安装包分发 | ✅ 完成 | `src/core/ticket.ts` 一次性/短时效/绑客户身份的 ticket authority + `core.ticket`（只能给自己签发）与 `/events` upgrade 消费，Node `CoreClient` 与 WebUI `CoreClient` 同一条 best-effort 拨号路径（重连重新签发），`core.auth=true` 从此对 TUI/CLI/ACP/WebUI 全部可用；`scripts/build_node.ts` 把 `webui/dist` 打进 npm 包（`<package>/webui/dist`），`webDistCandidates` 双布局解析。含浏览器登录面（401 → 密码表单，密码只在内存） |
@@ -303,7 +303,7 @@ dogfood 判定标准：内置功能的接入代码与第三方插件接入代码
 
 ### 12.4 法务与上游纪律
 
-- dsh 为 MIT：复制须随文件携带其 LICENSE 与 copyright notice，集中放 `LICENSES/deepseek-harness`，vendored 目录 README 声明来源与修改情况（对齐本仓 `THIRD_PARTY_NOTICES.md` 惯例）；`simple-icons`、字体图标等再许可逐项核对。
+- dsh 为 MIT：复制须随文件携带其 copyright notice，vendored 目录 README 声明来源与修改情况（对齐本仓 `THIRD_PARTY_NOTICES.md` 惯例）；仓库自身许可放根目录 `LICENSE.md`。`simple-icons`、字体图标等再许可逐项核对。
 - **移植一次、拥有永久**：vendor 后不追上游漂移；引入更新必须走显式 diff 评审，不留"适配层长期跟上游"的负债。
 - 移植进来的展示层禁止反向 import `src/` 运行时模块，只准依赖事件投影值，防止把 dsh 的耦合形态带进本仓守卫盲区。
 

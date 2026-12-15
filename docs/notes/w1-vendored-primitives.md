@@ -2,7 +2,7 @@
 
 - 日期：2026-10-15
 - 关联：`docs/proposal/everything-is-a-plugin-proposal.md` §12.3（W1 行）、§12.4（法务与上游纪律）、§10.1 状态表 W1
-- 涉及模块：新增 `scripts/vendor_webui.ts`、`scripts/build_webui_storyboard.ts`、`webui/vendored/**`、`webui/storyboard/**`、`webui/storyboard_test.ts`、`LICENSES/deepseek-harness/MIT.txt`；`src/architecture/guard.ts`（webui 边界规则）；`eslint.config.mjs`/`.prettierignore`/`.gitignore`（vendored 与构建产物豁免）；`package.json`（`vendor:webui`、`webui:storyboard` 脚本 + react-dom/clsx devDeps）
+- 涉及模块：新增 `scripts/vendor_webui.ts`、`scripts/build_webui_storyboard.ts`、`webui/vendored/**`、`webui/storyboard/**`、`webui/storyboard_test.ts`、`LICENSES/deepseek-harness/MIT.txt`（后并入根目录 `LICENSE.md`）；`src/architecture/guard.ts`（webui 边界规则）；`eslint.config.mjs`/`.prettierignore`/`.gitignore`（vendored 与构建产物豁免）；`package.json`（`vendor:webui`、`webui:storyboard` 脚本 + react-dom/clsx devDeps）
 - 状态：done（W2/W3 待续）
 
 ## 目标与边界
@@ -27,7 +27,7 @@
 
 ### 4. 法务与工具链豁免按既有惯例落地
 
-`LICENSES/deepseek-harness/MIT.txt`（上游 LICENSE 原文 + copyright notice）随 vendored 目录一起；`webui/vendored/README.md` 记来源/用途/变换/未 vendored 清单/更新流程（对齐 `busybox_assets` 惯例）。`eslint` 与 `prettier` 都把 `webui/vendored/` 与 `webui/dist/` 列入豁免——格式化 vendored 代码会直接破坏还原断言，这是**必须**豁免而不是图省事。
+上游 copyright notice 随 vendored 目录一起（现记录于 `webui/vendored/README.md`；原 `LICENSES/deepseek-harness/MIT.txt` 后并入根目录 `LICENSE.md`）；`webui/vendored/README.md` 记来源/用途/变换/未 vendored 清单/更新流程（对齐 `busybox_assets` 惯例）。`eslint` 与 `prettier` 都把 `webui/vendored/` 与 `webui/dist/` 列入豁免——格式化 vendored 代码会直接破坏还原断言，这是**必须**豁免而不是图省事。
 
 ### 5. "独立于 Core"用模块图证明，不用口头声明
 

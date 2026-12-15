@@ -19,7 +19,7 @@
 
 ### 2. vendoring 脚本模式即 W1 工具雏形
 
-"白名单 + 单一文本变换 + 还原后字节相等断言"是一个可推广的安全移植器骨架：任何偏离声明变换的改动都会被断言拦下。W1 直接沿用此模式扩展到 46 个 primitives，并补法务归属（`LICENSES/deepseek-harness` + vendored README，对齐 `busybox_assets` 惯例）。
+"白名单 + 单一文本变换 + 还原后字节相等断言"是一个可推广的安全移植器骨架：任何偏离声明变换的改动都会被断言拦下。W1 直接沿用此模式扩展到 46 个 primitives，并补法务归属（上游 copyright notice + vendored README，后统一到根目录 `LICENSE.md`，对齐 `busybox_assets` 惯例）。
 
 ### 3. Core 线契约实测：live == replay，游标语义正确
 
