@@ -43,6 +43,7 @@ import queueCss from "../../vendored/screens/conversation/QueueDock.module.css";
 import { Composer } from "./composer.tsx";
 import type { ConversationStore } from "../store.ts";
 import type { PendingDecision, TranscriptRow } from "../transcript.ts";
+import { toolSummary } from "../tool_display.ts";
 
 /** The markdown chrome the renderer bakes into its elements (identity-stable). */
 const MARKDOWN_LABELS = {
@@ -543,16 +544,6 @@ function ToolRow({ row }: { row: TranscriptRow }): React.ReactNode {
       </DisclosureRow>
     </div>
   );
-}
-
-/** The one-line tool summary shown while collapsed. */
-function toolSummary(row: TranscriptRow): string {
-  if (row.text !== "") return firstLine(row.text);
-  if (row.toolArgs !== undefined) {
-    const value = Object.values(row.toolArgs)[0];
-    if (typeof value === "string") return firstLine(value);
-  }
-  return "";
 }
 
 /** The first line of an arbitrary text. */

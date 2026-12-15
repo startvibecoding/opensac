@@ -142,6 +142,7 @@ export class BashTool implements Tool, ExecutionTimeoutProvider {
     const guidelines = [
       "Prefer read/ls/grep/find tools over bash for file inspection and exploration",
       "Use bash for short commands, validation, and builds; use async=true for long-running services like servers, watchers, and dev servers",
+      "Always include a concise desc explaining what the command does; it is shown to the user in the UI",
       "For network probes and commands that may hang, set timeout explicitly",
       "Examples that often need explicit timeout: curl, wget, npm install, go test, docker logs",
     ];
@@ -161,6 +162,11 @@ export class BashTool implements Tool, ExecutionTimeoutProvider {
           type: "string",
           description: "The shell command to execute",
         },
+        desc: {
+          type: "string",
+          description:
+            "Short human-readable description of what this command does (for example, 'Run the test suite'). Shown to the user in the TUI and WebUI.",
+        },
         timeout: {
           type: "integer",
           description:
@@ -172,7 +178,7 @@ export class BashTool implements Tool, ExecutionTimeoutProvider {
             "Run command in background (for long-running services like servers). Returns immediately with a job ID. Use 'jobs' tool to check status.",
         },
       },
-      required: ["command"],
+      required: ["command", "desc"],
     };
   }
 

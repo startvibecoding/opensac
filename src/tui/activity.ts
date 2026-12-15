@@ -353,6 +353,7 @@ export function formatActivityTool(
   for (const key of [
     "path",
     "cmd",
+    "desc",
     "command",
     "query",
     "pattern",

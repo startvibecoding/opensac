@@ -44,6 +44,24 @@ test("toolCallLabel shows the path and pattern of file tools", () => {
   assertEquals(toolCallLabel("grep", { pattern: "TODO" }), "grep: TODO");
 });
 
+test("toolCallLabel emphasizes bash desc and dims the command", () => {
+  const both = toolCallLabel("bash", {
+    command: "npm test",
+    desc: "Run the test suite",
+  });
+  assertEquals(stripANSI(both), "bash: Run the test suite — npm test");
+  assertEquals(
+    both.includes("\u001B[1mRun the test suite\u001B[22m"),
+    true,
+    both,
+  );
+  assertEquals(both.includes("\u001B[2m — npm test\u001B[22m"), true, both);
+  assertEquals(
+    stripANSI(toolCallLabel("bash", { desc: "Run the test suite" })),
+    "bash: Run the test suite",
+  );
+});
+
 test("toolCallLabel falls back to the bare tool name", () => {
   assertEquals(toolCallLabel("bash"), "bash");
   assertEquals(toolCallLabel("bash", { command: "   " }), "bash");

@@ -398,10 +398,13 @@ export function getToolDisplayName(
   // Special formatting for common tools
   switch (toolName.toLowerCase()) {
     case "bash": {
+      const desc =
+        typeof toolInput?.desc === "string" ? toolInput.desc.trim() : "";
       const cmd = toolInput?.command as string | undefined;
-      if (cmd) {
-        // Truncate long commands
-        return cmd.length > 30 ? cmd.substring(0, 30) + "..." : cmd;
+      const label = desc || cmd;
+      if (label) {
+        // Truncate long labels
+        return label.length > 30 ? label.substring(0, 30) + "..." : label;
       }
       return "Bash";
     }

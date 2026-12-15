@@ -56,6 +56,30 @@ export function bashCommand(input: ToolRowInput): string {
   );
 }
 
+/** The AI-provided `desc` argument: what the bash command is doing. */
+export function bashDesc(args: Record<string, unknown> | undefined): string {
+  const d = args?.["desc"];
+  return typeof d === "string" ? d.replace(/\s+/g, " ").trim() : "";
+}
+
+// Intensity attributes (not colors): they compose with the outer Ink row color,
+// so a failed bash row still renders yellow and a normal one cyan.
+const SGR_BOLD = "\u001B[1m";
+const SGR_DIM = "\u001B[2m";
+const SGR_NORMAL = "\u001B[22m";
+
+/**
+ * Formats the bash call label so the AI description is the emphasized primary
+ * text and the command is visually secondary.
+ */
+export function formatBashLabel(desc: string, command: string): string {
+  if (desc !== "" && command !== "" && desc !== command) {
+    return `${SGR_BOLD}${desc}${SGR_NORMAL}${SGR_DIM} — ${command}${SGR_NORMAL}`;
+  }
+  if (desc !== "") return `${SGR_BOLD}${desc}${SGR_NORMAL}`;
+  return command;
+}
+
 /** The [exit_code] section of the result, if present (Go bashExitCode). */
 function bashExitCode(input: ToolRowInput): number | undefined {
   for (const content of [input.fullContent, input.summary]) {
@@ -138,12 +162,15 @@ function bashStatus(tr: Translator, input: ToolRowInput): string {
 
 /** Full bash command line: `[bash] <command> (status)` (Go formatBashCommandLine). */
 function bashCommandLine(tr: Translator, input: ToolRowInput): string {
+  const desc = truncateRaw(bashDesc(input.toolArgs), 160);
   let command = normalizeCommand(bashCommand(input));
-  if (command === "") command = tr.text("tool.command.unavailable");
-  if (Array.from(command).length > 160) {
+  if (command === "" && desc === "") {
+    command = tr.text("tool.command.unavailable");
+  } else if (Array.from(command).length > 160) {
     command = Array.from(command).slice(0, 160).join("");
   }
-  return `[bash] ${command} (${bashStatus(tr, input)})`;
+  const label = formatBashLabel(desc, command);
+  return `[bash] ${label} (${bashStatus(tr, input)})`;
 }
 
 /** First meaningful line of a captured stream (blank/`(no output)` skipped). */

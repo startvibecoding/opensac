@@ -111,6 +111,10 @@ test("format helpers render compact labels", () => {
   assertEquals(isParentTool("bash"), false);
   assertEquals(getToolDisplayName("bash", { command: "ls -la" }), "ls -la");
   assertEquals(
+    getToolDisplayName("bash", { command: "ls -la", desc: "List files" }),
+    "List files",
+  );
+  assertEquals(
     getToolDisplayName("read", { file_path: "/tmp/a.txt" }),
     "Read a.txt",
   );

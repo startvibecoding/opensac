@@ -3,6 +3,7 @@
 
 import { assert, assertEquals } from "../compat/assert.ts";
 import { Translator } from "./i18n.ts";
+import { stripANSI } from "./renderutil.ts";
 import {
   formatToolRow,
   toolHeader,
@@ -68,6 +69,37 @@ test("bash running shows the command and running state", () => {
     false,
   );
   assert(row.includes("[bash] npm run build (running)"), row);
+});
+
+test("bash rows emphasize desc and dim the command", () => {
+  const row = formatToolRow(
+    tr,
+    input({
+      toolName: "bash",
+      status: "running",
+      toolArgs: { command: "npm test", desc: "Run the test suite" },
+    }),
+    false,
+  );
+  assertEquals(
+    stripANSI(row),
+    "[bash] Run the test suite — npm test (running)",
+  );
+  assert(row.includes("\u001B[1mRun the test suite\u001B[22m"), row);
+  assert(row.includes("\u001B[2m — npm test\u001B[22m"), row);
+});
+
+test("bash desc identical to the command is not repeated", () => {
+  const row = formatToolRow(
+    tr,
+    input({
+      toolName: "bash",
+      status: "running",
+      toolArgs: { command: "npm test", desc: "npm test" },
+    }),
+    false,
+  );
+  assertEquals(stripANSI(row), "[bash] npm test (running)");
 });
 
 test("bash multiline command is flattened with semicolons", () => {

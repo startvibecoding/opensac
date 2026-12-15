@@ -765,6 +765,16 @@ test("ToolDefinition exposes name/description/parameters", () => {
   assert(tool.parameters() !== undefined);
 });
 
+test("bash tool schema asks the model for a desc", () => {
+  const tool = createBashTool(createRegistry("/tmp", undefined));
+  const schema = tool.parameters() as {
+    properties?: Record<string, unknown>;
+    required?: string[];
+  };
+  assert(schema.properties?.["desc"] !== undefined);
+  assertEquals(schema.required, ["command", "desc"]);
+});
+
 test("mode tools for plan does not include write/bash", () => {
   const r = createRegistry("/tmp", undefined);
   r.registerDefaults();

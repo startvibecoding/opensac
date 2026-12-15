@@ -9,7 +9,11 @@ import React from "react";
 import type { ReactElement } from "react";
 import { Text } from "ink";
 import { displayWidth, formatDuration, truncateDisplay } from "./formatters.ts";
-import { normalizeCommand } from "./tool_row_format.ts";
+import {
+  bashDesc,
+  formatBashLabel,
+  normalizeCommand,
+} from "./tool_row_format.ts";
 import { type DiffStats } from "./turn_card.tsx";
 
 const ICONS = {
@@ -114,7 +118,15 @@ export function toolCallLabel(
   toolName: string,
   input?: Record<string, unknown>,
 ): string {
-  const keys = CALL_LABEL_ARGS[toolName.toLowerCase()];
+  const lower = toolName.toLowerCase();
+  if (lower === "bash") {
+    const desc = bashDesc(input);
+    const raw = input?.["command"];
+    const command = typeof raw === "string" ? normalizeCommand(raw) : "";
+    const label = formatBashLabel(desc, command);
+    return label === "" ? toolName : `${toolName}: ${label}`;
+  }
+  const keys = CALL_LABEL_ARGS[lower];
   if (keys === undefined) return toolName;
   const parts: string[] = [];
   for (const key of keys) {

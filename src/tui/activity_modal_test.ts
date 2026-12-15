@@ -202,6 +202,10 @@ test("formatActivityTool picks known keys and truncates values", () => {
     'bash(command="cd x & ls")',
   );
   assertEquals(
+    formatActivityTool("bash", { command: "npm test", desc: "Run tests" }),
+    'bash(desc="Run tests", command="npm test")',
+  );
+  assertEquals(
     formatActivityTool("read", { path: "/a", other: 1 }),
     'read(path="/a")',
   );
