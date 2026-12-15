@@ -123,7 +123,11 @@ function makePaths(): Paths {
 
 /** The packed artifact this run verifies (see `scripts/pack_node.ts`). */
 function findTarball(packageName: string, version: string): string {
-  const base = packageName.replace(/^@[^/]+\//, "").replaceAll("/", "-");
+  // `npm pack` names a scoped tarball after the whole package name with the
+  // leading `@` dropped and `/` replaced by `-`: `@owner/pkg` becomes
+  // `owner-pkg-<version>.tgz`. Stripping the scope here would look for a file
+  // npm never writes.
+  const base = packageName.replace(/^@/, "").replaceAll("/", "-");
   const expected = join(packDir, `${base}-${version}.tgz`);
   expect(
     exists(expected),
