@@ -11,18 +11,28 @@ const ansiRe = new RegExp("\u001B(?:\\[[0-?]*[ -/]*[@-~]|[@-Z\\-_])", "g");
  * wide runes count as 2, ANSI escape sequences as 0, combining marks as 0
  * (lipgloss.Width semantics for the ranges the TUI actually renders).
  *
+ * `ambiguousWide` additionally counts East Asian Ambiguous punctuation and
+ * emoji as 2 cells. CJK terminals commonly render those double-width, while
+ * the narrow default matches Ink's own string-width measurement; live rows
+ * use the conservative mode so a preview cannot physically wrap past the
+ * managed frame and desynchronize Ink's erase-line count.
+ *
  * Text without an escape byte skips the strip pass entirely — plain tool
  * output is the common case and the strip copy was measured as a large part
  * of the TUI's rendering cost.
  */
-export function displayWidth(s: string): number {
+export function displayWidth(s: string, ambiguousWide = false): number {
   return s.indexOf("\u001B") === -1
-    ? widthOfPlain(s, Number.POSITIVE_INFINITY)
-    : widthOfPlain(s.replace(ansiRe, ""), Number.POSITIVE_INFINITY);
+    ? widthOfPlain(s, Number.POSITIVE_INFINITY, ambiguousWide)
+    : widthOfPlain(
+        s.replace(ansiRe, ""),
+        Number.POSITIVE_INFINITY,
+        ambiguousWide,
+      );
 }
 
 /** Terminal cells occupied by one code point (0 for combining marks). */
-export function runeWidth(cp: number): number {
+export function runeWidth(cp: number, ambiguousWide = false): number {
   // Zero-width: combining marks and common format characters
   if (
     (cp >= 0x0300 && cp <= 0x036f) || // combining diacritical marks
@@ -44,7 +54,27 @@ export function runeWidth(cp: number): number {
   ) {
     return 2;
   }
+  if (ambiguousWide && isAmbiguousWideRune(cp)) return 2;
   return 1;
+}
+
+/**
+ * East Asian Ambiguous punctuation/symbols plus emoji that terminals may
+ * render two cells wide. Conservative width only: treating a narrow symbol as
+ * wide wastes a cell, while treating a wide symbol as narrow can overflow the
+ * terminal and break Ink's frame accounting.
+ */
+function isAmbiguousWideRune(cp: number): boolean {
+  return (
+    (cp >= 0x00a1 && cp <= 0x00ff && cp !== 0x00d7 && cp !== 0x00f7) ||
+    (cp >= 0x2010 && cp <= 0x2027) || // dashes, quotes, ellipsis, bullet
+    (cp >= 0x2030 && cp <= 0x205e) ||
+    (cp >= 0x2190 && cp <= 0x21ff) || // arrows
+    (cp >= 0x2300 && cp <= 0x23ff) ||
+    (cp >= 0x2500 && cp <= 0x257f) || // box drawing
+    (cp >= 0x25a0 && cp <= 0x27bf) || // geometric shapes, symbols, dingbats
+    (cp >= 0x1f000 && cp <= 0x1faff) // emoji blocks
+  );
 }
 
 /**
@@ -52,17 +82,27 @@ export function runeWidth(cp: number): number {
  * the comparison, so this stops counting at the boundary instead of measuring
  * the whole line.
  */
-export function displayWidthExceeds(s: string, limit: number): boolean {
+export function displayWidthExceeds(
+  s: string,
+  limit: number,
+  ambiguousWide = false,
+): boolean {
   if (limit <= 0) return s !== "";
   // Plain text stops counting at the boundary; styled text keeps the exact
   // escape-sequence strip semantics of displayWidth (and its width is the
   // visible width, not the raw length).
-  if (s.indexOf("\u001B") === -1) return widthOfPlain(s, limit) > limit;
-  return displayWidth(s) > limit;
+  if (s.indexOf("\u001B") === -1) {
+    return widthOfPlain(s, limit, ambiguousWide) > limit;
+  }
+  return displayWidth(s, ambiguousWide) > limit;
 }
 
 /** Cell width of ANSI-free text, early-exiting once `stopAfter` is exceeded. */
-function widthOfPlain(s: string, stopAfter: number): number {
+function widthOfPlain(
+  s: string,
+  stopAfter: number,
+  ambiguousWide = false,
+): number {
   let width = 0;
   for (let i = 0; i < s.length; i++) {
     let cp = s.charCodeAt(i);
@@ -73,7 +113,7 @@ function widthOfPlain(s: string, stopAfter: number): number {
         i++;
       }
     }
-    width += runeWidth(cp);
+    width += runeWidth(cp, ambiguousWide);
     if (width > stopAfter) return width;
   }
   return width;
@@ -85,9 +125,13 @@ function widthOfPlain(s: string, stopAfter: number): number {
  * display cells; ANSI escape sequences pass through with zero width and are
  * never split mid-sequence.
  */
-export function truncateDisplay(s: string, maxWidth: number): string {
+export function truncateDisplay(
+  s: string,
+  maxWidth: number,
+  ambiguousWide = false,
+): string {
   if (maxWidth <= 0) return "";
-  if (!displayWidthExceeds(s, maxWidth)) return s;
+  if (!displayWidthExceeds(s, maxWidth, ambiguousWide)) return s;
   const suffix = "...";
   const target = maxWidth - displayWidth(suffix);
   if (target <= 0) return suffix;
@@ -112,7 +156,7 @@ export function truncateDisplay(s: string, maxWidth: number): string {
         size = 2;
       }
     }
-    const rw = runeWidth(cp);
+    const rw = runeWidth(cp, ambiguousWide);
     if (w + rw > target) break;
     out += s.slice(i, i + size);
     w += rw;

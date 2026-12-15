@@ -84,7 +84,7 @@ test("Translator falls back zh → en → id and formats args", () => {
 test("logoWidth measures the widest logo line in cells", () => {
   const lines = opensacLogo.split("\n");
   assertEquals(lines.length, 5);
-  assertEquals(logoWidth(), Math.max(...lines.map(displayWidth)));
+  assertEquals(logoWidth(), Math.max(...lines.map((s) => displayWidth(s))));
   assertEquals(logoWidth(), 34); // block runes are 1 cell each
 });
 
@@ -104,7 +104,7 @@ test("renderHeader shows logo and info panel at full width", () => {
   assert(text.includes("╭"));
   assert(text.includes("╰"));
   // All rows share the same total width (grid alignment)
-  const widths = new Set(lines.map(displayWidth));
+  const widths = new Set(lines.map((s) => displayWidth(s)));
   assertEquals(widths.size, 1);
 });
 

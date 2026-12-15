@@ -1058,13 +1058,16 @@ async function* streamRunEventsOnce(
     // when the run was admitted; here the honest outcome is a terminal error.
     return failedStream(error);
   }
-  const buffered: CoreRuntimeEvent[] = [];
+  // Keyed by sequence: the live notification path and the durable replay
+  // snapshot both deliver every event, and the cursor only advances as events
+  // are yielded. A plain array yields both copies; the map keeps one.
+  const buffered = new Map<number, CoreRuntimeEvent>();
   let wake: (() => void) | undefined;
   const stopListening = connection.onNotification((notification) => {
     if (notification.method !== "run.event") return;
     const event = notification.params as unknown as CoreRuntimeEvent;
     if (event.sessionId !== sessionId || event.runId !== runId) return;
-    buffered.push(event);
+    buffered.set(event.sequence, event);
     wake?.();
   });
   let dropped = false;
@@ -1087,7 +1090,7 @@ async function* streamRunEventsOnce(
         await connection.replay(sessionId, runId, readCursor()),
       );
       for (const row of rows) {
-        if (row.sequence > readCursor()) buffered.push(row);
+        if (row.sequence > readCursor()) buffered.set(row.sequence, row);
       }
     } catch {
       // A replay failure on a live socket surfaces through the next drop or
@@ -1100,14 +1103,16 @@ async function* streamRunEventsOnce(
     let madeProgress = false;
     while (true) {
       // Snapshot the pending buffer before yielding anything: a notification
-      // that arrives mid-drain must not be consumed out of order.
+      // that arrives mid-drain must not be consumed out of order. Sort by
+      // sequence and advance the cursor per event so an event present in both
+      // the live notification buffer and the replay snapshot is yielded once.
       await refreshReplay();
-      const ready: CoreRuntimeEvent[] = [];
-      while (buffered.length > 0) {
-        const event = buffered.shift()!;
-        if (event.sequence > readCursor()) ready.push(event);
-      }
+      const ready = [...buffered.values()].sort(
+        (a, b) => a.sequence - b.sequence,
+      );
+      buffered.clear();
       for (const event of ready) {
+        if (event.sequence <= readCursor()) continue;
         advanceCursor(event.sequence);
         madeProgress = true;
         yield event;
@@ -1122,7 +1127,7 @@ async function* streamRunEventsOnce(
       await new Promise<void>((resolve) => {
         wake = resolve;
         // Re-check after registering to close the notify/await race.
-        if (buffered.length > 0 || dropped) {
+        if (buffered.size > 0 || dropped) {
           wake = undefined;
           resolve();
         }

@@ -292,6 +292,29 @@ test("core TUIService streams replayed events then live events until terminal", 
   assertEquals(client.events.listenerCount, 0);
 });
 
+test("core TUIService yields an event once when it arrives live and in replay", async () => {
+  const client = fakeClient();
+  client.events.replayed = [event(1, "run_started", false)];
+  const service = createCoreClientTUIService(client);
+
+  const iterator = service.subscribeRunEvents("session-1", "run-1", 0);
+  assertEquals((await iterator.next()).value?.sequence, 1);
+
+  // Event 2 is now both persisted (so the next replay snapshot includes it)
+  // and announced over the live notification socket. The wake-up drain must
+  // not hand the same sequence to the projection twice.
+  const live = event(2, "thinking_delta", false);
+  client.events.replayed = [event(1, "run_started", false), live];
+  const next = iterator.next();
+  client.events.emit(live);
+  assertEquals((await next).value, live);
+
+  const terminal = iterator.next();
+  client.events.emit(event(3, "run_finished", true));
+  assertEquals((await terminal).value?.sequence, 3);
+  assertEquals(await iterator.next(), { done: true, value: undefined });
+});
+
 test("core TUIService starts event streams from the requested cursor", async () => {
   const client = fakeClient();
   client.events.replayed = [

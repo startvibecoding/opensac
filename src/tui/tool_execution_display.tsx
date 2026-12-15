@@ -8,7 +8,7 @@
 import React from "react";
 import type { ReactElement } from "react";
 import { Text } from "ink";
-import { formatDuration, truncateDisplay } from "./formatters.ts";
+import { displayWidth, formatDuration, truncateDisplay } from "./formatters.ts";
 import { normalizeCommand } from "./tool_row_format.ts";
 import { type DiffStats } from "./turn_card.tsx";
 
@@ -48,18 +48,41 @@ export function CompactToolRow({
 }: CompactToolRowProps): ReactElement {
   const icon = ICONS[status];
   const color = COLORS[status];
-  const timeStr = elapsedMs ? ` (${formatDuration(elapsedMs)})` : "";
-  const diffStr = diffStats ? ` ${formatDiffStatsForDisplay(diffStats)}` : "";
-
-  const displayText = truncateDisplay(
-    `${icon} ${toolCallLabel(toolName, toolInput)}`,
-    width,
+  const prefix = `${icon} `;
+  const prefixWidth = displayWidth(prefix, true);
+  const tailBudget = Math.max(width - prefixWidth, 0);
+  const rawTimeStr = elapsedMs ? ` (${formatDuration(elapsedMs)})` : "";
+  const timeStr =
+    displayWidth(rawTimeStr, true) > tailBudget
+      ? truncateDisplay(rawTimeStr, tailBudget, true)
+      : rawTimeStr;
+  const rawDiffStr = diffStats
+    ? ` ${formatDiffStatsForDisplay(diffStats)}`
+    : "";
+  const diffStr = truncateDisplay(
+    rawDiffStr,
+    Math.max(tailBudget - displayWidth(timeStr, true), 0),
+    true,
   );
-  const intentText = intent ? ` — ${intent}` : "";
+  const fixedWidth = prefixWidth + displayWidth(timeStr + diffStr, true);
+  const rawIntentText = intent ? ` — ${intent}` : "";
+  const intentText = rawIntentText
+    ? truncateDisplay(rawIntentText, Math.max(width - fixedWidth, 0), true)
+    : "";
+  // Reserve the trailing intent/time/diff first so the whole live row stays
+  // within one line, even when the compacted tool call hits the width limit.
+  const displayLabel = truncateDisplay(
+    toolCallLabel(toolName, toolInput),
+    Math.max(width - fixedWidth - displayWidth(intentText, true), 0),
+    true,
+  );
 
   return (
     <Text>
-      <Text color={color}>{displayText}</Text>
+      <Text color={color}>
+        {prefix}
+        {displayLabel}
+      </Text>
       <Text dimColor>
         {intentText}
         {timeStr}

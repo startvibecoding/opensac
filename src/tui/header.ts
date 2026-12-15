@@ -17,13 +17,13 @@ const renameNotice = "Spring Autumn Cicada";
 
 /** Width in display cells of the widest logo line. */
 export function logoWidth(): number {
-  return Math.max(...opensacLogo.split("\n").map(displayWidth));
+  return Math.max(...opensacLogo.split("\n").map((s) => displayWidth(s)));
 }
 
 /** Wraps each line in a rounded border sized to the widest line. */
 function roundedBox(content: string): string {
   const lines = content.split("\n");
-  const inner = Math.max(...lines.map(displayWidth));
+  const inner = Math.max(...lines.map((s) => displayWidth(s)));
   const top = `╭${"─".repeat(inner + 2)}╮`;
   const bottom = `╰${"─".repeat(inner + 2)}╯`;
   const padded = lines.map((l) => {
@@ -88,7 +88,7 @@ export function renderHeader(
         : "",
     );
   }
-  const logoColWidth = Math.max(...logoBlock.map(displayWidth)) + gap;
+  const logoColWidth = Math.max(...logoBlock.map((s) => displayWidth(s))) + gap;
   const joined = logoBlock.map((logoLine, i) => {
     const logoPadCells = " ".repeat(logoColWidth - displayWidth(logoLine));
     return `${logoLine}${logoPadCells}${panelLines[i]}`;

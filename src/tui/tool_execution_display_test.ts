@@ -3,7 +3,11 @@
 // (`bash: cd src & ls`, `read: src/main.ts`).
 
 import { assertEquals } from "../compat/assert.ts";
-import { toolCallLabel } from "./tool_execution_display.tsx";
+import React from "react";
+import { render } from "ink";
+import { CompactToolRow, toolCallLabel } from "./tool_execution_display.tsx";
+import { displayWidth } from "./formatters.ts";
+import { stripANSI } from "./renderutil.ts";
 import { test } from "#testing";
 
 test("toolCallLabel shows the whole bash command, not just its first word", () => {
@@ -46,4 +50,44 @@ test("toolCallLabel falls back to the bare tool name", () => {
   assertEquals(toolCallLabel("bash", { timeoutMs: 1000 }), "bash");
   // Unknown tools keep their plain name instead of an invented argument.
   assertEquals(toolCallLabel("plan", { plan: {} }), "plan");
+});
+
+test("compact tool row keeps the whole line within the offered width", () => {
+  const width = 50;
+  let output = "";
+  const stdout = {
+    columns: width,
+    rows: 40,
+    write: (chunk: string) => {
+      output += chunk;
+      return true;
+    },
+    on: () => {},
+    off: () => {},
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  } as any;
+  const instance = render(
+    React.createElement(CompactToolRow, {
+      toolName: "bash",
+      toolInput: {
+        command: "npm test -- --watch=false — with a very long command",
+      },
+      status: "running",
+      intent: "running tests — with punctuation",
+      elapsedMs: 12_000,
+      diffStats: { additions: 3, deletions: 2, files: 1 },
+      width,
+    }),
+    { stdout },
+  );
+  instance.unmount();
+  const line = stripANSI(
+    output.split("\n").find((entry) => entry.trim() !== "") ?? "",
+  );
+  const cells = displayWidth(line, true);
+  assertEquals(
+    cells <= width,
+    true,
+    `tool row is ${cells} cells wide: ${line}`,
+  );
 });

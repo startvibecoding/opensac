@@ -22,6 +22,17 @@ test("displayWidth counts CJK as 2 and strips ANSI", () => {
   assertEquals(displayWidth(""), 0);
 });
 
+test("displayWidth conservative mode counts ambiguous punctuation as wide", () => {
+  // CJK terminals render em dashes/quotes/ellipses double-width; the
+  // conservative mode keeps live rows from physically wrapping there.
+  assertEquals(displayWidth("—", false), 1);
+  assertEquals(displayWidth("—", true), 2);
+  assertEquals(displayWidth("“…”", true), 6);
+  assertEquals(displayWidth("a—b", true), 4);
+  assertEquals(truncateDisplay("中文—中文", 8, false), "中文—...");
+  assertEquals(truncateDisplay("中文—中文", 8, true), "中文...");
+});
+
 test("truncateDisplay respects display width and adds ellipsis", () => {
   assertEquals(truncateDisplay("short", 10), "short");
   assertEquals(truncateDisplay("a-very-long-line", 8), "a-ver...");
