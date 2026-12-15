@@ -69,7 +69,7 @@ test("localTimeZone resolves the host IANA zone or null", () => {
   assertEquals(zone === null || zone.length > 0, true);
 });
 
-test("applyEditorWidth tracks terminal resize with the frame offset", () => {
+test("applyEditorWidth tracks terminal resize at full width", () => {
   const widths: number[] = [];
   const editor = {
     setWidth(w: number) {
@@ -77,8 +77,8 @@ test("applyEditorWidth tracks terminal resize with the frame offset", () => {
     },
   };
   assertEquals(applyEditorWidth(editor, 100, 120), 120);
-  assertEquals(widths, [118]); // 2-cell frame inside the rounded border
+  assertEquals(widths, [120]);
   // Unchanged width is a no-op.
   assertEquals(applyEditorWidth(editor, 120, 120), null);
-  assertEquals(widths, [118]);
+  assertEquals(widths, [120]);
 });

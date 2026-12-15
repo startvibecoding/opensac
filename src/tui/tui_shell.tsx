@@ -233,11 +233,7 @@ export function TuiShell({
         <Panel text={session.pluginMgrPanelView()} />
       )}
       {session.dialogOpen && <Panel text={session.dialogView(width)} />}
-      {!overlayOpen && (
-        <Box borderStyle="round" flexDirection="column">
-          <Text>{input.editor.view()}</Text>
-        </Box>
-      )}
+      {!overlayOpen && <Text>{input.editor.view()}</Text>}
       {!overlayOpen && input.suggest.visible && (
         <Text>{input.suggest.view()}</Text>
       )}

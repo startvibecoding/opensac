@@ -122,8 +122,8 @@ export function applyEditorWidth(
   next: number,
 ): number | null {
   if (next === previous) return null;
-  // The editor draws its own 2-cell horizontal frame inside a rounded border.
-  editor.setWidth(next - 2);
+  // The editor fills the full terminal width (it owns its 1-cell padding).
+  editor.setWidth(next);
   return next;
 }
 
@@ -189,7 +189,6 @@ export async function runInteractiveAction(
 
   let width = terminalWidth();
   let height = terminalHeight();
-  // The input state frames the editor inside a rounded border (2 columns).
   session.setEditorWidth(width);
   session.setTerminalSize(width, height);
 

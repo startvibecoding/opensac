@@ -151,6 +151,17 @@ test("editor placeholder renders when empty", () => {
   assertEquals(view.includes("Type a message..."), true);
 });
 
+test("editor uses a gray background and keeps a solid cursor", () => {
+  const e = new Editor({ width: 20 });
+  e.insertText("hi");
+  const before = e.view();
+  assertEquals(before.includes("\u001B[48;5;238m"), true);
+  assertEquals(before.includes("\u001B[7m"), true);
+  e.blinkCursor();
+  assertEquals(e.view(), before);
+  assertEquals(e.view().includes("\u001B[7m"), true);
+});
+
 test("wrapLineSegments splits by display width", () => {
   const segs = wrapLineSegments("abcdef", 4, 0, 0);
   assertEquals(segs.length, 2);

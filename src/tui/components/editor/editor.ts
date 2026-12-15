@@ -11,8 +11,10 @@ import { Buffer } from "./buffer.ts";
 export const CURSOR_BLINK_INTERVAL_MS = 530;
 
 /** Editor-specific surface constants mirroring the Go lipgloss styles. */
-const BG = "\u001B[48;5;236m";
+const BG = "\u001B[48;5;238m";
 const REVERSE = "\u001B[7m";
+const NO_REVERSE = "\u001B[27m";
+const NO_DIM = "\u001B[22m";
 
 export interface EditorOptions {
   width: number;
@@ -124,9 +126,9 @@ export class Editor {
     return this.#buf.cursorLine >= this.#buf.lineCount - 1;
   }
 
-  /** Toggles the cursor blink (Go cursorBlinkMsg). */
+  /** Cursor stays solid: blinking is disabled (kept for API compatibility). */
   blinkCursor(): void {
-    this.#cursorOn = !this.#cursorOn;
+    this.#cursorOn = true;
   }
 
   /**
@@ -310,22 +312,22 @@ export class Editor {
       const ch = runes[runePos];
       const before = runes.slice(0, runePos).join("");
       const after = runes.slice(runePos + 1).join("");
-      return `${before}${REVERSE}${ch}${RESET}${after}`;
+      return `${before}${REVERSE}${ch}${NO_REVERSE}${after}`;
     }
-    return runes.join("") + `${REVERSE} ${RESET}`;
+    return runes.join("") + `${REVERSE} ${NO_REVERSE}`;
   }
 
   #renderEmptyLine(): string {
     if (this.#placeholder === "") {
-      if (this.#cursorOn) return `${REVERSE} ${RESET}`;
+      if (this.#cursorOn) return `${REVERSE} ${NO_REVERSE}`;
       return " ";
     }
-    const dimText = `${DIM}${this.#placeholder}${RESET}`;
+    const dimText = `${DIM}${this.#placeholder}${NO_DIM}`;
     if (!this.#cursorOn) return dimText;
     const runes = Array.from(this.#placeholder);
-    return `${REVERSE}${runes[0]}${RESET}${DIM}${runes
+    return `${REVERSE}${runes[0]}${NO_REVERSE}${DIM}${runes
       .slice(1)
-      .join("")}${RESET}`;
+      .join("")}${NO_DIM}`;
   }
 
   #buildDisplayLines(availW: number): DisplayLine[] {

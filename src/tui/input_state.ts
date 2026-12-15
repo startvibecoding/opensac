@@ -67,10 +67,10 @@ export class InputState {
     return this.editor.value;
   }
 
-  /** Applies a width change to the editor and dropdown (frame offset -2). */
+  /** Applies a width change to the editor and dropdown. */
   setWidth(terminalWidth: number): void {
-    this.editor.setWidth(terminalWidth - 2);
-    this.suggest.setWidth(Math.max(terminalWidth - 2, 1));
+    this.editor.setWidth(Math.max(terminalWidth, 1));
+    this.suggest.setWidth(Math.max(terminalWidth, 1));
   }
 
   /** Inserts literal text and refreshes the suggestion filter. */
