@@ -169,7 +169,15 @@ export async function runInteractiveAction(
         : "";
     throw new Error(`Core is not ready: ${discovery.status}${hint}`);
   }
-  const service = createCoreClientTUIService(core, { workDir });
+  const service = createCoreClientTUIService(core, {
+    workDir,
+    // If the shared Core process disappears entirely (crash or a failed
+    // external restart), let the reconnect loop ask this caller-owned client
+    // to start a replacement instead of sitting in `reconnecting` forever.
+    reconnectCore: async () => {
+      await core.ensureStarted();
+    },
+  });
   const session = new TUISession(
     {
       ...options,

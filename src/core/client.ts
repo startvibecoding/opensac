@@ -76,6 +76,15 @@ export const DEFAULT_CORE_TAKEOVER_WAIT_MS = 2_000;
 export const MAX_CORE_TAKEOVER_WAIT_MS = 60_000;
 
 /**
+ * Bounded wait for an event WebSocket to complete its opening handshake.
+ *
+ * A server that accepts the connection but never answers (a half-open socket,
+ * a process stalled mid-shutdown) would otherwise hang `connectEvents()` and
+ * wedge the TUI decision bridge in `reconnecting` forever.
+ */
+export const DEFAULT_CORE_EVENT_SOCKET_OPEN_TIMEOUT_MS = 10_000;
+
+/**
  * How long a failed launcher keeps startup polling for a peer Core.
  *
  * A spawned `opensac core` child that exits because another process won the
@@ -123,6 +132,12 @@ export interface CoreClientOptions {
    * the first non-ready answer.
    */
   takeoverWaitMs?: number;
+  /**
+   * Bounded wait for an event WebSocket to finish opening; defaults to
+   * `DEFAULT_CORE_EVENT_SOCKET_OPEN_TIMEOUT_MS`. A timed-out or closed dial is
+   * a transport failure so a reconnect can retry instead of hanging forever.
+   */
+  eventSocketOpenTimeoutMs?: number;
   /** Optional cancellation signal for discovery and RPC requests. */
   signal?: AbortSignal;
   /**
@@ -423,6 +438,7 @@ export class CoreClient {
   readonly #launcher: CoreLauncher;
   readonly #startTimeoutMs: number;
   readonly #takeoverWaitMs: number;
+  readonly #eventSocketOpenTimeoutMs: number;
   readonly #signal?: AbortSignal;
   readonly #ignoreProcessLiveness: boolean;
   readonly #wouldStopAncestor: (pid: number) => boolean | Promise<boolean>;
@@ -459,6 +475,9 @@ export class CoreClient {
     this.#selectedPassword = initialPassword(this.#config, options.password);
     this.#startTimeoutMs = validateStartTimeout(options.startTimeoutMs);
     this.#takeoverWaitMs = validateTakeoverWait(options.takeoverWaitMs);
+    this.#eventSocketOpenTimeoutMs = validateEventSocketOpenTimeout(
+      options.eventSocketOpenTimeoutMs,
+    );
     this.#signal = options.signal;
     this.#ignoreProcessLiveness = options.ignoreProcessLiveness === true;
     this.#wouldStopAncestor = options.wouldStopAncestor ?? isAncestorProcess;
@@ -690,11 +709,16 @@ export class CoreClient {
           connection = await this.#resolveReplacementConnection(requestSignal);
           continue;
         }
-        if (isEndpointGoneError(error)) {
-          // The endpoint stopped answering mid-request. The outcome of this
-          // request is uncertain, so it is never replayed — but the cached
-          // connection is dropped so the next call re-discovers instead of
-          // reusing a dead endpoint.
+        if (
+          isEndpointGoneError(error) ||
+          error instanceof CoreClientProtocolError
+        ) {
+          // The endpoint stopped answering mid-request or answered something
+          // that is not a Core JSON-RPC envelope (for example an unrelated
+          // process that reused the old port after a restart). The outcome of
+          // this request is uncertain, so it is never replayed — but the
+          // cached connection is dropped so the next call re-discovers instead
+          // of reusing a dead endpoint forever.
           this.#connection = undefined;
         }
         throw error;
@@ -736,21 +760,42 @@ export class CoreClient {
     let socket: WebSocket;
     const openSocket = async (endpoint: string): Promise<WebSocket> => {
       const next = new WebSocket(endpoint);
+      let timer: ReturnType<typeof setTimeout> | undefined;
       await new Promise<void>((resolve, reject) => {
+        let settled = false;
+        const cleanup = () => {
+          if (timer !== undefined) clearTimeout(timer);
+          next.removeEventListener("open", onOpen);
+          next.removeEventListener("error", onError);
+          next.removeEventListener("close", onClose);
+        };
+        const fail = (message: string) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          try {
+            next.close();
+          } catch {
+            // The socket may already be closed.
+          }
+          reject(new CoreClientTransportError(message));
+        };
         const onOpen = () => {
+          if (settled) return;
+          settled = true;
           cleanup();
           resolve();
         };
-        const onError = () => {
-          cleanup();
-          reject(new CoreClientTransportError("Core event WebSocket failed"));
-        };
-        const cleanup = () => {
-          next.removeEventListener("open", onOpen);
-          next.removeEventListener("error", onError);
-        };
+        const onError = () => fail("Core event WebSocket failed");
+        const onClose = () =>
+          fail("Core event WebSocket closed before it opened");
         next.addEventListener("open", onOpen, { once: true });
         next.addEventListener("error", onError, { once: true });
+        next.addEventListener("close", onClose, { once: true });
+        timer = setTimeout(
+          () => fail("Core event WebSocket open timed out"),
+          Math.max(1, this.#eventSocketOpenTimeoutMs),
+        );
       });
       return next;
     };
@@ -2062,6 +2107,23 @@ function validateTakeoverWait(value: number | undefined): number {
   ) {
     throw new TypeError(
       `CoreClient takeoverWaitMs must be an integer from 0 to ${MAX_CORE_TAKEOVER_WAIT_MS}`,
+    );
+  }
+  return value;
+}
+
+function validateEventSocketOpenTimeout(value: number | undefined): number {
+  if (value === undefined) {
+    return DEFAULT_CORE_EVENT_SOCKET_OPEN_TIMEOUT_MS;
+  }
+  if (
+    typeof value !== "number" ||
+    !Number.isInteger(value) ||
+    value < 1 ||
+    value > MAX_CORE_START_TIMEOUT_MS
+  ) {
+    throw new TypeError(
+      `CoreClient eventSocketOpenTimeoutMs must be an integer from 1 to ${MAX_CORE_START_TIMEOUT_MS}`,
     );
   }
   return value;

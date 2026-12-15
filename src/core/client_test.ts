@@ -1,3 +1,4 @@
+import { createServer } from "node:http";
 import { runtime } from "../platform/runtime.ts";
 import type { Conn, NetAddr } from "../platform/runtime.ts";
 import { resolve as resolvePath } from "../compat/path.ts";
@@ -2005,6 +2006,141 @@ test("CoreClient event sockets survive a Core restart onto a new endpoint", asyn
       }
     } finally {
       for (const server of servers) await server.stop();
+    }
+  });
+});
+
+test("CoreClient bounds an event socket that never completes its handshake", async () => {
+  await withStateDir(async (stateDir, paths) => {
+    const held: Array<{ destroy(): void }> = [];
+    const server = createServer((request, response) => {
+      if (request.url !== "/rpc") {
+        response.statusCode = 404;
+        response.end("not found");
+        return;
+      }
+      const chunks: Buffer[] = [];
+      request.on("data", (chunk: Buffer) => chunks.push(chunk));
+      request.on("end", () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+          id?: unknown;
+          method?: unknown;
+        };
+        const result =
+          body.method === CORE_METHODS.info
+            ? EXPECTED_INFO
+            : {
+                healthy: true,
+                version: TEST_VERSION,
+                protocolVersion: TEST_PROTOCOL_VERSION,
+              };
+        response.setHeader("content-type", "application/json");
+        response.end(JSON.stringify(coreResult(body.id ?? null, result)));
+      });
+    });
+    // Accept the upgrade but never answer the handshake: this is what wedged
+    // `connectEvents()` in the TUI before the dial gained a bounded timeout.
+    server.on("upgrade", (_request, socket) => {
+      socket.on("error", () => {});
+      held.push(socket);
+    });
+    await new Promise<void>((resolve) => {
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    const address = server.address();
+    if (address === null || typeof address === "string") {
+      throw new Error("expected a TCP listener address");
+    }
+    try {
+      await writeRegistration(paths, registration(stateDir, address.port));
+      const client = new CoreClient(
+        clientOptions(stateDir, {
+          eventSocketOpenTimeoutMs: 80,
+          takeoverWaitMs: 0,
+        }),
+      );
+      try {
+        const error = await assertRejects(
+          () => client.connectEvents(),
+          CoreClientTransportError,
+        );
+        assert(
+          error.message.includes("timed out"),
+          `unexpected timeout error: ${error.message}`,
+        );
+      } finally {
+        await client.close();
+      }
+    } finally {
+      for (const socket of held) socket.destroy();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+});
+
+test("CoreClient drops a cached endpoint that answers with a non-Core protocol", async () => {
+  await withStateDir(async (stateDir, paths) => {
+    const bad = await startProbe(async (request) => {
+      const body = (await request.json()) as {
+        id?: unknown;
+        method?: unknown;
+      };
+      if (body.method === CORE_METHODS.info) {
+        return new Response(
+          JSON.stringify(coreResult(body.id ?? null, EXPECTED_INFO)),
+          {
+            headers: { "content-type": "application/json" },
+          },
+        );
+      }
+      if (body.method === CORE_METHODS.health) {
+        return new Response(
+          JSON.stringify(
+            coreResult(body.id ?? null, {
+              healthy: true,
+              version: TEST_VERSION,
+              protocolVersion: TEST_PROTOCOL_VERSION,
+            }),
+          ),
+          { headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response("<html>not a Core</html>", {
+        status: 200,
+        headers: { "content-type": "text/html" },
+      });
+    });
+    const good = await startCoreProbe();
+    try {
+      await writeRegistration(
+        paths,
+        registration(stateDir, bad.address.port, { id: "bad" }),
+      );
+      const client = new CoreClient(clientOptions(stateDir));
+      try {
+        await client.discover();
+        await assertRejects(
+          () => client.call("session.create", {}),
+          CoreClientProtocolError,
+        );
+        // The cached endpoint answered something that is not Core JSON-RPC, so
+        // the next call must re-discover the replacement registration instead
+        // of pinning to the stale port forever.
+        await writeRegistration(
+          paths,
+          registration(stateDir, good.address.port, { id: "good" }),
+        );
+        assertEquals(await client.call("session.create", {}), {
+          healthy: true,
+          version: TEST_VERSION,
+          protocolVersion: TEST_PROTOCOL_VERSION,
+        });
+      } finally {
+        await client.close();
+      }
+    } finally {
+      await bad.stop();
+      await good.stop();
     }
   });
 });

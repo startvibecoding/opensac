@@ -2159,16 +2159,22 @@ function ownedCoreHandle(
 
       // A listener whose shutdown failed may still be alive. Retain both the
       // registration and lock until a later owner can prove it is safe.
+      //
+      // Once the listener is gone, release the lock before removing the
+      // registration. `opensac core restart` launches its replacement as soon
+      // as the registration disappears; keeping the lock for a few more
+      // milliseconds after that races the replacement's acquisition and lets
+      // a perfectly normal restart lose to its own predecessor. The reverse
+      // order is safe: the server is already stopped, and a replacement that
+      // overwrites the registration makes our id-guarded removal a no-op.
       if (serverStopped) {
         try {
-          await registry.remove(registration.id);
+          await lock.release();
         } catch (error) {
           errors.push(error);
         }
-      }
-      if (serverStopped && errors.length === 0) {
         try {
-          await lock.release();
+          await registry.remove(registration.id);
         } catch (error) {
           errors.push(error);
         }

@@ -50,9 +50,16 @@ class FakeEventConnection implements TUICoreEventConnection {
   #closeListeners = new Set<() => void>();
   /** A dropped fake reports itself dead, like a real closed socket. */
   #alive = true;
+  closeCalls = 0;
 
   get connected(): boolean {
     return this.#alive;
+  }
+
+  close(): Promise<void> {
+    this.closeCalls++;
+    this.#alive = false;
+    return Promise.resolve();
   }
 
   subscribe(sessionId: string, runId: string, cursor = 0): Promise<void> {
@@ -371,6 +378,80 @@ test("core TUIService redials a dropped run stream and finishes from the replace
   assertEquals((await parked).value, event(2, "text_delta", false));
   assertEquals((await iterator.next()).value, event(3, "run_finished", true));
   assertEquals(await iterator.next(), { done: true, value: undefined });
+});
+
+test("core TUIService closes each run event connection when the stream ends", async () => {
+  const client = fakeClient({}, { freshEvents: true });
+  const service = createCoreClientTUIService(client);
+
+  const iterator = service.subscribeRunEvents("session-1", "run-1", 0);
+  assertEquals((await iterator.next()).value, event(1, "run_started", false));
+
+  const parked = iterator.next();
+  await settle();
+  const connection = client.eventConnections[0];
+  connection.emit(event(2, "run_finished", true));
+  assertEquals((await parked).value, event(2, "run_finished", true));
+  assertEquals(await iterator.next(), { done: true, value: undefined });
+  assertEquals(connection.closeCalls, 1);
+});
+
+test("core TUIService retries a run stream when the replacement dial fails", async () => {
+  let dials = 0;
+  const client = fakeClient(
+    {},
+    {
+      freshEvents: true,
+      onEvents: (connection) => {
+        connection.replayed = [];
+      },
+      failWith: (method) => {
+        if (method !== "connectEvents") return undefined;
+        dials += 1;
+        return dials === 2
+          ? new TUIServiceError("Core event WebSocket failed")
+          : undefined;
+      },
+    },
+  );
+  const service = createCoreClientTUIService(client);
+
+  const iterator = service.subscribeRunEvents("session-1", "run-1", 0);
+  const parked = iterator.next();
+  await settle();
+  client.eventConnections[0].drop();
+  // The drop redials immediately; that dial fails, then the bounded backoff
+  // retry dials the replacement that is now up.
+  await new Promise<void>((resolve) => setTimeout(resolve, 650));
+  const replacement = client.eventConnections.at(-1);
+  assert(replacement !== undefined, "the stream redialed");
+  replacement.emit(event(2, "run_finished", true));
+  await settle();
+  assertEquals((await parked).value, event(2, "run_finished", true));
+  assertEquals(await iterator.next(), { done: true, value: undefined });
+});
+
+test("core TUIService asks the caller to recover a missing Core while reconnecting", async () => {
+  let recoveries = 0;
+  const client = fakeClient(
+    {},
+    {
+      failWith: (method) =>
+        method === "connectEvents"
+          ? new TUIServiceError("No Core registration was found")
+          : undefined,
+    },
+  );
+  const service = createCoreClientTUIService(client, {
+    reconnectCore: () => {
+      recoveries += 1;
+      return Promise.resolve();
+    },
+  });
+  const stop = service.onConnectionState(() => {});
+  await settle();
+  assertEquals(recoveries, 1);
+  stop();
 });
 
 test("core TUIService gives up on a run stream that keeps dropping", async () => {

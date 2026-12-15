@@ -354,6 +354,38 @@ test("startCoreCommand stop is idempotent and done waits for cleanup", async () 
   });
 });
 
+test("Core stop releases the lock before removing its registration", async () => {
+  await withStateDir(async (stateDir) => {
+    const order: string[] = [];
+    const handle = await startCoreCommand(options({ stateDir }), {
+      acquireLock: () => ({
+        release: () => {
+          order.push("lock");
+        },
+      }),
+      registry: {
+        write: () => {},
+        remove: () => {
+          order.push("registration");
+        },
+      },
+      server: {
+        start: () => fakeServerHandle(4310),
+      },
+    });
+    try {
+      await handle.stop();
+      await handle.done;
+    } finally {
+      await handle.stop().catch(() => undefined);
+      await handle.done;
+    }
+    // A restart launches its replacement as soon as the registration is gone;
+    // the lock must already be free or the replacement can lose the race.
+    assertEquals(order, ["lock", "registration"]);
+  });
+});
+
 test("Core command performs one server, registration, and lock cleanup", async () => {
   await withStateDir(async (stateDir) => {
     let acquired = 0;

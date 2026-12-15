@@ -91,6 +91,8 @@ export interface TUICoreEventConnection {
   onClose(listener: () => void): () => void;
   /** Sends one reverse-request response back to the Core Runtime. */
   respond(response: ReturnType<typeof coreResult>): void;
+  /** Releases this socket. Optional: fakes and older connections may omit it. */
+  close?(): Promise<void>;
 }
 
 /** The Core Client surface the adapter needs; `CoreClient` satisfies it. */
@@ -108,6 +110,13 @@ export interface CoreTUIServiceOptions {
    * document. Defaults to the Core's own working directory.
    */
   workDir?: string;
+  /**
+   * Optional caller-owned lifecycle hook invoked while reconnection keeps
+   * failing, so a front end can ask the shared Core to start again after a
+   * crash or a failed external restart. The adapter never launches the Core
+   * itself; the caller that created the `CoreClient` supplies this seam.
+   */
+  reconnectCore?: () => Promise<unknown>;
 }
 
 /**
@@ -147,6 +156,20 @@ export function createCoreClientTUIService(
   // Consecutive failed dials since the last successful bridge; drives the
   // retry backoff and resets when one answers.
   let decisionBridgeAttempts = 0;
+  // Throttle the caller's relaunch hook while an outage lasts; the bridge's
+  // own redial timer keeps probing the endpoint independently.
+  const RECONNECT_REQUEST_INTERVAL_MS = 5_000;
+  let lastReconnectRequestAt = Number.NEGATIVE_INFINITY;
+  const requestCoreRecovery = (): void => {
+    const reconnectCore = options.reconnectCore;
+    if (reconnectCore === undefined) return;
+    const at = now().getTime();
+    if (at - lastReconnectRequestAt < RECONNECT_REQUEST_INTERVAL_MS) return;
+    lastReconnectRequestAt = at;
+    void Promise.resolve()
+      .then(() => reconnectCore())
+      .catch(() => undefined);
+  };
 
   // Re-dials the decision bridge after a drop with bounded backoff. Only the
   // live generation may act, and only when nothing else is already dialing:
@@ -189,7 +212,15 @@ export function createCoreClientTUIService(
       const connection = await client.connectEvents();
       // The replacement endpoint answered, so the Core is reachable again.
       decisionBridgeAttempts = 0;
+      lastReconnectRequestAt = Number.NEGATIVE_INFINITY;
       publishConnection("connected");
+      const handleDrop = (): void => {
+        if (generation !== decisionBridgeGeneration) return;
+        decisionBridge = undefined;
+        pendingDecisions.clear();
+        publishConnection("reconnecting");
+        armDecisionBridgeRedial(generation, REDIAL_BASE_MS);
+      };
       connection.onRequest((request) => {
         const projected = projectDecisionRequest(request);
         if (projected === undefined) return;
@@ -205,13 +236,10 @@ export function createCoreClientTUIService(
       // outage. Unlike a lazy redial on the next prompt, the bridge dials the
       // replacement itself: a run admitted right after the restart must find
       // this listener already attached, or its approval hangs forever.
-      connection.onClose(() => {
-        if (generation !== decisionBridgeGeneration) return;
-        decisionBridge = undefined;
-        pendingDecisions.clear();
-        publishConnection("reconnecting");
-        armDecisionBridgeRedial(generation, REDIAL_BASE_MS);
-      });
+      connection.onClose(handleDrop);
+      // A connection that died before the close listener was attached must
+      // still trigger the redial instead of caching a dead bridge.
+      if (connection.connected === false) handleDrop();
     })();
     decisionBridge = bridge;
     // A failed dial must not be cached, or every later prompt would reuse the
@@ -226,6 +254,10 @@ export function createCoreClientTUIService(
         // exponential backoff so a reconnect is noticed even when no prompt
         // follows the restart.
         decisionBridgeAttempts += 1;
+        // Ask the caller (which owns Core lifecycle) to start a replacement if
+        // the Core process itself disappeared; throttled so an outage does not
+        // spawn a child on every retry tick.
+        requestCoreRecovery();
         armDecisionBridgeRedial(
           generation,
           Math.min(REDIAL_BASE_MS * 2 ** decisionBridgeAttempts, REDIAL_MAX_MS),
@@ -1013,7 +1045,14 @@ async function* streamRunEvents(
           ? 0
           : consecutiveFailures + 1;
         if (consecutiveFailures >= MAX_EVENT_STREAM_REDIALS) {
-          throw runEventStreamUnrecoverable(runId, lastSequence);
+          throw (
+            outcome.error ?? runEventStreamUnrecoverable(runId, lastSequence)
+          );
+        }
+        if (outcome.error !== undefined) {
+          await new Promise<void>((resolve) => {
+            setTimeout(resolve, STREAM_REDIAL_BACKOFF_MS * consecutiveFailures);
+          });
         }
         continue;
       case "failed":
@@ -1025,9 +1064,12 @@ async function* streamRunEvents(
 /** Redials allowed without any event progress between them. */
 const MAX_EVENT_STREAM_REDIALS = 3;
 
+/** Delay before retrying a redial whose replacement dial itself failed. */
+const STREAM_REDIAL_BACKOFF_MS = 250;
+
 type StreamOutcome =
   | { kind: "finished" }
-  | { kind: "redial"; madeProgress: boolean }
+  | { kind: "redial"; madeProgress: boolean; error?: TUIServiceError }
   | { kind: "failed"; error: TUIServiceError };
 
 /**
@@ -1054,9 +1096,14 @@ async function* streamRunEventsOnce(
   try {
     connection = await client.connectEvents();
   } catch (error) {
-    // No replacement answered at all. The prompt call already failed loudly
-    // when the run was admitted; here the honest outcome is a terminal error.
-    return failedStream(error);
+    // No replacement answered at all. A Core restart may still be in flight,
+    // so let the outer loop retry from the durable cursor with bounded
+    // backoff; if no replacement ever answers, the dial error is surfaced.
+    return {
+      kind: "redial",
+      madeProgress: false,
+      error: projectStreamError(error),
+    };
   }
   // Keyed by sequence: the live notification path and the durable replay
   // snapshot both deliver every event, and the cursor only advances as events
@@ -1143,21 +1190,32 @@ async function* streamRunEventsOnce(
     wake = undefined;
     stopListening();
     stopWatchingClose();
+    // Each run stream owns its own event socket; leaving it open would keep
+    // every completed turn's connection (and its global event fan-out) alive
+    // for the lifetime of the TUI.
+    try {
+      await connection.close?.();
+    } catch {
+      // Closing a dropped socket is best-effort.
+    }
   }
+}
+
+function projectStreamError(error: unknown): TUIServiceError {
+  return error instanceof TUIServiceError
+    ? error
+    : new TUIServiceError(
+        `the Core event stream failed: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+        { cause: error },
+      );
 }
 
 function failedStream(error: unknown): StreamOutcome {
   return {
     kind: "failed",
-    error:
-      error instanceof TUIServiceError
-        ? error
-        : new TUIServiceError(
-            `the Core event stream failed: ${
-              error instanceof Error ? error.message : String(error)
-            }`,
-            { cause: error },
-          ),
+    error: projectStreamError(error),
   };
 }
 
