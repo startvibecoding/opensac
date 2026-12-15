@@ -11,7 +11,7 @@ export function setVersion(value: string): void {
 }
 
 /** The default User-Agent prefix. */
-export const DEFAULT_USER_AGENT = "Vibecoding Client";
+export const DEFAULT_USER_AGENT = "OpenSac Harness";
 
 /**
  * Returns the User-Agent string for vibecoding. Can be overridden by the

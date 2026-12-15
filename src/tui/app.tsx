@@ -26,7 +26,7 @@ import { type ToolResultEntry, TranscriptStore } from "./transcript_store.ts";
 import type { Translator } from "./i18n.ts";
 import { formatToolGroup, formatToolRow } from "./tool_row_format.ts";
 import { CompactThinkingRow } from "./thinking_display.tsx";
-import { CompactToolRow } from "./tool_execution_display.tsx";
+import { CompactToolRow, toolCallLabel } from "./tool_execution_display.tsx";
 import { stripANSI } from "./renderutil.ts";
 import { renderMarkdown, renderStreamingMarkdown } from "./markdown.ts";
 
@@ -472,6 +472,15 @@ function toolGroupRow(
   const lines: string[] = [];
   let warning = false;
   for (const member of members) {
+    if (member.status === "running") {
+      // A running member uses the same live call label as the standalone
+      // activity row (`bash: desc — command`), so a tool keeps one style in
+      // both the tree and the single-row case; terminal members use the
+      // canonical `[tool] ... (status)` row below.
+      const label = toolCallLabel(member.toolName, member.toolArgs);
+      if (label !== "") lines.push(label);
+      continue;
+    }
     const resolved = rowTextAt(store, member.msgIndex, compact);
     if (!resolved) continue;
     if (resolved.kind === "warning") warning = true;

@@ -249,11 +249,14 @@ test("parallel running calls render as one tree group", async () => {
     assert(out.includes("🔧 Running: 3 tools"), out);
     assert(out.includes("├─ "), out);
     assert(out.includes("└─ "), out);
-    assert(out.includes("[bash] sleep 100 (running)"), out);
+    // Running members use the same live call label as standalone rows.
+    assert(out.includes("├─ bash: sleep 100"), out);
+    assert(out.includes("├─ read: /tmp/file.go"), out);
+    assert(out.includes("└─ grep: needle"), out);
     // One title, no per-call emoji: the batch reads as a single unit.
     assertEquals(count(out, "🔧"), 1);
     // Grouped calls are listed by the tree, not repeated by the timeline.
-    assertEquals(count(out, "bash: sleep 100"), 0);
+    assertEquals(count(out, "bash: sleep 100"), 1);
   } finally {
     screen.instance.unmount();
   }
@@ -276,6 +279,46 @@ test("a single running call keeps its standalone row", async () => {
   }
 });
 
+test("a running bash row keeps the same desc-first style single or in a tree", async () => {
+  const single = controller();
+  startTool(single, "t1", "bash", {
+    command: "npm test",
+    desc: "Run the test suite",
+  });
+  const singleScreen = await openScreen(single);
+  let singleOut = "";
+  try {
+    singleOut = singleScreen.out();
+    assert(
+      singleOut.includes("bash: Run the test suite — npm test"),
+      singleOut,
+    );
+  } finally {
+    singleScreen.instance.unmount();
+  }
+
+  const batch = controller();
+  startTool(batch, "t1", "bash", {
+    command: "npm test",
+    desc: "Run the test suite",
+  });
+  startTool(batch, "t2", "bash", {
+    command: "npm run build",
+    desc: "Build the project",
+  });
+  const batchScreen = await openScreen(batch);
+  try {
+    const out = batchScreen.out();
+    assert(out.includes("├─ bash: Run the test suite — npm test"), out);
+    assert(out.includes("└─ bash: Build the project — npm run build"), out);
+    // The tree member label matches the standalone row label verbatim.
+    assert(out.includes("bash: Run the test suite — npm test"), out);
+    assertEquals(out.includes("[bash] Run the test suite"), false);
+  } finally {
+    batchScreen.instance.unmount();
+  }
+});
+
 test("a partially finished batch stays one running group", async () => {
   const c = controller();
   startTool(c, "t1", "bash", { command: "sleep 100" });
@@ -286,8 +329,8 @@ test("a partially finished batch stays one running group", async () => {
   try {
     const out = screen.out();
     assert(out.includes("🔧 Running: 2 tools"), out);
-    assert(out.includes("sleep 100 (succeeded)"), out);
-    assert(out.includes("sleep 200 (running)"), out);
+    assert(out.includes("[bash] sleep 100 (succeeded)"), out);
+    assert(out.includes("bash: sleep 200"), out);
     assertEquals(count(out, "✅"), 0);
   } finally {
     screen.instance.unmount();
