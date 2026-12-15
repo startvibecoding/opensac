@@ -114,7 +114,9 @@ export interface CoreTUIServiceOptions {
    * Optional caller-owned lifecycle hook invoked while reconnection keeps
    * failing, so a front end can ask the shared Core to start again after a
    * crash or a failed external restart. The adapter never launches the Core
-   * itself; the caller that created the `CoreClient` supplies this seam.
+   * itself; the caller that created the `CoreClient` supplies this seam. Its
+   * promise should settle when that recovery attempt finishes, allowing a run
+   * stream to wait for a real Core restart instead of expiring mid-launch.
    */
   reconnectCore?: () => Promise<unknown>;
 }
@@ -160,15 +162,29 @@ export function createCoreClientTUIService(
   // own redial timer keeps probing the endpoint independently.
   const RECONNECT_REQUEST_INTERVAL_MS = 5_000;
   let lastReconnectRequestAt = Number.NEGATIVE_INFINITY;
-  const requestCoreRecovery = (): void => {
+  let coreRecovery: Promise<void> | undefined;
+  const requestCoreRecovery = (): Promise<void> | undefined => {
     const reconnectCore = options.reconnectCore;
-    if (reconnectCore === undefined) return;
+    if (reconnectCore === undefined) return undefined;
+    // The decision bridge and every active run stream share one recovery
+    // attempt. CoreClient also coalesces ensureStarted(), but keeping the
+    // promise here protects older clients and test doubles from duplicate
+    // lifecycle hooks while a restart is still in flight.
+    if (coreRecovery !== undefined) return coreRecovery;
     const at = now().getTime();
-    if (at - lastReconnectRequestAt < RECONNECT_REQUEST_INTERVAL_MS) return;
+    if (at - lastReconnectRequestAt < RECONNECT_REQUEST_INTERVAL_MS) {
+      return undefined;
+    }
     lastReconnectRequestAt = at;
-    void Promise.resolve()
+    const recovery = Promise.resolve()
       .then(() => reconnectCore())
-      .catch(() => undefined);
+      .then(() => undefined)
+      .catch(() => undefined)
+      .finally(() => {
+        if (coreRecovery === recovery) coreRecovery = undefined;
+      });
+    coreRecovery = recovery;
+    return recovery;
   };
 
   // Re-dials the decision bridge after a drop with bounded backoff. Only the
@@ -257,7 +273,7 @@ export function createCoreClientTUIService(
         // Ask the caller (which owns Core lifecycle) to start a replacement if
         // the Core process itself disappeared; throttled so an outage does not
         // spawn a child on every retry tick.
-        requestCoreRecovery();
+        void requestCoreRecovery();
         armDecisionBridgeRedial(
           generation,
           Math.min(REDIAL_BASE_MS * 2 ** decisionBridgeAttempts, REDIAL_MAX_MS),
@@ -385,7 +401,13 @@ export function createCoreClientTUIService(
       runId: string,
       cursor = 0,
     ): AsyncIterableIterator<CoreRuntimeEvent> {
-      return streamRunEvents(client, sessionId, runId, cursor);
+      return streamRunEvents(
+        client,
+        sessionId,
+        runId,
+        cursor,
+        requestCoreRecovery,
+      );
     },
 
     async cancelRun(input: TUICancelInput): Promise<TUIRunView> {
@@ -1021,6 +1043,7 @@ async function* streamRunEvents(
   sessionId: string,
   runId: string,
   cursor: number,
+  requestCoreRecovery: () => Promise<void> | undefined,
 ): AsyncGenerator<CoreRuntimeEvent> {
   let lastSequence = cursor;
   let consecutiveFailures = 0;
@@ -1035,6 +1058,7 @@ async function* streamRunEvents(
       (sequence) => {
         lastSequence = sequence;
       },
+      requestCoreRecovery,
     );
     switch (outcome.kind) {
       case "finished":
@@ -1091,14 +1115,17 @@ async function* streamRunEventsOnce(
   runId: string,
   readCursor: () => number,
   advanceCursor: (sequence: number) => void,
+  requestCoreRecovery: () => Promise<void> | undefined,
 ): AsyncGenerator<CoreRuntimeEvent, StreamOutcome> {
   let connection: TUICoreEventConnection;
   try {
     connection = await client.connectEvents();
   } catch (error) {
-    // No replacement answered at all. A Core restart may still be in flight,
-    // so let the outer loop retry from the durable cursor with bounded
-    // backoff; if no replacement ever answers, the dial error is surfaced.
+    // No replacement answered at all. If the caller owns Core lifecycle, wait
+    // for its recovery attempt before consuming one of the stream's bounded
+    // progress-free redials. A real restart can take several seconds; the old
+    // fixed 750 ms retry window terminalized healthy runs mid-launch.
+    await requestCoreRecovery();
     return {
       kind: "redial",
       madeProgress: false,

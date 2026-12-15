@@ -431,6 +431,62 @@ test("core TUIService retries a run stream when the replacement dial fails", asy
   assertEquals(await iterator.next(), { done: true, value: undefined });
 });
 
+test("core TUIService waits for caller-owned Core recovery beyond the fixed redial window", async () => {
+  let recovered = false;
+  let recoveries = 0;
+  let finishRecovery!: () => void;
+  const recovery = new Promise<void>((resolve) => {
+    finishRecovery = resolve;
+  });
+  const client = fakeClient(
+    {},
+    {
+      freshEvents: true,
+      onEvents: (connection) => {
+        connection.nextReplayed = [
+          event(1, "run_started", false),
+          event(2, "run_finished", true),
+        ];
+      },
+      failWith: (method) =>
+        method === "connectEvents" && !recovered
+          ? new TUIServiceError("No Core registration was found")
+          : undefined,
+    },
+  );
+  const service = createCoreClientTUIService(client, {
+    reconnectCore: () => {
+      recoveries += 1;
+      return recovery;
+    },
+  });
+
+  const iterator = service.subscribeRunEvents("session-1", "run-1", 0);
+  let settled = false;
+  const parked = iterator.next();
+  void parked.then(
+    () => {
+      settled = true;
+    },
+    () => {
+      settled = true;
+    },
+  );
+  // The old three-attempt budget expired after 750 ms. A caller-owned Core
+  // launch is allowed to take longer, and the stream must still be waiting.
+  await new Promise<void>((resolve) => setTimeout(resolve, 900));
+  assertEquals(settled, false);
+  assertEquals(recoveries, 1);
+
+  recovered = true;
+  finishRecovery();
+  assertEquals((await parked).value, event(1, "run_started", false));
+  assertEquals((await iterator.next()).value, event(2, "run_finished", true));
+  assertEquals(await iterator.next(), { done: true, value: undefined });
+  assertEquals(recoveries, 1);
+  assertEquals(client.eventConnections.length, 2);
+});
+
 test("core TUIService asks the caller to recover a missing Core while reconnecting", async () => {
   let recoveries = 0;
   const client = fakeClient(
