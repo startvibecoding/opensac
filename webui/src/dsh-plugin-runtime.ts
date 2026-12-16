@@ -65,11 +65,41 @@ import * as FishLogoModule from "../vendored/primitives/FishLogo.tsx";
 import * as MarkdownModule from "../vendored/primitives/markdown/MarkdownText.tsx";
 import * as IconsModule from "../vendored/primitives/icons/index.tsx";
 import type { CorePluginEntry, CoreWebuiPluginBundle } from "./core-client.ts";
+import { builtinWebuiCordisPlugin } from "./plugins/define.tsx";
+import type { BuiltinWebuiPlugin } from "./plugins/types.ts";
 
 /** Transport surface the WebUI plugin host needs (a `CoreClient` satisfies it). */
 export interface DshPluginTransport {
   plugins(): Promise<CorePluginEntry[]>;
   pluginBundle(id: string): Promise<CoreWebuiPluginBundle>;
+  /** Calls one Core JSON-RPC method for compiled-in WebUI plugins. */
+  call?<T = unknown>(
+    method: string,
+    params?: Record<string, unknown>,
+  ): Promise<T>;
+}
+
+/** The host facts compiled-in WebUI plugins may read. */
+export interface WebuiHostState {
+  /** The active Core session, or empty for a brand-new conversation. */
+  activeSessionId: string;
+  /** The workspace directory the shell currently serves. */
+  workDir: string;
+}
+
+/** The Core projection service provided to built-in WebUI plugins. */
+export interface WebuiCoreService {
+  /** Calls one Core JSON-RPC method (the Core owns every canonical fact). */
+  call<T = unknown>(
+    method: string,
+    params?: Record<string, unknown>,
+  ): Promise<T>;
+  /** Current host-state snapshot (stable identity until it changes). */
+  getState(): WebuiHostState;
+  /** Subscribes to active-session/workspace changes. */
+  subscribe(listener: () => void): () => void;
+  /** Asks the shell to select a persisted session (for fork results). */
+  selectSession(sessionId: string): void;
 }
 
 /** One registered slot contribution (dsh `ctx.slots.register`). */
@@ -524,6 +554,10 @@ export interface DshThemeSnapshot {
 export interface DshClientPluginStatus {
   readonly id: string;
   readonly packageName: string;
+  /** Whether this entry was compiled into the WebUI or loaded as a package. */
+  readonly source?: "builtin" | "package";
+  /** Human summary for compiled-in WebUI plugins. */
+  readonly description?: string;
   readonly state: "active" | "pending" | "failed" | "skipped";
   readonly reason: string;
   readonly missingServices: string[];
@@ -650,16 +684,25 @@ export class LazyCjsModuleTable {
 export class DshPluginRuntime {
   readonly #transport: DshPluginTransport;
   readonly #target: DshModuleWindow | undefined;
+  readonly #builtins: readonly BuiltinWebuiPlugin[];
+  readonly #builtinDescriptors = new Map<string, BuiltinWebuiPlugin>();
+  readonly #builtinStatuses = new Map<string, DshClientPluginStatus>();
+  readonly #builtinFibers = new Map<string, { dispose(): Promise<void> }>();
+  readonly #disabledBuiltins = new Set<string>();
+  #packageStatuses: DshClientPluginStatus[] = [];
+  #sessionSelector: ((sessionId: string) => void) | undefined;
   readonly #root: Context;
   readonly #slots: DshSlotsService;
   readonly #locale: DshLocaleService;
   readonly #modules: LazyCjsModuleTable;
   readonly #listeners = new Set<() => void>();
-  readonly #fibers: Array<{ dispose(): Promise<void> }> = [];
+  readonly #hostListeners = new Set<() => void>();
+  readonly #packageFibers = new Map<string, { dispose(): Promise<void> }>();
   readonly #slotCache = new Map<string, DshSlotEntry[]>();
+  #statusCache: DshClientPluginStatus[] | undefined;
   #themeObserver: MutationObserver | undefined;
   #panelSnapshot = { activePanelId: "" };
-  #statuses: DshClientPluginStatus[] = [];
+  #hostState: WebuiHostState;
   #loaded = false;
   #loading: Promise<void> | undefined;
 
@@ -667,9 +710,27 @@ export class DshPluginRuntime {
     transport: DshPluginTransport;
     target?: DshModuleWindow;
     modules?: Record<string, unknown>;
+    /** Compiled-in WebUI plugins loaded before any package plugin. */
+    builtins?: readonly BuiltinWebuiPlugin[];
+    /** Initial active-session/workspace facts. */
+    hostState?: Partial<WebuiHostState>;
+    /** Shell-owned session selector for plugin-initiated forks. */
+    selectSession?: (sessionId: string) => void;
   }) {
     this.#transport = options.transport;
     this.#target = options.target;
+    this.#builtins = options.builtins ?? [];
+    for (const descriptor of this.#builtins) {
+      this.#builtinDescriptors.set(descriptor.id, descriptor);
+    }
+    for (const id of readDisabledBuiltins()) {
+      if (this.#builtinDescriptors.has(id)) this.#disabledBuiltins.add(id);
+    }
+    this.#sessionSelector = options.selectSession;
+    this.#hostState = {
+      activeSessionId: (options.hostState?.activeSessionId ?? "").trim(),
+      workDir: (options.hostState?.workDir ?? "").trim(),
+    };
     this.#modules = new LazyCjsModuleTable(
       options.modules ?? defaultDshModules(),
     );
@@ -689,6 +750,46 @@ export class DshPluginRuntime {
   /** Locale service (exposed for bind/t in slot components). */
   get locale(): DshLocaleService {
     return this.#locale;
+  }
+
+  /** Current active-session/workspace snapshot for compiled-in plugins. */
+  hostState(): WebuiHostState {
+    return this.#hostState;
+  }
+
+  /** Updates the shell-owned host facts plugins read. */
+  setHostContext(patch: Partial<WebuiHostState>): void {
+    const next: WebuiHostState = {
+      activeSessionId:
+        patch.activeSessionId === undefined
+          ? this.#hostState.activeSessionId
+          : patch.activeSessionId.trim(),
+      workDir:
+        patch.workDir === undefined
+          ? this.#hostState.workDir
+          : patch.workDir.trim(),
+    };
+    if (
+      next.activeSessionId === this.#hostState.activeSessionId &&
+      next.workDir === this.#hostState.workDir
+    ) {
+      return;
+    }
+    this.#hostState = next;
+    for (const listener of [...this.#hostListeners]) {
+      try {
+        listener();
+      } catch {
+        // Isolate plugin subscriber failures.
+      }
+    }
+  }
+
+  /** Installs the shell callback used by plugin-initiated session forks. */
+  setSessionSelector(
+    selector: ((sessionId: string) => void) | undefined,
+  ): void {
+    this.#sessionSelector = selector;
   }
 
   /** Currently selected dsh `main` panel id, or empty for the conversation. */
@@ -722,14 +823,40 @@ export class DshPluginRuntime {
   }
 
   async #load(): Promise<void> {
+    await this.#loadBuiltins();
+    this.#loaded = true;
+    await this.#loadPackages();
+  }
+
+  /**
+   * Disposes loaded third-party WebUI client plugins and re-reads the Core's
+   * package projection. Used after a package is enabled or disabled in
+   * Settings so the browser half follows the Core's settings declaration.
+   */
+  async reloadPackages(): Promise<void> {
+    if (!this.#loaded) {
+      await this.load();
+      return;
+    }
+    for (const fiber of [...this.#packageFibers.values()].reverse()) {
+      try {
+        await fiber.dispose();
+      } catch {
+        // Reloading is best-effort per plugin; the new projection is authoritative.
+      }
+    }
+    this.#packageFibers.clear();
+    await this.#loadPackages();
+  }
+
+  /** Loads the Core's third-party WebUI client plugin projections. */
+  async #loadPackages(): Promise<void> {
     let entries: CorePluginEntry[];
     try {
       entries = await this.#transport.plugins();
-    } catch (error) {
-      this.#statuses = [];
-      this.#loaded = true;
+    } catch {
+      this.#packageStatuses = [];
       this.#notify();
-      void error;
       return;
     }
     const statuses: DshClientPluginStatus[] = [];
@@ -739,7 +866,8 @@ export class DshPluginRuntime {
       }
       const base = {
         id: entry.id,
-        packageName: entry.webuiClient.declared ? entry.id : entry.id,
+        packageName: entry.id,
+        source: "package" as const,
       };
       if (!entry.trusted) {
         statuses.push({
@@ -774,8 +902,158 @@ export class DshPluginRuntime {
       }
       statuses.push(await this.#loadOne(entry));
     }
-    this.#statuses = statuses;
-    this.#loaded = true;
+    this.#packageStatuses = statuses;
+    this.#notify();
+  }
+
+  /** Mounts the compiled-in WebUI plugins as ordinary Cordis fibers. */
+  async #loadBuiltins(): Promise<void> {
+    for (const descriptor of this.#builtins) {
+      if (this.#disabledBuiltins.has(descriptor.id)) {
+        this.#builtinStatuses.set(descriptor.id, {
+          id: descriptor.id,
+          packageName: descriptor.name,
+          source: "builtin",
+          description: descriptor.description,
+          state: "skipped",
+          reason: "disabled in WebUI plugin settings",
+          missingServices: [],
+          modules: [],
+        });
+        continue;
+      }
+      await this.#mountBuiltin(descriptor);
+    }
+  }
+
+  #builtinBase(descriptor: BuiltinWebuiPlugin): DshClientPluginStatus {
+    return {
+      id: descriptor.id,
+      packageName: descriptor.name,
+      source: "builtin",
+      description: descriptor.description,
+      state: "active",
+      reason: "",
+      missingServices: [],
+      modules: [],
+    };
+  }
+
+  async #mountBuiltin(descriptor: BuiltinWebuiPlugin): Promise<void> {
+    const base = this.#builtinBase(descriptor);
+    let applyError: unknown;
+    try {
+      const component = builtinWebuiCordisPlugin(descriptor);
+      const plugin = {
+        name: descriptor.id,
+        inject: component.inject,
+        apply(ctx: Context, config: unknown) {
+          try {
+            return component.apply(ctx, config);
+          } catch (error) {
+            applyError = error;
+            throw error;
+          }
+        },
+      };
+      const fiber = this.#root.plugin(plugin as never, {} as never);
+      this.#builtinFibers.set(descriptor.id, fiber);
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      const state = fiberStateName(Number((fiber as { state?: number }).state));
+      if (state === "pending") {
+        const missing = missingServices(
+          this.#root,
+          fiber as { inject?: Record<string, unknown> },
+        );
+        this.#builtinStatuses.set(descriptor.id, {
+          ...base,
+          state: "pending",
+          reason:
+            missing.length > 0
+              ? `waiting for client services: ${missing.join(", ")}`
+              : "waiting for plugin dependencies",
+          missingServices: missing,
+        });
+        return;
+      }
+      if (state === "failed") {
+        this.#builtinStatuses.set(descriptor.id, {
+          ...base,
+          state: "failed",
+          reason:
+            applyError === undefined
+              ? "WebUI plugin apply failed"
+              : errorText(applyError),
+        });
+        return;
+      }
+      this.#builtinStatuses.set(descriptor.id, { ...base, state: "active" });
+    } catch (error) {
+      this.#builtinStatuses.set(descriptor.id, {
+        ...base,
+        state: "failed",
+        reason: errorText(error),
+      });
+    }
+  }
+
+  /** Reports whether a compiled-in WebUI plugin is currently enabled. */
+  isBuiltinEnabled(id: string): boolean {
+    return !this.#disabledBuiltins.has(id);
+  }
+
+  /**
+   * Enables or disables one compiled-in WebUI plugin. The choice is a WebUI
+   * display preference persisted in localStorage; disabling disposes the
+   * plugin fiber so its slots disappear immediately, enabling remounts it.
+   */
+  async setBuiltinEnabled(id: string, enabled: boolean): Promise<void> {
+    const descriptor = this.#builtinDescriptors.get(id);
+    if (descriptor === undefined) {
+      throw new Error(`unknown built-in WebUI plugin ${JSON.stringify(id)}`);
+    }
+    if (!this.#loaded) await this.load();
+    if (enabled) {
+      this.#disabledBuiltins.delete(id);
+      writeDisabledBuiltins(this.#disabledBuiltins);
+      if (
+        this.#builtinStatuses.get(id)?.state === "skipped" ||
+        !this.#builtinFibers.has(id)
+      ) {
+        await this.#mountBuiltin(descriptor);
+      } else {
+        this.#builtinStatuses.set(id, { ...this.#builtinBase(descriptor) });
+      }
+      this.#notify();
+      return;
+    }
+    this.#disabledBuiltins.add(id);
+    writeDisabledBuiltins(this.#disabledBuiltins);
+    const fiber = this.#builtinFibers.get(id);
+    if (fiber !== undefined) {
+      this.#builtinFibers.delete(id);
+      try {
+        await fiber.dispose();
+      } catch {
+        // Disposal is best-effort while removing a built-in.
+      }
+    }
+    this.#builtinStatuses.set(id, {
+      ...this.#builtinBase(descriptor),
+      state: "skipped",
+      reason: "disabled in WebUI plugin settings",
+    });
+    // If the disabled plugin owned the open main panel, return to the
+    // conversation instead of leaving an orphaned active panel id behind.
+    const activePanel = this.#panelSnapshot.activePanelId;
+    if (
+      activePanel !== "" &&
+      !this.#slots
+        .entries("sidebar.panellist")
+        .some((entry) => (entry.id ?? entry.key ?? "") === activePanel)
+    ) {
+      this.#panelSnapshot = { activePanelId: "" };
+    }
     this.#notify();
   }
 
@@ -783,6 +1061,7 @@ export class DshPluginRuntime {
     const base = {
       id: entry.id,
       packageName: entry.id,
+      source: "package" as const,
       missingServices: [],
       modules: [],
     };
@@ -840,7 +1119,7 @@ export class DshPluginRuntime {
         },
       };
       const fiber = this.#root.plugin(plugin as never, {} as never);
-      this.#fibers.push(fiber);
+      this.#packageFibers.set(entry.id, fiber);
       await new Promise<void>((resolve) => setTimeout(resolve, 0));
       const state = fiberStateName(Number((fiber as { state?: number }).state));
       if (state === "pending") {
@@ -892,7 +1171,18 @@ export class DshPluginRuntime {
 
   /** Latest plugin status projection. */
   statuses(): DshClientPluginStatus[] {
-    return this.#statuses;
+    if (this.#statusCache !== undefined) return this.#statusCache;
+    const builtins = this.#builtins.map((descriptor) => {
+      const status = this.#builtinStatuses.get(descriptor.id);
+      if (status !== undefined) return status;
+      return {
+        ...this.#builtinBase(descriptor),
+        state: "skipped" as const,
+        reason: "not loaded",
+      };
+    });
+    this.#statusCache = [...builtins, ...this.#packageStatuses];
+    return this.#statusCache;
   }
 
   /** Registered entries for one slot (stable snapshot per revision). */
@@ -916,17 +1206,27 @@ export class DshPluginRuntime {
   async dispose(): Promise<void> {
     this.#themeObserver?.disconnect();
     this.#themeObserver = undefined;
-    for (const fiber of this.#fibers.splice(0).reverse()) {
+    for (const fiber of this.#builtinFibers.values()) {
       try {
         await fiber.dispose();
       } catch {
         // Disposal is best-effort at page teardown.
       }
     }
+    this.#builtinFibers.clear();
+    for (const fiber of [...this.#packageFibers.values()].reverse()) {
+      try {
+        await fiber.dispose();
+      } catch {
+        // Disposal is best-effort at page teardown.
+      }
+    }
+    this.#packageFibers.clear();
   }
 
   #notify(): void {
     this.#slotCache.clear();
+    this.#statusCache = undefined;
     for (const listener of this.#listeners) {
       try {
         listener();
@@ -1063,6 +1363,58 @@ export class DshPluginRuntime {
       },
       require: (specifier: string) => this.#modules.require(specifier),
     } as never);
+    root.provide("opensacCore", {
+      call: <T>(
+        method: string,
+        params?: Record<string, unknown>,
+      ): Promise<T> => {
+        const call = this.#transport.call;
+        if (call === undefined) {
+          return Promise.reject(
+            new Error("Core management RPC is unavailable in this WebUI host"),
+          );
+        }
+        return call<T>(method, params);
+      },
+      getState: () => this.#hostState,
+      subscribe: (listener: () => void): (() => void) => {
+        this.#hostListeners.add(listener);
+        return () => {
+          this.#hostListeners.delete(listener);
+        };
+      },
+      selectSession: (sessionId: string): void => {
+        this.#sessionSelector?.(sessionId);
+      },
+    } as WebuiCoreService as never);
+  }
+}
+
+const DISABLED_BUILTINS_KEY = "opensac.webui.disabled-builtins";
+
+function readDisabledBuiltins(): string[] {
+  try {
+    const storage = globalThis.localStorage;
+    if (storage === undefined) return [];
+    const raw = storage.getItem(DISABLED_BUILTINS_KEY);
+    if (raw === null) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((entry): entry is string => typeof entry === "string");
+  } catch {
+    return [];
+  }
+}
+
+function writeDisabledBuiltins(ids: ReadonlySet<string>): void {
+  try {
+    const storage = globalThis.localStorage;
+    if (storage === undefined) return;
+    if (ids.size === 0) storage.removeItem(DISABLED_BUILTINS_KEY);
+    else
+      storage.setItem(DISABLED_BUILTINS_KEY, JSON.stringify([...ids].sort()));
+  } catch {
+    // Local storage is optional; the in-memory choice still applies.
   }
 }
 

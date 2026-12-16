@@ -13,6 +13,7 @@ export const CORE_RUNTIME_METHODS = {
   sessionTranscript: "session.transcript",
   sessionConfigGet: "session.config.get",
   sessionConfigSet: "session.config.set",
+  sessionSetMeta: "session.setMeta",
   sessionPrompt: "session.prompt",
   sessionSkillsList: "session.skills.list",
   sessionSkillSet: "session.skill.set",
@@ -335,13 +336,59 @@ export function parseSessionOpenParams(
 /** Parses one persisted-session listing request (optional work directory). */
 export function parseSessionListPersistedParams(
   params: CoreRpcParams | undefined,
-): { workDir?: string } | undefined {
+): { workDir?: string; all?: boolean } | undefined {
   if (params === undefined) return {};
   const object = runtimeParamsObject(params);
   if (object === undefined) return undefined;
   const workDir = optionalString(object, "workDir");
   if (workDir === null) return undefined;
-  return workDir === undefined ? {} : { workDir };
+  let all: boolean | undefined;
+  if (object.all !== undefined) {
+    if (typeof object.all !== "boolean") return undefined;
+    all = object.all;
+  }
+  return {
+    ...(workDir === undefined ? {} : { workDir }),
+    ...(all === undefined ? {} : { all }),
+  };
+}
+
+/** Parses one session metadata update (pinned and/or projectId). */
+export function parseSessionSetMetaParams(params: CoreRpcParams | undefined):
+  | {
+      sessionId: string;
+      pinned?: boolean;
+      projectId?: string | null;
+    }
+  | undefined {
+  const object = runtimeParamsObject(params);
+  if (object === undefined) return undefined;
+  const sessionId = requiredString(object, "sessionId");
+  if (sessionId === undefined) return undefined;
+  const hasPinned = Object.prototype.hasOwnProperty.call(object, "pinned");
+  const hasProject = Object.prototype.hasOwnProperty.call(object, "projectId");
+  if (!hasPinned && !hasProject) return undefined;
+  let pinned: boolean | undefined;
+  if (hasPinned) {
+    if (typeof object.pinned !== "boolean") return undefined;
+    pinned = object.pinned;
+  }
+  let projectId: string | null | undefined;
+  if (hasProject) {
+    if (object.projectId === null) {
+      projectId = null;
+    } else if (typeof object.projectId === "string") {
+      const trimmed = object.projectId.trim();
+      projectId = trimmed === "" ? null : trimmed;
+    } else {
+      return undefined;
+    }
+  }
+  return {
+    sessionId,
+    ...(pinned === undefined ? {} : { pinned }),
+    ...(projectId === undefined ? {} : { projectId }),
+  };
 }
 
 export function parseRunParams(

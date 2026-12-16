@@ -221,3 +221,112 @@ test("switching the workspace clears the selection and lists the new directory",
     ["session-2"],
   );
 });
+
+test("all-workspace listings, projects, and session metadata project through the Core", async () => {
+  const transport = new FakeSessionTransport();
+  const projectRows: Array<{ id: string; name: string }> = [];
+  const metas = new Map<
+    string,
+    { pinned: boolean; projectId: string | null; updatedAt: string }
+  >();
+  const allEntries: CoreSessionListEntry[] = [
+    { ...entry("session-a", "first"), workDir: "/project-a" },
+    { ...entry("session-b", "second"), workDir: "/project-b" },
+  ];
+  let allCalls = 0;
+  const multi: SessionListTransport = {
+    listSessions: (workDir) => transport.listSessions(workDir),
+    async listAllSessions() {
+      allCalls += 1;
+      return allEntries.map((row) => {
+        const meta = metas.get(row.sessionId);
+        return {
+          ...row,
+          ...(meta?.projectId ? { projectId: meta.projectId } : {}),
+          ...(meta?.pinned ? { pinned: true } : {}),
+        };
+      });
+    },
+    async listProjects() {
+      return projectRows;
+    },
+    async createProject(name) {
+      const project = { id: `project-${projectRows.length + 1}`, name };
+      projectRows.push(project);
+      return project;
+    },
+    async renameProject(id, name) {
+      const project = projectRows.find((row) => row.id === id)!;
+      project.name = name;
+      return project;
+    },
+    async deleteProject(id) {
+      const index = projectRows.findIndex((row) => row.id === id);
+      if (index >= 0) projectRows.splice(index, 1);
+      for (const [sessionId, meta] of metas) {
+        if (meta.projectId === id) {
+          metas.set(sessionId, { ...meta, projectId: null });
+        }
+      }
+    },
+    async setSessionMeta(sessionId, patch) {
+      const current = metas.get(sessionId) ?? {
+        pinned: false,
+        projectId: null,
+        updatedAt: "2026-10-15T10:00:00.000Z",
+      };
+      const next = {
+        pinned: patch.pinned ?? current.pinned,
+        projectId:
+          patch.projectId === undefined ? current.projectId : patch.projectId,
+        updatedAt: "2026-10-15T11:00:00.000Z",
+      };
+      metas.set(sessionId, next);
+      return next;
+    },
+    async openSession(sessionId) {
+      await transport.openSession(sessionId);
+    },
+    async deleteSession(sessionId) {
+      await transport.deleteSession(sessionId);
+    },
+  };
+  const store = new SessionListStore({
+    transport: multi,
+    workDir: "/project-a",
+  });
+  await store.refresh();
+  assertEquals(allCalls, 1);
+  assertEquals(
+    store.getState().rows.map((row) => row.workDir),
+    ["/project-a", "/project-b"],
+  );
+  await store.createProject("Alpha");
+  await store.createProject("Beta");
+  assertEquals(
+    store.getState().projects.map((row) => row.name),
+    ["Alpha", "Beta"],
+  );
+  const alpha = store.getState().projects[0]!;
+  const beta = store.getState().projects[1]!;
+  await store.setSessionMeta("session-a", {
+    projectId: alpha.id,
+    pinned: true,
+  });
+  assertEquals(store.getState().rows[0]?.projectId, alpha.id);
+  assertEquals(store.getState().rows[0]?.pinned, true);
+  await store.renameProject(beta.id, "Beta renamed");
+  assertEquals(store.getState().projects[1]?.name, "Beta renamed");
+  store.select("session-b");
+  store.setDefaultWorkDir("/project-b");
+  assertEquals(store.getState().activeSessionId, "session-b");
+  assertEquals(store.getState().rows.length, 2);
+  assertEquals(store.getState().workDir, "/project-b");
+  await store.deleteProject(alpha.id);
+  assertEquals(
+    store.getState().projects.map((row) => row.name),
+    ["Beta renamed"],
+  );
+  assertEquals(store.getState().rows[0]?.projectId, undefined);
+  assert(store.getState().rows[0]?.pinned === true);
+});

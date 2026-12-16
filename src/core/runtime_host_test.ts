@@ -26,6 +26,7 @@ import {
   claimDeliveryOperation,
   closeDatabases,
   createDeliveryPlan,
+  createProject,
   currentRuntimeLeaseBinding,
   type DeliveryOperation,
   type DeliveryPlan,
@@ -3595,3 +3596,64 @@ function writePluginPackage(
     ["export function register() {}", ""].join("\n"),
   );
 }
+
+test("Core session listings span workspaces and carry project metadata", async () => {
+  const workDirA = await nodeRuntime.makeTempDir({
+    prefix: "opensac-core-multi-a-",
+  });
+  const workDirB = await nodeRuntime.makeTempDir({
+    prefix: "opensac-core-multi-b-",
+  });
+  try {
+    const settings = defaultSettings();
+    const host = await createCoreRuntimeHost({
+      source: SOURCE_ACP,
+      workDir: workDirA,
+      settings,
+      providerName: "",
+      modelID: "",
+      dependencies: createProductionCoreRuntimeDependencies(settings),
+    });
+    try {
+      const sessionA = await host.createSession({ workDir: workDirA });
+      const sessionB = await host.createSession({ workDir: workDirB });
+      const scoped = await host.listPersistedSessions({ workDir: workDirA });
+      assert(scoped.some((entry) => entry.sessionId === sessionA.sessionId));
+      assert(!scoped.some((entry) => entry.sessionId === sessionB.sessionId));
+      const all = await host.listPersistedSessions({ all: true });
+      assert(all.some((entry) => entry.sessionId === sessionA.sessionId));
+      assert(all.some((entry) => entry.sessionId === sessionB.sessionId));
+      const project = createProject(getSessionDir(settings), "Multi project");
+      const updated = await host.setSessionMeta?.({
+        sessionId: sessionA.sessionId,
+        projectId: project.id,
+        pinned: true,
+      });
+      assertEquals(updated?.projectId, project.id);
+      assertEquals(updated?.pinned, true);
+      const after = await host.listPersistedSessions({ all: true });
+      const rowA = after.find(
+        (entry) => entry.sessionId === sessionA.sessionId,
+      );
+      assertEquals(rowA?.projectId, project.id);
+      assertEquals(rowA?.pinned, true);
+      const cleared = await host.setSessionMeta?.({
+        sessionId: sessionA.sessionId,
+        projectId: null,
+      });
+      assertEquals(cleared?.projectId, null);
+      assertEquals(cleared?.pinned, true);
+      const final = await host.listPersistedSessions({ all: true });
+      const finalRow = final.find(
+        (entry) => entry.sessionId === sessionA.sessionId,
+      );
+      assertEquals(finalRow?.projectId, undefined);
+    } finally {
+      await host.close();
+    }
+  } finally {
+    await nodeRuntime.remove(workDirA, { recursive: true });
+    await nodeRuntime.remove(workDirB, { recursive: true });
+    closeDatabases();
+  }
+});

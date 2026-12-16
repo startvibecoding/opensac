@@ -312,8 +312,27 @@ export interface CoreSessionListEntry {
   preview: string;
   /** Latest persisted display title (empty while untitled). */
   title?: string;
+  /** The persisted Core project assignment, when one exists. */
+  projectId?: string;
+  /** Whether the session is pinned in the project metadata. */
+  pinned?: boolean;
   /** Canonical Runtime execution state; absent when unknown/unreadable. */
   execution?: CoreSessionExecutionView;
+}
+
+/** One session metadata update (project assignment and/or pin). */
+export interface CoreSessionMetaInput {
+  sessionId: string;
+  pinned?: boolean;
+  /** `null` clears the assignment; a string moves it to that project. */
+  projectId?: string | null;
+}
+
+/** The persisted session metadata projection. */
+export interface CoreSessionMetaView {
+  pinned: boolean;
+  projectId: string | null;
+  updatedAt: string;
 }
 
 /** A prompt accepted by the Core Runtime Host. */
@@ -646,10 +665,16 @@ export interface CoreRuntimeHost {
     answer: string;
   }): Promise<void>;
   listSessions(): Promise<CoreSessionView[]>;
-  /** Lists the persisted sessions of one working directory. */
+  /**
+   * Lists persisted sessions. By default scoped to one working directory;
+   * `all: true` lists every persisted session across workspaces.
+   */
   listPersistedSessions(input: {
     workDir?: string;
+    all?: boolean;
   }): Promise<CoreSessionListEntry[]>;
+  /** Updates one session's project assignment and/or pin metadata. */
+  setSessionMeta?(input: CoreSessionMetaInput): Promise<CoreSessionMetaView>;
   setSessionConfig(input: {
     sessionId: string;
     mode?: string;

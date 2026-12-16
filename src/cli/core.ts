@@ -494,6 +494,13 @@ function createLazyProductionRuntimeHost(
     hasActiveWork: () => runtimeHost?.hasActiveWork?.() === true,
     listPersistedSessions: (input) =>
       load().then((runtime) => runtime.listPersistedSessions(input)),
+    setSessionMeta: (input) =>
+      load().then((runtime) => {
+        if (runtime.setSessionMeta === undefined) {
+          throw new Error("Core session metadata is unavailable");
+        }
+        return runtime.setSessionMeta(input);
+      }),
     setSessionConfig: (input) =>
       load().then((runtime) => runtime.setSessionConfig(input)),
     setSessionSkill: (input) =>

@@ -50,6 +50,7 @@ import { SessionListStore } from "./session-store.ts";
 import { AttachmentStore } from "./attachment-store.ts";
 import { SettingsStore } from "./settings-store.ts";
 import { ConversationStore, transportFromClient } from "./store.ts";
+import { ConversationHub } from "./conversation-hub.ts";
 
 /** A model the scripted provider advertises. */
 function scriptedModel(): Model {
@@ -68,12 +69,21 @@ function scriptedModel(): Model {
 /** Replays one short answer per chat call. */
 class ScriptedProvider implements Provider {
   readonly #model = scriptedModel();
+  readonly #gate: Promise<void> | undefined;
   calls = 0;
+  started = 0;
+
+  constructor(gate?: Promise<void>) {
+    this.#gate = gate;
+  }
 
   async *chat(_params: ChatParams): AsyncGenerator<StreamEvent> {
     this.calls++;
+    const answer = this.calls;
+    this.started++;
     yield { type: streamStart };
-    yield { type: streamTextDelta, textDelta: `answer ${this.calls}` };
+    if (this.#gate !== undefined) await this.#gate;
+    yield { type: streamTextDelta, textDelta: `answer ${answer}` };
     yield { type: streamDone, stopReason: "stop" };
   }
 
@@ -148,10 +158,12 @@ interface StartedCore {
   stop(): Promise<void>;
 }
 
-async function startCore(workDir: string): Promise<StartedCore> {
+async function startCore(
+  workDir: string,
+  provider: ScriptedProvider = new ScriptedProvider(),
+): Promise<StartedCore> {
   const configDir = nodeRuntime.env.get("OPENSAC_DIR") ?? "";
   const settings = writeScriptedSettings(configDir, workDir);
-  const provider = new ScriptedProvider();
   const events = new CoreEventStream();
   const pluginHostProvider = createPluginHostProvider({ workDir, settings });
   const appearanceController = createAppearanceController({
@@ -595,6 +607,229 @@ test("a browser lists, selects, and fetches an appearance theme resource", async
       }
     } finally {
       await nodeRuntime.remove(workDir, { recursive: true });
+    }
+  });
+});
+
+test("built-in WebUI plugins' management calls round-trip through a real Core", async () => {
+  await withIsolatedConfig(async () => {
+    const workDir = await nodeRuntime.makeTempDir({
+      prefix: "opensac-webui-builtin-management-",
+    });
+    const docsDir = join(workDir, "docs");
+    await nodeRuntime.mkdir(docsDir, { recursive: true });
+    try {
+      const core = await startCore(workDir);
+      try {
+        const call = <T>(method: string, params?: Record<string, unknown>) =>
+          core.client.call<T>(method, params);
+
+        const createdCron = await call<{ job: { id: string } }>(
+          "manage.cron.create",
+          {
+            name: "webui cron",
+            prompt: "ping",
+            schedule: "",
+            mode: "yolo",
+            enabled: true,
+          },
+        );
+        const cronId = createdCron.job.id;
+        assert(cronId !== "");
+        const cronList = await call<{ jobs: Array<{ id: string }> }>(
+          "manage.cron.list",
+          {},
+        );
+        assert(cronList.jobs.some((job) => job.id === cronId));
+        await call("manage.cron.update", { id: cronId, enabled: false });
+        await call("manage.cron.remove", { id: cronId });
+
+        const envSet = await call<{ variables: Array<{ name: string }> }>(
+          "manage.env.patch",
+          {
+            set: [{ name: "OPENSAC_WEBUI_PLUGIN_TEST", value: "1" }],
+            unset: [],
+          },
+        );
+        assert(
+          envSet.variables.some(
+            (entry) => entry.name === "OPENSAC_WEBUI_PLUGIN_TEST",
+          ),
+        );
+        await call("manage.env.patch", {
+          set: [],
+          unset: ["OPENSAC_WEBUI_PLUGIN_TEST"],
+        });
+
+        await call("manage.memory.put", {
+          cwd: workDir,
+          content: "# Plugin test memory\n",
+        });
+        const memory = await call<{ content: string }>("manage.memory.get", {
+          cwd: workDir,
+        });
+        assert(memory.content.includes("Plugin test memory"));
+
+        const skills = await call<{ skills: unknown[] }>("manage.skills.list", {
+          cwd: workDir,
+        });
+        assert(Array.isArray(skills.skills));
+
+        const mcp = await call<{ servers: Array<{ name: string }> }>(
+          "manage.mcp.list",
+          { scope: "global" },
+        );
+        assert(Array.isArray(mcp.servers));
+
+        const createdBase = await call<{
+          knowledgeBase: { id: string };
+          status: string;
+        }>("manage.knowledge-bases.create", {
+          knowledgeBase: {
+            name: "WebUI docs",
+            rootDir: docsDir,
+            preprocessProfile: "documents",
+            provider: "",
+            model: "",
+            mode: "yolo",
+            thinkingLevel: "",
+            schedule: "manual",
+            enabled: true,
+          },
+        });
+        const baseId = createdBase.knowledgeBase.id;
+        assert(baseId !== "");
+        const bases = await call<{
+          knowledgeBases: Array<{ knowledgeBase: { id: string } }>;
+        }>("manage.knowledge-bases.list", {});
+        assert(
+          bases.knowledgeBases.some(
+            (entry) => entry.knowledgeBase.id === baseId,
+          ),
+        );
+        await call("manage.knowledge-bases.delete", { id: baseId });
+
+        const stats = await call<{ sessions: number; runs: number }>(
+          "manage.stats.summary",
+          {},
+        );
+        assert(typeof stats.sessions === "number");
+        const series = await call<{ points: unknown[] }>(
+          "manage.stats.timeseries",
+          { groupBy: "day" },
+        );
+        assert(Array.isArray(series.points));
+
+        const skillhub = await call<{ defaultMarket: string }>(
+          "manage.skillhub.get",
+          {},
+        );
+        assert(skillhub.defaultMarket !== "");
+
+        const providers = await call<{ providers: unknown[] }>(
+          "manage.providers.list",
+          {},
+        );
+        assert(Array.isArray(providers.providers));
+
+        const catalog = await call<Array<{ id: string; api: string }>>(
+          "model.catalog",
+          {},
+        );
+        assert(
+          catalog.some(
+            (entry) =>
+              typeof entry.id === "string" && typeof entry.api === "string",
+          ),
+        );
+      } finally {
+        await core.stop();
+      }
+    } finally {
+      await nodeRuntime.remove(workDir, { recursive: true });
+    }
+  });
+});
+
+test("one browser runs sessions from two project workdirs concurrently", async () => {
+  await withIsolatedConfig(async () => {
+    const workDirA = await nodeRuntime.makeTempDir({
+      prefix: "opensac-webui-multi-a-",
+    });
+    const workDirB = await nodeRuntime.makeTempDir({
+      prefix: "opensac-webui-multi-b-",
+    });
+    let release = (): void => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const provider = new ScriptedProvider(gate);
+    const core = await startCore(workDirA, provider);
+    const hub = new ConversationHub({
+      transport: transportFromClient(core.client),
+      workDir: workDirA,
+    });
+    try {
+      const first = await hub.newConversation(workDirA);
+      const second = await hub.newConversation(workDirB);
+      assert(first !== undefined && second !== undefined);
+      const project = await core.client.createProject("Project A");
+      await core.client.setSessionMeta(first!, {
+        projectId: project.id,
+        pinned: true,
+      });
+      const listed = await core.client.listAllSessions();
+      const rowFirst = listed.find((entry) => entry.sessionId === first);
+      const rowSecond = listed.find((entry) => entry.sessionId === second);
+      assert(rowFirst !== undefined && rowSecond !== undefined);
+      assertEquals(rowFirst?.projectId, project.id);
+      assertEquals(rowFirst?.pinned, true);
+      assert(rowSecond?.workDir.includes("opensac-webui-multi-b-"));
+      assertEquals(
+        (await core.client.listProjects()).map((entry) => entry.name),
+        ["Project A"],
+      );
+
+      const firstStore = hub.storeFor(first!)!;
+      const secondStore = hub.storeFor(second!)!;
+      const firstSend = firstStore.send("first task");
+      const secondSend = secondStore.send("second task");
+      await waitFor(
+        () => provider.started === 2,
+        "both session runs to start concurrently",
+      );
+      assertEquals(firstStore.getState().phase, "running");
+      assertEquals(secondStore.getState().phase, "running");
+      assert(hub.getState().runningSessionIds.includes(first!));
+      assert(hub.getState().runningSessionIds.includes(second!));
+      release();
+      await Promise.all([firstSend, secondSend]);
+      await waitFor(
+        () =>
+          firstStore.getState().phase === "finished" &&
+          secondStore.getState().phase === "finished",
+        "both session runs to finish",
+      );
+      assertEquals(hub.getState().runningSessionIds, []);
+      const firstTranscript = await core.client.transcript(first!);
+      const secondTranscript = await core.client.transcript(second!);
+      assertEquals(
+        firstTranscript.map((turn) => turn.role),
+        ["user", "assistant"],
+      );
+      assertEquals(
+        secondTranscript.map((turn) => turn.role),
+        ["user", "assistant"],
+      );
+      assert(
+        firstTranscript[1]?.text !== secondTranscript[1]?.text,
+        "the two concurrent runs must produce independent answers",
+      );
+    } finally {
+      hub.dispose();
+      await core.stop();
+      await nodeRuntime.remove(workDirA, { recursive: true });
+      await nodeRuntime.remove(workDirB, { recursive: true });
     }
   });
 });

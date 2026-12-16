@@ -24,7 +24,8 @@ import { createRoot } from "react-dom/client";
 
 import "./styles.ts";
 import { CoreClient } from "./core-client.ts";
-import { ConversationStore, transportFromClient } from "./store.ts";
+import { transportFromClient } from "./store.ts";
+import { ConversationHub } from "./conversation-hub.ts";
 import { SessionListStore } from "./session-store.ts";
 import { SettingsStore } from "./settings-store.ts";
 import { AttachmentStore } from "./attachment-store.ts";
@@ -34,6 +35,7 @@ import { ConversationScreen } from "./shell/conversation.tsx";
 import { SettingsScreen } from "./shell/settings.tsx";
 import { AttachmentPanel } from "./attachment-panel.tsx";
 import { DshPluginRuntime } from "./dsh-plugin-runtime.ts";
+import { BUILTIN_WEBUI_PLUGINS } from "./plugins/index.ts";
 import { DshSlot } from "./shell/dsh_slots.tsx";
 import { installTheme, applyAppearance } from "./shell/theme.ts";
 import { Storyboard } from "../storyboard/index.tsx";
@@ -72,14 +74,19 @@ function routeOf(hash: string): Route {
 
 /** Maps the settings hash onto an initial settings rail section. */
 function settingsSectionOf(hash: string): string {
-  return hash.startsWith("#/settings/plugins") ? "plugins" : "general";
+  const prefix = "#/settings/";
+  if (hash.startsWith(prefix)) {
+    const section = hash.slice(prefix.length).split(/[?&]/)[0]?.trim() ?? "";
+    if (section !== "") return section;
+  }
+  return "general";
 }
 
-/** One page-load shell: the client and the three stores belong to this tab. */
+/** One page-load shell: the client and the stores belong to this tab. */
 function useShell(): {
   client: CoreClient;
   sessions: SessionListStore;
-  conversation: ConversationStore;
+  hub: ConversationHub;
   settings: SettingsStore;
   attachments: AttachmentStore;
   webuiPlugins: DshPluginRuntime;
@@ -91,21 +98,36 @@ function useShell(): {
       password: corePassword(),
     });
     const directory = workDir();
+    const sessions = new SessionListStore({
+      transport: client,
+      workDir: directory,
+    });
+    const hub = new ConversationHub({
+      transport: transportFromClient(client),
+      workDir: directory,
+    });
+    const webuiPlugins: DshPluginRuntime = new DshPluginRuntime({
+      transport: {
+        plugins: () => client.plugins(),
+        pluginBundle: (id) => client.pluginBundle(id),
+        call: (method, params) => client.call(method, params),
+      },
+      builtins: BUILTIN_WEBUI_PLUGINS,
+      hostState: { workDir: directory },
+      selectSession: (sessionId) => {
+        webuiPlugins.selectPanel(null);
+        sessions.select(sessionId);
+        void hub.openSession(sessionId);
+        void sessions.refresh();
+      },
+    });
     return {
       client,
-      sessions: new SessionListStore({ transport: client, workDir: directory }),
-      conversation: new ConversationStore({
-        transport: transportFromClient(client),
-        workDir: directory,
-      }),
+      sessions,
+      hub,
       settings: new SettingsStore({ transport: client, workDir: directory }),
       attachments: new AttachmentStore({ transport: client }),
-      webuiPlugins: new DshPluginRuntime({
-        transport: {
-          plugins: () => client.plugins(),
-          pluginBundle: (id) => client.pluginBundle(id),
-        },
-      }),
+      webuiPlugins,
       workDir: directory,
     };
   });
@@ -152,13 +174,19 @@ function App(): React.ReactNode {
       shell.settings.loadWallpaper(themeId),
     );
   }, [appearance, shell]);
-  const [selected, setSelected] = useState("");
   const [workDir, setWorkDir] = useState(shell.workDir);
   const activePanelId = useSyncExternalStore(
     (listener) => shell.webuiPlugins.subscribe(listener),
     () => shell.webuiPlugins.activePanelId(),
     () => shell.webuiPlugins.activePanelId(),
   );
+  const hubState = useSyncExternalStore(
+    (listener) => shell.hub.subscribe(listener),
+    () => shell.hub.getState(),
+    () => shell.hub.getState(),
+  );
+  const workDirRef = useRef(workDir);
+  workDirRef.current = workDir;
 
   useEffect(() => {
     void shell.sessions.refresh();
@@ -168,67 +196,154 @@ function App(): React.ReactNode {
     void shell.webuiPlugins.load();
   }, [shell]);
 
-  // The sidebar selection drives the conversation: an empty selection is a
-  // brand-new conversation, a selected one is resumed through the Core.
   useEffect(() => {
-    const unsubscribe = shell.sessions.subscribe(() => {
-      setSelected(shell.sessions.getState().activeSessionId);
+    shell.webuiPlugins.setHostContext({
+      activeSessionId: hubState.activeSessionId,
     });
-    return unsubscribe;
-  }, [shell]);
+  }, [shell, hubState.activeSessionId]);
 
-  // The shell is the single owner of session creation/resume. The guard makes
-  // the effect idempotent: React's StrictMode replays effects on mount, and a
-  // second `startNew()` would mint an orphaned Core session every page load.
-  const handledSelection = useRef<string | null>(null);
   useEffect(() => {
-    if (handledSelection.current === selected) return;
-    handledSelection.current = selected;
-    if (selected === "") {
-      void shell.conversation.startNew();
+    shell.webuiPlugins.setHostContext({ workDir });
+  }, [shell, workDir]);
+
+  // The hub keeps one live store per open session, so several projects can run
+  // at once in this tab. Mirror its active session into the sidebar selection
+  // and the attachment panel; selection changes coming from other surfaces
+  // (plugins, forked sessions) are routed back through the hub.
+  useEffect(() => {
+    const active = hubState.activeSessionId;
+    if (active === "") {
       void shell.attachments.open("");
       return;
     }
-    void shell.attachments.open(selected);
-    if (selected === shell.conversation.getState().sessionId) return;
-    void shell.conversation.resume(selected);
-  }, [selected, shell]);
+    if (shell.sessions.getState().activeSessionId !== active) {
+      shell.sessions.select(active);
+    }
+    if (
+      !shell.sessions.getState().rows.some((row) => row.sessionId === active)
+    ) {
+      void shell.sessions.refresh();
+    }
+    void shell.attachments.open(active);
+  }, [shell, hubState.activeKey, hubState.activeSessionId]);
 
-  // A new Core session is minted by the first accepted prompt; re-read the
-  // Core's own list and select the new identity without a second open.
-  //
-  // Only a session/phase *transition* refreshes: a running turn commits once per
-  // streamed event, and refreshing on every commit would issue one
-  // `session.listPersisted` RPC per delta.
   useEffect(() => {
-    let lastKey = "";
-    const unsubscribe = shell.conversation.subscribe(() => {
-      const state = shell.conversation.getState();
-      if (state.sessionId === "" || state.phase === "idle") return;
-      const key = `${state.sessionId}:${state.phase}`;
-      if (key === lastKey) return;
-      lastKey = key;
-      void shell.sessions.refresh().then(() => {
-        if (shell.sessions.getState().activeSessionId === "") {
-          shell.sessions.select(state.sessionId);
-        }
-      });
+    const unsubscribe = shell.sessions.subscribe(() => {
+      const selected = shell.sessions.getState().activeSessionId;
+      if (selected === "") return;
+      if (shell.hub.getState().activeSessionId === selected) return;
+      const row = shell.sessions
+        .getState()
+        .rows.find((entry) => entry.sessionId === selected);
+      void shell.hub.openSession(selected, row?.workDir ?? workDirRef.current);
     });
     return unsubscribe;
   }, [shell]);
+
+  // The shell is the single owner of the initial conversation. The guard makes
+  // the effect idempotent: React's StrictMode replays effects on mount, and a
+  // second newConversation() would mint an orphaned Core session.
+  const booted = useRef(false);
+  useEffect(() => {
+    if (booted.current) return;
+    booted.current = true;
+    if (shell.hub.activeStore() === undefined) {
+      void shell.hub.newConversation(workDir).then(() => {
+        void shell.sessions.refresh();
+      });
+    }
+  }, [shell, workDir]);
+
+  // Refresh the persisted list and running indicators on run phase transitions
+  // across every open tab (including hidden background runs).
+  const lastRunKey = useRef("");
+  useEffect(() => {
+    const key = [
+      hubState.runningSessionIds.join(","),
+      ...hubState.tabs.map(
+        (tab) =>
+          `${tab.key}:${tab.sessionId}:${tab.phase}:${tab.decisions}:${tab.error}`,
+      ),
+    ].join("|");
+    if (key === lastRunKey.current) return;
+    lastRunKey.current = key;
+    if (
+      hubState.runningSessionIds.length > 0 ||
+      hubState.tabs.some((tab) => tab.sessionId !== "" && tab.phase !== "idle")
+    ) {
+      void shell.sessions.refresh();
+    }
+  }, [shell, hubState]);
+
+  const startNewConversation = (dir?: string): void => {
+    shell.webuiPlugins.selectPanel(null);
+    const next = (dir ?? workDir).trim() || workDir;
+    if (next !== workDir) {
+      shell.settings.setWorkDir(next);
+      shell.sessions.setDefaultWorkDir(next);
+      shell.hub.setWorkDir(next);
+      setWorkDir(next);
+    }
+    void shell.hub.newConversation(next).then(() => {
+      void shell.sessions.refresh();
+    });
+  };
 
   const changeWorkspace = async (path: string): Promise<void> => {
     const next = path.trim();
     if (next === "" || next === workDir) return;
-    // The workspace switch starts a fresh conversation in the selected
-    // directory; mark the selection effect as handled so it does not mint a
-    // second session when the sidebar's active row clears.
-    handledSelection.current = "";
     shell.settings.setWorkDir(next);
+    shell.sessions.setDefaultWorkDir(next);
+    shell.hub.setWorkDir(next);
     setWorkDir(next);
-    await shell.conversation.startNew(next);
-    shell.attachments.open("");
-    await shell.sessions.setWorkDir(next);
+    shell.webuiPlugins.selectPanel(null);
+    await shell.hub.newConversation(next);
+    void shell.sessions.refresh();
+  };
+
+  const selectSession = (sessionId: string, rowWorkDir?: string): void => {
+    shell.webuiPlugins.selectPanel(null);
+    shell.sessions.select(sessionId);
+    const row = shell.sessions
+      .getState()
+      .rows.find((entry) => entry.sessionId === sessionId);
+    void shell.hub.openSession(
+      sessionId,
+      row?.workDir ?? rowWorkDir ?? workDir,
+    );
+  };
+
+  const activeStore = shell.hub.activeStore();
+  const sessionTabs =
+    hubState.tabs.length > 1
+      ? hubState.tabs.map((tab) => {
+          const row = shell.sessions
+            .getState()
+            .rows.find((entry) => entry.sessionId === tab.sessionId);
+          const label =
+            tab.title === "New session" &&
+            row !== undefined &&
+            (row.title !== undefined || row.preview !== "")
+              ? (row.title ?? row.preview)
+              : tab.title;
+          return {
+            key: tab.key,
+            sessionId: tab.sessionId,
+            label,
+            workDir: tab.workDir,
+            running: tab.running,
+            decisions: tab.decisions,
+            active: tab.active,
+          };
+        })
+      : [];
+  const closeSessionTab = (key: string): void => {
+    shell.hub.closeTab(key);
+    if (shell.hub.getState().tabs.length === 0) {
+      void shell.hub.newConversation(workDir).then(() => {
+        void shell.sessions.refresh();
+      });
+    }
   };
 
   const openSettings = (): void => {
@@ -254,14 +369,12 @@ function App(): React.ReactNode {
           onSelectPanel={(panelId) =>
             shell.webuiPlugins.selectPanel(panelId || null)
           }
-          onSelect={(sessionId) => {
-            shell.webuiPlugins.selectPanel(null);
-            shell.sessions.select(sessionId);
-          }}
-          onNew={() => {
-            shell.webuiPlugins.selectPanel(null);
-            shell.sessions.selectNew();
-          }}
+          onSelect={selectSession}
+          onNew={() => startNewConversation()}
+          onNewInWorkDir={(dir) => startNewConversation(dir)}
+          runningSessionIds={hubState.runningSessionIds}
+          openSessionIds={hubState.tabs.map((tab) => tab.sessionId)}
+          onDeleted={(sessionId) => shell.hub.removeSession(sessionId)}
           onSettings={openSettings}
           onPlugins={openPlugins}
         />
@@ -291,15 +404,27 @@ function App(): React.ReactNode {
             ownerProps={{ activePanelId }}
           />
         </div>
-      ) : (
+      ) : activeStore !== undefined ? (
         <ConversationScreen
-          store={shell.conversation}
-          workDir={workDir}
+          key={hubState.activeKey}
+          store={activeStore}
+          workDir={activeStore.getState().workDir}
           webuiPlugins={shell.webuiPlugins}
+          sessionTabs={sessionTabs}
+          onSelectTab={(key) => {
+            shell.hub.select(key);
+            const sessionId = shell.hub.activeSessionId();
+            if (sessionId !== "") shell.sessions.select(sessionId);
+          }}
+          onCloseTab={closeSessionTab}
           pickWorkspace={() => shell.client.pickWorkspace()}
           browseWorkspace={(path) => shell.client.browseWorkspace(path)}
           onChangeWorkDir={changeWorkspace}
         />
+      ) : (
+        <div className="plugin-main-panel" data-opensac-conversation-loading="">
+          Loading conversation…
+        </div>
       )}
     </AppFrame>
   );

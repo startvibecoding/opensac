@@ -107,6 +107,31 @@ export interface CoreSessionListEntry {
   modTime: string;
   messageCount: number;
   preview: string;
+  title?: string;
+  projectId?: string;
+  pinned?: boolean;
+  execution?: {
+    state: string;
+    running: boolean;
+    busy: boolean;
+    ownerPid?: number;
+  };
+}
+
+/** One Core project row as `project.list` projects it. */
+export interface CoreProject {
+  id: string;
+  name: string;
+  sessionCount?: number;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+/** One session metadata update result (`session.setMeta`). */
+export interface CoreSessionMeta {
+  pinned: boolean;
+  projectId: string | null;
+  updatedAt: string;
 }
 
 /** One directory listing for the WebUI workspace picker. */
@@ -428,6 +453,49 @@ export class CoreClient {
     return asArray<CoreSessionListEntry>(result);
   }
 
+  /** Lists every persisted session across all workspaces. */
+  async listAllSessions(): Promise<CoreSessionListEntry[]> {
+    const result = await this.call<unknown>("session.listPersisted", {
+      all: true,
+    });
+    return asArray<CoreSessionListEntry>(result);
+  }
+
+  /** Lists the Core's project groups. */
+  async listProjects(): Promise<CoreProject[]> {
+    const result = await this.call<{ projects?: CoreProject[] }>(
+      "project.list",
+      {},
+    );
+    return Array.isArray(result?.projects) ? result.projects : [];
+  }
+
+  /** Creates one Core project group. */
+  async createProject(name: string): Promise<CoreProject> {
+    return await this.call<CoreProject>("project.create", { name });
+  }
+
+  /** Renames one Core project group. */
+  async renameProject(id: string, name: string): Promise<CoreProject> {
+    return await this.call<CoreProject>("project.rename", { id, name });
+  }
+
+  /** Deletes one Core project group; its sessions become ungrouped. */
+  async deleteProject(id: string): Promise<void> {
+    await this.call("project.delete", { id });
+  }
+
+  /** Moves/pins one persisted session in Core metadata. */
+  async setSessionMeta(
+    sessionId: string,
+    patch: { pinned?: boolean; projectId?: string | null },
+  ): Promise<CoreSessionMeta> {
+    return await this.call<CoreSessionMeta>("session.setMeta", {
+      sessionId,
+      ...patch,
+    });
+  }
+
   /** Removes one persisted session (Core-owned session lifecycle). */
   async deleteSession(sessionId: string): Promise<void> {
     await this.call("session.delete", { sessionId });
@@ -495,6 +563,21 @@ export class CoreClient {
     }>("manage.plugins.list", {});
     if (result.available !== true) return [];
     return result.plugins ?? [];
+  }
+
+  /** Enables or disables one plugin package through Core settings. */
+  async setPluginEnabled(
+    id: string,
+    enabled: boolean,
+  ): Promise<CorePluginEntry[]> {
+    const result = await this.call<{
+      available?: boolean;
+      plugins?: CorePluginEntry[];
+    }>("manage.plugins.set", { id, enabled });
+    if (result?.available === true && Array.isArray(result.plugins)) {
+      return result.plugins;
+    }
+    return await this.plugins();
   }
 
   /** Lists installed/trusted appearance themes and the current selection. */

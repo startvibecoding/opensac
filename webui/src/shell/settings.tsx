@@ -187,6 +187,7 @@ export function SettingsScreen({
               <PluginsSection
                 plugins={state.plugins}
                 loading={state.loading}
+                store={store}
                 webuiPlugins={webuiPlugins}
               />
             )}

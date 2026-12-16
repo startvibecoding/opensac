@@ -32,6 +32,7 @@ import {
   parseSessionListPersistedParams,
   parseSessionOpenParams,
   parseSettingsReadParams,
+  parseSessionSetMetaParams,
   parseSettingsUpdateParams,
   parseSkillParams,
   parseTransientPromptParams,
@@ -148,6 +149,14 @@ export class CoreRuntimeDispatcher {
         const input = parseSessionListPersistedParams(params);
         if (input === undefined) throw invalidParams();
         return await this.#host.listPersistedSessions(input);
+      }
+      case CORE_RUNTIME_METHODS.sessionSetMeta: {
+        const input = parseSessionSetMetaParams(params);
+        if (input === undefined) throw invalidParams();
+        if (this.#host.setSessionMeta === undefined) {
+          throw new Error("Core session metadata is unavailable");
+        }
+        return await this.#host.setSessionMeta(input);
       }
       case CORE_RUNTIME_METHODS.sessionHistory: {
         const input = parseSessionIdParams(params);

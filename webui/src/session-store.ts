@@ -21,14 +21,34 @@ export interface SessionRow {
   modTime: string;
   messageCount: number;
   preview: string;
+  title?: string;
+  /** The Core project assignment, when one exists. */
+  projectId?: string;
+  /** Whether the session is pinned in Core metadata. */
+  pinned?: boolean;
+  /** Canonical execution state projected by the Core, when available. */
+  execution?: {
+    state: string;
+    running: boolean;
+    busy: boolean;
+  };
+}
+
+/** One Core project group. */
+export interface ProjectRow {
+  id: string;
+  name: string;
+  sessionCount?: number;
 }
 
 /** Everything the sidebar renders. */
 export interface SessionListState {
   rows: SessionRow[];
+  /** Core project groups. */
+  projects: ProjectRow[];
   /** The session the conversation screen shows; empty for a brand-new one. */
   activeSessionId: string;
-  /** The workspace directory the listed sessions belong to. */
+  /** The workspace directory new sessions are created in. */
   workDir: string;
   /** True while a Core call is in flight. */
   loading: boolean;
@@ -44,6 +64,17 @@ export interface SessionListState {
 /** The store's transport surface (a `CoreClient` satisfies it). */
 export interface SessionListTransport {
   listSessions(workDir?: string): Promise<CoreSessionListEntry[]>;
+  /** Optional all-workspace listing; present on the real Core client. */
+  listAllSessions?(): Promise<CoreSessionListEntry[]>;
+  /** Optional Core project-group projection. */
+  listProjects?(): Promise<ProjectRow[]>;
+  createProject?(name: string): Promise<ProjectRow>;
+  renameProject?(id: string, name: string): Promise<ProjectRow>;
+  deleteProject?(id: string): Promise<void>;
+  setSessionMeta?(
+    sessionId: string,
+    patch: { pinned?: boolean; projectId?: string | null },
+  ): Promise<{ pinned: boolean; projectId: string | null; updatedAt: string }>;
   openSession(sessionId: string): Promise<void>;
   deleteSession(sessionId: string): Promise<void>;
   /** Optional additive Core fork surface; absent means fork is unavailable. */
@@ -73,6 +104,7 @@ export class SessionListStore {
     this.#workDir = options.workDir;
     this.#state = {
       rows: [],
+      projects: [],
       activeSessionId: "",
       workDir: options.workDir,
       loading: false,
@@ -117,13 +149,36 @@ export class SessionListStore {
     await this.refresh();
   }
 
+  /**
+   * Changes the workspace new sessions start in without clearing the current
+   * list or selection. All-workspace listings keep every project visible.
+   */
+  setDefaultWorkDir(workDir: string): void {
+    const next = workDir.trim();
+    if (next === "") return;
+    this.#workDir = next;
+    if (next !== this.#state.workDir) this.#commit({ workDir: next });
+  }
+
   /** Re-reads the persisted sessions from the Core. */
   async refresh(): Promise<void> {
     this.#commit({ loading: true });
     try {
-      const entries = await this.#transport.listSessions(this.#workDir);
+      const entries =
+        this.#transport.listAllSessions !== undefined
+          ? await this.#transport.listAllSessions()
+          : await this.#transport.listSessions(this.#workDir);
+      let projects = this.#state.projects;
+      if (this.#transport.listProjects !== undefined) {
+        try {
+          projects = await this.#transport.listProjects();
+        } catch {
+          projects = this.#state.projects;
+        }
+      }
       this.#commit({
         rows: entries.map(toSessionRow),
+        projects,
         loading: false,
         error: "",
         needsPassword: false,
@@ -157,6 +212,110 @@ export class SessionListStore {
    */
   selectNew(): void {
     this.#commit({ activeSessionId: "" });
+  }
+
+  /** Creates a Core project group and refreshes the projection. */
+  async createProject(name: string): Promise<void> {
+    if (this.#transport.createProject === undefined) {
+      this.#commit({
+        error: "project management is not available on this Core",
+      });
+      return;
+    }
+    try {
+      await this.#transport.createProject(name.trim());
+      await this.refresh();
+    } catch (error) {
+      if (isAuthError(error)) {
+        this.#commit({ needsPassword: true, error: "" });
+        return;
+      }
+      this.#commit({
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  /** Renames one Core project group. */
+  async renameProject(id: string, name: string): Promise<void> {
+    if (this.#transport.renameProject === undefined) {
+      this.#commit({
+        error: "project management is not available on this Core",
+      });
+      return;
+    }
+    try {
+      await this.#transport.renameProject(id, name.trim());
+      await this.refresh();
+    } catch (error) {
+      if (isAuthError(error)) {
+        this.#commit({ needsPassword: true, error: "" });
+        return;
+      }
+      this.#commit({
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  /** Deletes one Core project group; assigned sessions become ungrouped. */
+  async deleteProject(id: string): Promise<void> {
+    if (this.#transport.deleteProject === undefined) {
+      this.#commit({
+        error: "project management is not available on this Core",
+      });
+      return;
+    }
+    try {
+      await this.#transport.deleteProject(id);
+      await this.refresh();
+    } catch (error) {
+      if (isAuthError(error)) {
+        this.#commit({ needsPassword: true, error: "" });
+        return;
+      }
+      this.#commit({
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  /** Moves/pins one persisted session through Core metadata. */
+  async setSessionMeta(
+    sessionId: string,
+    patch: { pinned?: boolean; projectId?: string | null },
+  ): Promise<void> {
+    if (this.#transport.setSessionMeta === undefined) {
+      this.#commit({ error: "session metadata is not available on this Core" });
+      return;
+    }
+    try {
+      const result = await this.#transport.setSessionMeta(sessionId, patch);
+      const projectId = result.projectId ?? undefined;
+      this.#commit({
+        rows: this.#state.rows.map((row) =>
+          row.sessionId === sessionId
+            ? {
+                ...row,
+                ...(patch.pinned === undefined
+                  ? {}
+                  : { pinned: result.pinned }),
+                projectId: projectId === "" ? undefined : projectId,
+              }
+            : row,
+        ),
+        error: "",
+      });
+      await this.refresh();
+    } catch (error) {
+      if (isAuthError(error)) {
+        this.#commit({ needsPassword: true, error: "" });
+        return;
+      }
+      this.#commit({
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
 
   /** Removes one persisted session through the Core's lifecycle. */
@@ -223,6 +382,22 @@ export function toSessionRow(entry: CoreSessionListEntry): SessionRow {
     messageCount:
       typeof entry.messageCount === "number" ? entry.messageCount : 0,
     preview: entry.preview ?? "",
+    ...(typeof entry.title === "string" && entry.title !== ""
+      ? { title: entry.title }
+      : {}),
+    ...(typeof entry.projectId === "string" && entry.projectId !== ""
+      ? { projectId: entry.projectId }
+      : {}),
+    ...(entry.pinned === true ? { pinned: true } : {}),
+    ...(entry.execution === undefined
+      ? {}
+      : {
+          execution: {
+            state: entry.execution.state ?? "",
+            running: entry.execution.running === true,
+            busy: entry.execution.busy === true,
+          },
+        }),
   };
 }
 
