@@ -200,7 +200,7 @@ export function encodedImagePayloadBytes(
   );
 }
 
-function estimateToolDefinitionTokens(tools: ToolDefinition[]): number {
+export function estimateToolDefinitionTokens(tools: ToolDefinition[]): number {
   if (tools.length === 0) {
     return 0;
   }

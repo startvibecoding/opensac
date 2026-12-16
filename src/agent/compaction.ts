@@ -15,6 +15,8 @@ export function compactionSettingsFromConfig(
     enabled: c.enabled,
     reserveTokens: c.reserveTokens,
     keepRecentTokens: c.keepRecentTokens,
+    threshold: c.threshold,
+    targetRatio: c.targetRatio,
     tokenizer: c.tokenizer,
     tokenizerModel: c.tokenizerModel,
     template: c.template,

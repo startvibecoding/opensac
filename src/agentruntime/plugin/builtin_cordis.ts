@@ -10,6 +10,7 @@
 import type { Plugin } from "@deepseek-ai/cordis";
 import * as providerPlugin from "../../provider/builtin_plugin.ts";
 import * as contextFilesPlugin from "../../contextfiles/plugin.ts";
+import * as compactionPlugin from "../../context/compaction_plugin.ts";
 import * as coreToolsPlugin from "../../tools/core_tools_plugin.ts";
 import * as planPlugin from "../../tools/plan.ts";
 import * as browserPlugin from "../../browser/plugin.ts";
@@ -31,6 +32,10 @@ export const BUILTIN_CORDIS_COMPONENTS: readonly BuiltinCordisComponent[] = [
   {
     id: contextFilesPlugin.name,
     component: contextFilesPlugin as unknown as Plugin,
+  },
+  {
+    id: compactionPlugin.name,
+    component: compactionPlugin as unknown as Plugin,
   },
   { id: coreToolsPlugin.name, component: coreToolsPlugin as unknown as Plugin },
   { id: planPlugin.name, component: planPlugin as unknown as Plugin },

@@ -26,6 +26,7 @@
 
 import {
   isArtifactEnabled,
+  isCompactionEnabled,
   isImageGenerationEnabled,
   isPlanToolEnabled,
   type Settings,
@@ -33,6 +34,7 @@ import {
 import { BROWSER_PLUGIN } from "../../browser/plugin.ts";
 import { CRON_PLUGIN } from "../../cron/plugin.ts";
 import { CONTEXT_FILES_PLUGIN } from "../../contextfiles/plugin.ts";
+import { COMPACTION_PLUGIN } from "../../context/compaction_plugin.ts";
 import { ARTIFACT_PLUGIN } from "../artifact_plugin.ts";
 import { IMAGE_GENERATION_PLUGIN } from "../../tools/image_generation.ts";
 import { WEB_TOOLS_PLUGIN } from "../../web/plugin.ts";
@@ -61,6 +63,7 @@ export interface BuiltinPluginDescriptor {
     | "artifacts"
     | "skills"
     | "context"
+    | "compaction"
   >;
   /** Whether the capability is enabled for this host (settings/capability). */
   enabled: boolean;
@@ -119,6 +122,12 @@ export function builtinPlugins(
       enabled:
         settings === undefined ? true : settings.contextFiles?.enabled === true,
       reason: CONTEXT_FILES_PLUGIN.reason,
+    },
+    {
+      id: COMPACTION_PLUGIN.id,
+      contributes: [...COMPACTION_PLUGIN.contributes],
+      enabled: settings === undefined ? true : isCompactionEnabled(settings),
+      reason: COMPACTION_PLUGIN.reason,
     },
     {
       id: CORE_TOOLS_PLUGIN_ID,

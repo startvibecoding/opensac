@@ -198,6 +198,18 @@ export function applyCompactionEntry(
     return;
   }
 
+  if (entry.pinnedUserEntryId !== undefined && entry.pinnedUserEntryId !== "") {
+    const user = state.entryIDs
+      .slice(0, firstKept)
+      .indexOf(entry.pinnedUserEntryId);
+    if (user < 0) {
+      return;
+    }
+    firstKept--;
+    state.messages[firstKept] = state.messages[user];
+    state.entryIDs[firstKept] = entry.pinnedUserEntryId;
+  }
+
   const nextMessages: Message[] = [summary];
   for (const msg of state.messages.slice(firstKept)) {
     const cloned = cloneMessage(msg);
@@ -256,6 +268,18 @@ export function applySequencedCompactionEntry(
       `[session] warning: sequenced compaction ${entry.id} skipped at seq ${seq}, replay state out of sync (firstKept=${firstKept} messages=${state.messages.length} entryIDs=${state.entryIDs.length})`,
     );
     return;
+  }
+
+  if (entry.pinnedUserEntryId !== undefined && entry.pinnedUserEntryId !== "") {
+    const user = state.entryIDs
+      .slice(0, firstKept)
+      .indexOf(entry.pinnedUserEntryId);
+    if (user < 0) {
+      return;
+    }
+    firstKept--;
+    state.messages[firstKept] = state.messages[user];
+    state.entryIDs[firstKept] = entry.pinnedUserEntryId;
   }
 
   const nextMessages: SequencedMessage[] = [

@@ -125,6 +125,7 @@ import {
   globalSettingsPath,
   isACPArtifactEnabled,
   isArtifactEnabled,
+  isCompactionEnabled,
   isWebSearchEnabled,
   loadGlobalSettingsOrDefault,
   loadGlobalSettingsSparse,
@@ -2747,6 +2748,8 @@ const applicationSectionFields: Record<string, ReadonlySet<string>> = {
     "enabled",
     "reserveTokens",
     "keepRecentTokens",
+    "threshold",
+    "targetRatio",
     "tokenizer",
     "tokenizerModel",
     "template",
@@ -2953,6 +2956,22 @@ function validateApplicationField(
     return;
   }
   if (
+    section === "compaction" &&
+    ["threshold", "targetRatio"].includes(field)
+  ) {
+    if (
+      typeof value !== "number" ||
+      !Number.isFinite(value) ||
+      value <= 0 ||
+      value > 1
+    ) {
+      throw new Error(
+        `application field ${section}.${field} must be a number in (0, 1]`,
+      );
+    }
+    return;
+  }
+  if (
     (section === "compaction" &&
       ["reserveTokens", "keepRecentTokens"].includes(field)) ||
     (section === "retry" && ["maxRetries", "baseDelayMs"].includes(field)) ||
@@ -3003,9 +3022,11 @@ function applicationView(settings: Settings): Record<string, unknown> {
       extraFiles: [...(contextFiles?.extraFiles ?? [])],
     },
     compaction: {
-      enabled: compaction?.enabled ?? false,
+      enabled: isCompactionEnabled(settings),
       reserveTokens: compaction?.reserveTokens ?? 0,
       keepRecentTokens: compaction?.keepRecentTokens ?? 0,
+      threshold: compaction?.threshold ?? 0.65,
+      targetRatio: compaction?.targetRatio ?? 0.35,
       tokenizer: compaction?.tokenizer ?? "",
       tokenizerModel: compaction?.tokenizerModel ?? "",
       template: compaction?.template ?? "",

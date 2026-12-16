@@ -9,6 +9,7 @@
 
 import type { RegistryContribution } from "../tools/contribution.ts";
 import type { ContextContribution } from "../contextfiles/contribution.ts";
+import type { CompactionContribution } from "../context/compaction_contribution.ts";
 
 /** Stable Cordis service name for compiled-in capability registrations. */
 export const OPEN_SAC_CAPABILITIES_SERVICE = "opensacCapabilities";
@@ -22,7 +23,8 @@ export type BuiltinContributionKind =
   | "cron"
   | "artifacts"
   | "skills"
-  | "context";
+  | "context"
+  | "compaction";
 
 /** One capability a built-in Cordis plugin registers while its fiber is active. */
 export interface OpenSacCapabilityRegistration {
@@ -34,6 +36,8 @@ export interface OpenSacCapabilityRegistration {
   registryContributions?: () => readonly RegistryContribution[];
   /** Context contributions this capability makes available to sessions. */
   contextContributions?: () => readonly ContextContribution[];
+  /** Compression-policy contributions this capability makes available. */
+  compactionContributions?: () => readonly CompactionContribution[];
 }
 
 /** The service built-in Cordis plugins inject to register capabilities. */
@@ -46,6 +50,8 @@ export interface OpenSacCapabilitiesService {
   registryContributions(): RegistryContribution[];
   /** The context contributions of every active capability, in order. */
   contextContributions(): ContextContribution[];
+  /** The compression-policy contributions of every active capability. */
+  compactionContributions(): CompactionContribution[];
 }
 
 /** Creates the host capability service. */
@@ -77,6 +83,13 @@ export function createOpenSacCapabilitiesService(): OpenSacCapabilitiesService {
       const out: ContextContribution[] = [];
       for (const registration of registrations.values()) {
         out.push(...(registration.contextContributions?.() ?? []));
+      }
+      return out;
+    },
+    compactionContributions(): CompactionContribution[] {
+      const out: CompactionContribution[] = [];
+      for (const registration of registrations.values()) {
+        out.push(...(registration.compactionContributions?.() ?? []));
       }
       return out;
     },

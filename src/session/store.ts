@@ -47,6 +47,13 @@ export interface Store {
     firstKeptEntryID: string,
     tokensBefore: number,
   ): string;
+  /** Records a compaction that also pins one earlier user message. */
+  appendCompactionWithUser?(
+    summary: string,
+    firstKeptEntryID: string,
+    pinnedUserEntryID: string,
+    tokensBefore: number,
+  ): string;
   /** Records a model switch. */
   appendModelChange(providerName: string, modelID: string): string;
   /** Records a session execution mode change. */
@@ -133,6 +140,20 @@ export class MemoryStore implements Store {
     firstKeptEntryID: string,
     tokensBefore: number,
   ): string {
+    return this.appendCompactionWithUser(
+      summary,
+      firstKeptEntryID,
+      "",
+      tokensBefore,
+    );
+  }
+
+  appendCompactionWithUser(
+    summary: string,
+    firstKeptEntryID: string,
+    pinnedUserEntryID: string,
+    tokensBefore: number,
+  ): string {
     const id = generateID();
     this.#entries.push({
       type: entryCompaction,
@@ -141,6 +162,9 @@ export class MemoryStore implements Store {
       timestamp: new Date(),
       summary,
       firstKeptEntryId: firstKeptEntryID,
+      ...(pinnedUserEntryID === ""
+        ? {}
+        : { pinnedUserEntryId: pinnedUserEntryID }),
       tokensBefore,
     });
     this.#leafID = id;

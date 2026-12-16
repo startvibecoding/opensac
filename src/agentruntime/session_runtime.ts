@@ -19,7 +19,6 @@ import {
   type AgentLoopConfig,
   type BeforeToolCallContext,
   type BeforeToolExecuteContext,
-  compactionSettingsFromConfig,
   composeFollowUps,
   createAgentWithLoopConfig,
   createExtendBudgetTool,
@@ -47,6 +46,7 @@ import {
 } from "../config/settings.ts";
 import { loadRuleFile } from "../contextfiles/contextfiles.ts";
 import { buildContextContributions } from "../contextfiles/contribution.ts";
+import { compactionSettingsFromContributions } from "../context/compaction_contribution.ts";
 import type { ContextContribution } from "../contextfiles/contribution.ts";
 import { CONTEXT_FILES_CONTRIBUTION } from "../contextfiles/plugin.ts";
 import { Center } from "../expert/center.ts";
@@ -1264,6 +1264,18 @@ export class SessionRuntime {
     return this.pluginHost?.hookNodes(point) ?? [];
   }
 
+  /**
+   * Resolves compression settings through the active built-in compression
+   * plugin contribution, falling back to the compiled-in default when a host
+   * did not mount built-ins.
+   */
+  compactionSettings(settings: Settings | undefined) {
+    return compactionSettingsFromContributions(
+      this.pluginHost?.builtinCompactionContributions(),
+      settings,
+    );
+  }
+
   private applySandboxLevel(enabled: boolean): void {
     if (this.registry === null) return;
     if (this.sandboxMgr === undefined) return;
@@ -1936,13 +1948,7 @@ export class SessionRuntime {
       ruleContent,
       expertIdentity,
       expertRoster,
-      compactionSettings: compactionSettingsFromConfig(
-        settings.compaction ?? {
-          enabled: false,
-          reserveTokens: 0,
-          keepRecentTokens: 0,
-        },
-      ),
+      compactionSettings: this.compactionSettings(settings),
       approvalHandler: opts.approvalHandler,
       approvalDecisionLookup: opts.approvalDecisionLookup,
       multiAgent: opts.multiAgent,

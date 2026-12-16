@@ -711,6 +711,9 @@ test("loadSettings project supports false and zero overrides", () => {
       enabled: false,
       reserveTokens: 0,
       keepRecentTokens: 0,
+      threshold: 0.65,
+      targetRatio: 0.35,
+      template: "auto",
     });
     assertEquals(s.retry, { enabled: false, maxRetries: 0, baseDelayMs: 0 });
   });

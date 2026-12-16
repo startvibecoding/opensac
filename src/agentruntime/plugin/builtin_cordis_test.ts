@@ -10,6 +10,7 @@ import { PluginLoader } from "./plugin_loader.ts";
 import { BUILTIN_CORDIS_COMPONENTS } from "./builtin_cordis.ts";
 import { BROWSER_PLUGIN_ID } from "../../browser/plugin.ts";
 import { CONTEXT_FILES_PLUGIN_ID } from "../../contextfiles/plugin.ts";
+import { COMPACTION_PLUGIN_ID } from "../../context/compaction_plugin.ts";
 import { CORE_TOOLS_PLUGIN_ID } from "../../tools/core_tools_plugin.ts";
 import { PLAN_PLUGIN_ID } from "../../tools/plan.ts";
 import { WEB_TOOLS_PLUGIN_ID } from "../../web/plugin.ts";
@@ -25,6 +26,7 @@ test("every built-in capability is a standard Cordis plugin module", () => {
   assertEquals(ids, [
     BUILTIN_PROVIDER_PLUGIN_ID,
     CONTEXT_FILES_PLUGIN_ID,
+    COMPACTION_PLUGIN_ID,
     CORE_TOOLS_PLUGIN_ID,
     PLAN_PLUGIN_ID,
     WEB_TOOLS_PLUGIN_ID,
@@ -62,6 +64,10 @@ test("built-in plugins mount on the host and unload with it", async () => {
       host.builtinContextContributions().map((entry) => entry.id),
       [CONTEXT_FILES_PLUGIN_ID],
     );
+    assertEquals(
+      host.builtinCompactionContributions().map((entry) => entry.id),
+      [COMPACTION_PLUGIN_ID],
+    );
     assert(
       host.service("opensacCapabilities") !== undefined,
       "the capability service must be provided on the host",
@@ -72,4 +78,5 @@ test("built-in plugins mount on the host and unload with it", async () => {
   assertEquals(host.capabilityContributions(), []);
   assertEquals(host.builtinRegistryContributions(), []);
   assertEquals(host.builtinContextContributions(), []);
+  assertEquals(host.builtinCompactionContributions(), []);
 });

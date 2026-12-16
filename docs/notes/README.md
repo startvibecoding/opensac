@@ -51,3 +51,4 @@
 | `webui-dsh-plugins.md` | WebUI 兼容 | dsh `dsh.client` 包发现与受控 bundle 读取、浏览器 Cordis + lazy-CJS 模块表、slot 服务接线、插件状态投影；附带会话搜索与 fork |
 | `web-tools.md` | 内置插件 | `web_search` / `web_fetch`：Web provider seam、HTTP fetch、DeepSeek 原生搜索、设置与 WebUI 卡片 |
 | `webui-workspace-picker.md` | WebUI 功能 | 新建会话 workspace picker：Core `manage.workspace.browse` 目录投影、hero 工作区按钮、切换 workspace 的会话/侧栏/设置联动 |
+| `compaction-subsystem.md` | 压缩子系统 | mothx 新压缩子系统移植：规划器/阈值目标比、场景模板、有界读取器、隔离子循环与 `builtin:compaction` 默认可关闭插件 |

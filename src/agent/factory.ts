@@ -59,7 +59,7 @@ import {
   type BeforeToolExecuteContext,
   type ToolCallBlockResult,
 } from "./agent.ts";
-import { compactionSettingsFromConfig } from "./compaction.ts";
+import { compactionSettingsFromContributions } from "../context/compaction_contribution.ts";
 import { composeFollowUps } from "./followup.ts";
 import type { AgentManager } from "./manager.ts";
 import { resolveMaxTokens, resolveMaxTokensValue } from "./max_tokens.ts";
@@ -532,12 +532,9 @@ export function withRuntimeConfig(
   if (model !== undefined) clone.model = model;
   if (settings !== undefined) {
     clone.settings = settings;
-    clone.compactionSettings = compactionSettingsFromConfig(
-      settings.compaction ?? {
-        enabled: true,
-        reserveTokens: 16384,
-        keepRecentTokens: 0,
-      },
+    clone.compactionSettings = compactionSettingsFromContributions(
+      undefined,
+      settings,
     );
   }
   if (allow !== undefined) clone.allow = allow;

@@ -980,6 +980,16 @@ export class SettingsDialog implements DialogController {
               this.#yesNo(s.compaction?.enabled === true),
             ),
             this.#inputItem(
+              "compaction.threshold",
+              tr.text("settings.field.threshold"),
+              `${s.compaction?.threshold ?? 0.65}`,
+            ),
+            this.#inputItem(
+              "compaction.targetRatio",
+              tr.text("settings.field.target_ratio"),
+              `${s.compaction?.targetRatio ?? 0.35}`,
+            ),
+            this.#inputItem(
               "compaction.reserveTokens",
               tr.text("settings.field.reserve_tokens"),
               `${s.compaction?.reserveTokens ?? 0}`,
@@ -1341,6 +1351,10 @@ export class SettingsDialog implements DialogController {
         return "settings.prompt.timeout_ms";
       case "statusLine.fallback":
         return "settings.prompt.status_line_fallback";
+      case "compaction.threshold":
+        return "settings.prompt.threshold";
+      case "compaction.targetRatio":
+        return "settings.prompt.target_ratio";
       case "compaction.reserveTokens":
         return "settings.prompt.reserve_tokens";
       case "compaction.keepRecentTokens":
@@ -1763,6 +1777,10 @@ export class SettingsDialog implements DialogController {
         return `${s.statusLine?.timeoutMs ?? 0}`;
       case "statusLine.fallback":
         return s.statusLine?.fallback ?? "";
+      case "compaction.threshold":
+        return `${s.compaction?.threshold ?? 0.65}`;
+      case "compaction.targetRatio":
+        return `${s.compaction?.targetRatio ?? 0.35}`;
       case "compaction.reserveTokens":
         return `${s.compaction?.reserveTokens ?? 0}`;
       case "compaction.keepRecentTokens":
@@ -1895,6 +1913,28 @@ export class SettingsDialog implements DialogController {
         };
       case "statusLine.fallback":
         return { statusLine: { ...(s.statusLine ?? {}), fallback: input } };
+      case "compaction.threshold":
+        return {
+          compaction: {
+            ...(s.compaction ?? {
+              enabled: true,
+              reserveTokens: 0,
+              keepRecentTokens: 0,
+            }),
+            threshold: this.#ratio(input, tr),
+          },
+        };
+      case "compaction.targetRatio":
+        return {
+          compaction: {
+            ...(s.compaction ?? {
+              enabled: true,
+              reserveTokens: 0,
+              keepRecentTokens: 0,
+            }),
+            targetRatio: this.#ratio(input, tr),
+          },
+        };
       case "compaction.reserveTokens":
         return {
           compaction: {
@@ -1995,6 +2035,14 @@ export class SettingsDialog implements DialogController {
       throw new Error(tr.text("settings.error.non_negative_integer"));
     }
     return Number.parseInt(input, 10);
+  }
+
+  #ratio(input: string, tr: Translator): number {
+    const value = Number(input.trim());
+    if (!Number.isFinite(value) || value <= 0 || value > 1) {
+      throw new Error(tr.text("settings.error.ratio_range"));
+    }
+    return value;
   }
 
   /** Splits comma/newline separated values; `keepTrailing` preserves trailing spaces. */

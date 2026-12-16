@@ -36,6 +36,7 @@ import { resolvePluginGuardPolicy, type PluginGuardPolicy } from "./guard.ts";
 import { BUILTIN_CORDIS_COMPONENTS } from "./builtin_cordis.ts";
 import type { OpenSacCapabilityRegistration } from "../../plugin/services.ts";
 import type { ContextContribution } from "../../contextfiles/contribution.ts";
+import type { CompactionContribution } from "../../context/compaction_contribution.ts";
 import {
   PLUGIN_PACKAGE_META,
   type PluginPackageMeta,
@@ -161,6 +162,11 @@ export class PluginLoader {
   /** Context contributions from the active built-in Cordis plugins. */
   builtinContextContributions(): ContextContribution[] {
     return this.#cordis.capabilities.contextContributions();
+  }
+
+  /** Compression-policy contributions from the active built-in plugins. */
+  builtinCompactionContributions(): CompactionContribution[] {
+    return this.#cordis.capabilities.compactionContributions();
   }
 
   /** Look up a host service (diagnostics and tests). */

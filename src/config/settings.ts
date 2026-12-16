@@ -236,6 +236,10 @@ export interface CompactionSettings {
   enabled: boolean;
   reserveTokens: number;
   keepRecentTokens: number;
+  /** Automatic-compaction trigger fraction of the context window. */
+  threshold?: number;
+  /** Target fraction of the context window retained after compaction. */
+  targetRatio?: number;
   tokenizer?: string;
   tokenizerModel?: string;
   template?: string;
@@ -535,7 +539,10 @@ export function defaultSettings(): Settings {
     compaction: {
       enabled: true,
       reserveTokens: 16384,
-      keepRecentTokens: 20000,
+      keepRecentTokens: 0,
+      threshold: 0.65,
+      targetRatio: 0.35,
+      template: "auto",
     },
     sandbox: {
       enabled: false,
@@ -809,6 +816,8 @@ function jsonCompaction(c: CompactionSettings): Record<string, unknown> {
     reserveTokens: c.reserveTokens,
     keepRecentTokens: c.keepRecentTokens,
   };
+  putNonEmpty(o, "threshold", c.threshold);
+  putNonEmpty(o, "targetRatio", c.targetRatio);
   putNonEmpty(o, "tokenizer", c.tokenizer);
   putNonEmpty(o, "tokenizerModel", c.tokenizerModel);
   putNonEmpty(o, "template", c.template);
@@ -1042,6 +1051,8 @@ const SETTINGS_OBJECT_KEYS: Record<string, Set<string>> = {
     "enabled",
     "reserveTokens",
     "keepRecentTokens",
+    "threshold",
+    "targetRatio",
     "tokenizer",
     "tokenizerModel",
     "template",
@@ -1880,6 +1891,12 @@ export function getGlobalSkillsDir(s: Settings): string {
 export function isPlanToolEnabled(s: Settings): boolean {
   if (s.enablePlanTool === undefined) return true;
   return s.enablePlanTool;
+}
+
+/** Reports whether automatic context compression is enabled (default true). */
+export function isCompactionEnabled(s: Settings | undefined): boolean {
+  if (s === undefined) return true;
+  return s.compaction?.enabled !== false;
 }
 
 /** Reports whether terminal sessions may publish generated artifacts. */

@@ -7,6 +7,7 @@
 // - `json.RawMessage` tool arguments are serialized back to text for prompts.
 
 import { type Provider } from "../provider/provider.ts";
+import { isContextOverflowError } from "../provider/context_overflow.ts";
 import { retryDelay } from "../provider/retry.ts";
 import {
   type ChatParams,
@@ -23,10 +24,12 @@ import {
   type ToolDefinition,
 } from "../provider/types.ts";
 import { truncateWithSuffix } from "../util/truncate.ts";
+import { CompactionReadingBudgetError } from "./compaction_reader.ts";
 import { type TokenEstimator } from "./tokenizer.ts";
 import {
   estimateGuardTokens,
   genericTokenEstimator,
+  ModelAwareTokenEstimator,
   resolveTokenEstimator,
 } from "./tokenizer.ts";
 
@@ -46,6 +49,10 @@ export interface CompactionSettings {
   enabled: boolean;
   reserveTokens: number;
   keepRecentTokens: number;
+  /** Automatic-compaction trigger fraction of the context window. */
+  threshold?: number;
+  /** Target fraction of the context window retained after compaction. */
+  targetRatio?: number;
   tokenizer?: string;
   tokenizerModel?: string;
   template?: string;
@@ -56,11 +63,14 @@ export function defaultCompactionSettings(): CompactionSettings {
   return {
     enabled: true,
     reserveTokens: 16384,
-    keepRecentTokens: 20000,
+    keepRecentTokens: 0,
+    threshold: 0.65,
+    targetRatio: 0.35,
+    template: "auto",
   };
 }
 
-/** Applies runtime defaults for zero-valued limits. */
+/** Applies runtime defaults for zero-valued limits and ratios. */
 export function normalizeCompactionSettings(
   settings: CompactionSettings,
 ): CompactionSettings {
@@ -69,8 +79,20 @@ export function normalizeCompactionSettings(
   if (result.reserveTokens === 0) {
     result.reserveTokens = defaults.reserveTokens;
   }
-  if (result.keepRecentTokens === 0) {
-    result.keepRecentTokens = defaults.keepRecentTokens;
+  if (
+    result.threshold === undefined ||
+    !(result.threshold > 0 && result.threshold <= 1)
+  ) {
+    result.threshold = defaults.threshold;
+  }
+  if (
+    result.targetRatio === undefined ||
+    !(result.targetRatio > 0 && result.targetRatio < (result.threshold ?? 0))
+  ) {
+    result.targetRatio = defaults.targetRatio;
+    if ((result.targetRatio ?? 0) >= (result.threshold ?? 0)) {
+      result.targetRatio = (result.threshold ?? 0) / 2;
+    }
   }
   return result;
 }
@@ -85,6 +107,12 @@ function compactionSummaryMaxTokens(
   }
   if (model !== null && model.maxTokens > 0 && maxTokens > model.maxTokens) {
     maxTokens = model.maxTokens;
+  }
+  if (model !== null && model.contextWindow > 0) {
+    maxTokens = Math.min(
+      maxTokens,
+      Math.max(1024, Math.trunc((model.contextWindow * 3) / 100)),
+    );
   }
   return maxTokens;
 }
@@ -104,6 +132,8 @@ export interface CompactionResult {
  */
 export interface CompactOptions {
   force?: boolean;
+  /** Explicit plan from the agent loop: keeps the chosen tail and pinned user. */
+  plan?: CompactionPlan;
 
   // Keep compaction requests aligned with the main agent request. The output
   // limit is intentionally separate, but reasoning and sampling settings are
@@ -120,6 +150,8 @@ export interface CompactOptions {
     messages: Message[],
     maxTokens: number,
   ) => Promise<string>;
+  /** Reports whether the summary request needs the bounded adaptive reader. */
+  needsReader?: (messages: Message[], output: number) => boolean;
 }
 
 /** CutPointResult holds information about where to cut the conversation. */
@@ -284,13 +316,131 @@ export function hasCompactableMessages(
     return false;
   }
   const estimator = resolveTokenEstimator(settings, model);
+  const recentSettings = {
+    ...settings,
+    keepRecentTokens: recentBudget(settings, model),
+  };
   const { messages: messagesToSummarize } = messagesToSummarizeForCompaction(
     messages,
-    settings,
+    recentSettings,
     estimator,
     previousSummary,
   );
   return messagesToSummarize.length > 0;
+}
+
+/** Reports the recent-tail token budget for a configuration and model. */
+export function recentBudget(
+  settings: CompactionSettings,
+  model: Model | null,
+): number {
+  if (settings.keepRecentTokens > 0) {
+    return settings.keepRecentTokens;
+  }
+  if (model === null || model.contextWindow <= 0) {
+    return 20000;
+  }
+  return Math.min(65536, Math.max(4096, Math.floor(model.contextWindow / 5)));
+}
+
+/** One planned compaction boundary chosen from the current history. */
+export interface CompactionPlan {
+  firstKept: number;
+  pinnedUser: number;
+}
+
+/**
+ * Reports safe message boundaries where a summary split never separates an
+ * assistant tool call group from its tool results.
+ */
+export function completeBoundaries(messages: Message[]): boolean[] {
+  const safe = new Array<boolean>(messages.length).fill(false);
+  const pending = new Set<string>();
+  for (let index = 0; index < messages.length; index++) {
+    const msg = messages[index];
+    safe[index] =
+      pending.size === 0 && (msg.role === "user" || msg.role === "assistant");
+    if (msg.role === "assistant") {
+      for (const block of msg.contents ?? []) {
+        if (block.toolCall !== undefined && block.toolCall.id !== "") {
+          pending.add(block.toolCall.id);
+        }
+      }
+    }
+    if (msg.role === "toolResult") {
+      pending.delete(msg.toolCallId ?? "");
+    }
+  }
+  return safe;
+}
+
+/**
+ * Plans an automatic compaction boundary that fits the configured target
+ * ratio. The current user turn is pinned across tool-call groups so a summary
+ * can never drop the request the user is still working on.
+ */
+export function planCompaction(
+  messages: Message[],
+  model: Model | null,
+  settings: CompactionSettings,
+  previous: string,
+  fixed: number,
+  recovery: boolean,
+): CompactionPlan | null {
+  if (model === null || messages.length === 0) {
+    return null;
+  }
+  const normalized = normalizeCompactionSettings(settings);
+  const estimator = resolveTokenEstimator(normalized, model);
+  const target =
+    Math.floor(model.contextWindow * (normalized.targetRatio ?? 0.35)) -
+    fixed -
+    compactionSummaryMaxTokens(normalized, model);
+  let keep = Math.min(recentBudget(normalized, model), Math.max(1, target));
+  if (recovery) {
+    keep = 1;
+  }
+  const start =
+    messages.length - stripLeadingPreviousSummary(messages, previous).length;
+  let user = -1;
+  for (let index = messages.length - 1; index >= start; index--) {
+    if (
+      messages[index].role === "user" &&
+      messages[index].systemInjected !== true
+    ) {
+      user = index;
+      break;
+    }
+  }
+  if (user < 0) {
+    return null;
+  }
+  const boundaries = completeBoundaries(messages);
+  let suffix = 0;
+  let plan: CompactionPlan | null = null;
+  for (let index = messages.length - 1; index > start; index--) {
+    const msg = messages[index];
+    suffix += estimator.estimateTokens(msg);
+    if (!boundaries[index]) {
+      continue;
+    }
+    if (plan !== null && suffix > keep) {
+      break;
+    }
+    if (index <= user && msg.role === "user" && msg.systemInjected !== true) {
+      plan = { firstKept: index, pinnedUser: -1 };
+    } else if (
+      index > user + 1 &&
+      msg.role === "assistant" &&
+      messages[index - 1].role === "toolResult"
+    ) {
+      plan = { firstKept: index, pinnedUser: user };
+    }
+    if (plan !== null && suffix >= keep) {
+      break;
+    }
+  }
+  return plan;
 }
 
 /** Serializes messages to text for summarization. */
@@ -592,6 +742,91 @@ export function resolveCompressionTemplate(name: string): CompressionTemplate {
   }
 }
 
+/** Returns the scenario-specific compression template for this history. */
+export function scenarioTemplate(
+  name: string,
+  messages: Message[],
+): CompressionTemplate {
+  let selected = (name ?? "").trim().toLowerCase();
+  if (selected === "" || selected === "auto") {
+    selected = detectScenario(messages);
+  }
+  const focus: Record<string, string> = {
+    review:
+      "Keep findings with severity, file and line, reproduction, evidence and unverified risks.",
+    debug:
+      "Keep exact errors, reproduction steps, failed hypotheses, root cause and verification results.",
+    architecture:
+      "Keep boundaries, invariants, alternatives, decisions and trade-offs.",
+    task: "Keep objectives, acceptance criteria, milestones, evidence, blockers and pending checks.",
+    team: "Keep task owners, dependencies, completed child results and pending work.",
+    research:
+      "Keep citations, source identifiers, supporting evidence and uncertainty.",
+  };
+  const template = resolveCompressionTemplate(selected);
+  const focusText = focus[selected];
+  if (focusText !== undefined) {
+    template.name = selected;
+    const suffix = "\n" + focusText;
+    template.instruction += suffix;
+    template.updateInstruction += suffix;
+  }
+  return template;
+}
+
+/** Detects the compression scenario from recent user/tool history. */
+export function detectScenario(messages: Message[]): string {
+  let code = false;
+  let failed = false;
+  let tools = false;
+  const start = Math.max(0, messages.length - 32);
+  for (let index = messages.length - 1; index >= start; index--) {
+    const msg = messages[index];
+    if (msg.role === "user" && msg.systemInjected !== true) {
+      let text = (msg.content ?? "").toLowerCase();
+      if (text === "") {
+        text = serializeTextBlocks(msg.contents ?? []).toLowerCase();
+      }
+      const rules: Array<[string, string[]]> = [
+        ["review", ["review", "审查", "评审"]],
+        ["debug", ["debug", "报错", "排查", "调试"]],
+        ["architecture", ["architecture", "架构"]],
+        ["team", ["multi-agent", "多智能体"]],
+        ["task", ["长任务", "验收标准"]],
+        ["research", ["检索", "research", "引用来源"]],
+        ["code", ["代码", "修复", "实现", "refactor", "implement"]],
+      ];
+      for (const [name, terms] of rules) {
+        for (const term of terms) {
+          if (text.includes(term)) {
+            return name;
+          }
+        }
+      }
+      break;
+    }
+    if (msg.role === "toolResult") {
+      tools = true;
+      failed = failed || msg.isError === true;
+      switch (msg.toolName) {
+        case "edit":
+        case "write":
+        case "bash":
+        case "read":
+        case "grep":
+          code = true;
+          break;
+        case "search_knowledge_base":
+          return "research";
+      }
+    }
+  }
+  if (failed) return "debug";
+  if (code) return "code";
+  if (!tools) return "conversation";
+  return "default";
+}
+
 /**
  * Generates a summary using Insert-then-Compress pattern. This implements Rule
  * R4.1-R4.2: use the SAME system prompt and tools, not a separate call. The
@@ -667,19 +902,54 @@ async function generateSummaryInsertThenCompressWithOptions(
     tpl = resolveCompressionTemplate("");
   }
 
-  // Build compression instruction
-  const instruction =
-    previousSummary !== ""
-      ? applyUpdateInstruction(tpl.updateInstruction, previousSummary)
-      : tpl.instruction;
+  // With an explicit compaction plan the previous checkpoint travels as the
+  // first system-injected message instead of being inlined into a potentially
+  // huge instruction. Other callers keep the original inline update contract.
+  let historyMessages = messages;
+  let instruction: string;
+  if (previousSummary !== "" && options.plan !== undefined) {
+    historyMessages = [
+      createSystemInjectedUserMessage(previousSummary),
+      ...messages,
+    ];
+    instruction = tpl.updateInstruction.replace(
+      "<existing-summary>\n%s\n</existing-summary>",
+      "The first checkpoint message above is the existing summary.",
+    );
+  } else if (previousSummary !== "") {
+    instruction = applyUpdateInstruction(
+      tpl.updateInstruction,
+      previousSummary,
+    );
+  } else {
+    instruction = tpl.instruction;
+  }
 
   // Create the compression instruction message (system_injected)
   const compressionMsg = createSystemInjectedUserMessage(instruction);
 
   // Build messages: original conversation + compression instruction
-  const compactionMessages: Message[] = [...messages, compressionMsg];
+  let compactionMessages: Message[] = [...historyMessages, compressionMsg];
 
   if (options.summarize !== undefined) {
+    if (
+      options.needsReader !== undefined &&
+      !options.needsReader(compactionMessages, maxTokens)
+    ) {
+      const estimator =
+        model !== null
+          ? new ModelAwareTokenEstimator(model)
+          : genericTokenEstimator;
+      compactionMessages = await compressLargeToolResultsWithOptions(
+        signal,
+        compactionMessages,
+        p,
+        model,
+        systemPrompt,
+        estimator,
+        options,
+      );
+    }
     return options.summarize(signal, compactionMessages, maxTokens);
   }
 
@@ -1090,15 +1360,38 @@ export async function compactWithOptions(
 
   const estimator = resolveTokenEstimator(settings, model);
   const tokensBefore = estimator.estimateMessagesTokens(messages);
+  const recentSettings = {
+    ...settings,
+    keepRecentTokens: recentBudget(settings, model),
+  };
 
   // Find cut point - keep recent messages, summarize older ones
-  let { messages: messagesToSummarize, cutPoint } =
-    messagesToSummarizeForCompaction(
+  let messagesToSummarize: Message[];
+  let cutPoint: CutPointResult;
+  if (options.plan !== undefined) {
+    const cut = options.plan.firstKept;
+    if (cut <= 0 || cut >= messages.length) {
+      throw new Error("invalid compaction boundary");
+    }
+    cutPoint = {
+      firstKeptIndex: cut,
+      turnStartIndex: -1,
+      isSplitTurn: false,
+    };
+    messagesToSummarize = stripLeadingPreviousSummary(
+      messages.slice(0, cut),
+      previousSummary,
+    );
+  } else {
+    const planned = messagesToSummarizeForCompaction(
       messages,
-      settings,
+      recentSettings,
       estimator,
       previousSummary,
     );
+    messagesToSummarize = planned.messages;
+    cutPoint = planned.cutPoint;
+  }
 
   if (messagesToSummarize.length === 0) {
     if (!options.force) {
@@ -1118,44 +1411,100 @@ export async function compactWithOptions(
     };
   }
 
-  // First compress oversized tool outputs independently. This keeps the
-  // conversation-wide summarization request bounded while preserving each
-  // tool result's role and call identity.
-  try {
-    messagesToSummarize = await compressLargeToolResultsWithOptions(
-      signal,
-      messagesToSummarize,
-      p,
-      model,
-      systemPrompt,
-      estimator,
-      options,
-    );
-  } catch (err) {
-    throw new Error(`compress large tool results: ${errorMessage(err)}`, {
-      cause: err,
-    });
+  // First compress oversized tool outputs independently when no adaptive
+  // reader is in use. The reader handles large outputs by paging instead.
+  if (options.needsReader === undefined) {
+    try {
+      messagesToSummarize = await compressLargeToolResultsWithOptions(
+        signal,
+        messagesToSummarize,
+        p,
+        model,
+        systemPrompt,
+        estimator,
+        options,
+      );
+    } catch (err) {
+      throw new Error(`compress large tool results: ${errorMessage(err)}`, {
+        cause: err,
+      });
+    }
   }
 
   // Calculate max tokens for summary
-  const maxTokens = compactionSummaryMaxTokens(settings, model);
+  const maxTokens = compactionSummaryMaxTokens(recentSettings, model);
+  const template = scenarioTemplate(recentSettings.template ?? "", messages);
 
-  // Generate summary using Insert-then-Compress (R4.1-R4.2)
+  const summarize = async (
+    batch: Message[],
+    previous: string,
+    depth: number,
+  ): Promise<string> => {
+    try {
+      return await generateSummaryInsertThenCompressWithOptions(
+        signal,
+        batch,
+        p,
+        model,
+        systemPrompt,
+        tools,
+        previous,
+        maxTokens,
+        template,
+        options,
+      );
+    } catch (err) {
+      if (
+        signal?.aborted === true ||
+        depth >= 3 ||
+        !(
+          err instanceof CompactionReadingBudgetError ||
+          ((options.plan !== undefined || options.needsReader !== undefined) &&
+            isContextOverflowError(err))
+        )
+      ) {
+        throw err;
+      }
+      const total = estimator.estimateMessagesTokens(batch);
+      if (total <= maxTokens) {
+        throw err;
+      }
+      const safe = completeBoundaries(batch);
+      let split = 0;
+      let tokens = 0;
+      let distance = total;
+      for (let index = 0; index < batch.length; index++) {
+        if (
+          index > 0 &&
+          safe[index] &&
+          Math.abs(tokens - Math.floor(total / 2)) < distance
+        ) {
+          split = index;
+          distance = Math.abs(tokens - Math.floor(total / 2));
+        }
+        tokens += estimator.estimateTokens(batch[index]);
+      }
+      if (split === 0) {
+        throw err;
+      }
+      const checkpoint = await summarize(
+        batch.slice(0, split),
+        previous,
+        depth + 1,
+      );
+      return await summarize(batch.slice(split), checkpoint, depth + 1);
+    }
+  };
+
+  // Generate summary using Insert-then-Compress (R4.1-R4.2), splitting on
+  // bounded-reading or context-overflow failures.
   let summary: string;
   try {
-    summary = await generateSummaryInsertThenCompressWithOptions(
-      signal,
-      messagesToSummarize,
-      p,
-      model,
-      systemPrompt,
-      tools,
-      previousSummary,
-      maxTokens,
-      resolveCompressionTemplate(settings.template ?? ""),
-      options,
-    );
+    summary = await summarize(messagesToSummarize, previousSummary, 0);
   } catch (err) {
+    if (err instanceof CompactionReadingBudgetError) {
+      throw err;
+    }
     throw new Error(`generate summary: ${errorMessage(err)}`, { cause: err });
   }
 

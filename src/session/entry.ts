@@ -84,6 +84,8 @@ export interface AdditionalDirectoriesEntry extends EntryBase {
 export interface CompactionEntry extends EntryBase {
   summary: string;
   firstKeptEntryId: string;
+  /** Earlier user message preserved immediately after the summary. */
+  pinnedUserEntryId?: string;
   tokensBefore: number;
   summaryVersion?: number;
   previousCompactionId?: string;

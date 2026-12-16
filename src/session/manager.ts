@@ -632,6 +632,24 @@ export class Manager {
     firstKeptEntryId: string,
     tokensBefore: number,
   ): string {
+    return this.appendCompactionWithUser(
+      summary,
+      firstKeptEntryId,
+      "",
+      tokensBefore,
+    );
+  }
+
+  /**
+   * Records a context compaction, optionally preserving one earlier user
+   * message directly after the summary across tool-call groups.
+   */
+  appendCompactionWithUser(
+    summary: string,
+    firstKeptEntryId: string,
+    pinnedUserEntryId: string,
+    tokensBefore: number,
+  ): string {
     this.ensureInitialized();
 
     let summaryVersion = 1;
@@ -654,6 +672,7 @@ export class Manager {
       timestamp: new Date(),
       summary,
       firstKeptEntryId,
+      ...(pinnedUserEntryId === "" ? {} : { pinnedUserEntryId }),
       tokensBefore,
       summaryVersion,
       previousCompactionId,

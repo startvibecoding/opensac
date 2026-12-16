@@ -13,7 +13,6 @@
 import {
   type AgentManager,
   type BeforeToolCallContext,
-  compactionSettingsFromConfig,
   createAgentFactory,
   createMemberDefRegistry,
   type MemberDef,
@@ -24,6 +23,8 @@ import { createAgentManager as buildAgentManagerImpl } from "../agent/manager.ts
 import { type AgentFactoryOptions } from "../agent/factory.ts";
 import { type AllowConfig } from "../config/allow.ts";
 import { type Settings } from "../config/settings.ts";
+import { compactionSettingsFromContributions } from "../context/compaction_contribution.ts";
+import type { CompactionSettings } from "../context/compaction.ts";
 import { type Model } from "../provider/types.ts";
 import { type Provider } from "../provider/provider.ts";
 import type { Manager as SessionManager } from "../session/manager.ts";
@@ -63,6 +64,8 @@ export interface AgentManagerRuntime extends ToolFenceRuntime {
   pluginHookNodes?(
     point: "beforeToolCall" | "beforeToolExecute",
   ): HookNode<never, unknown>[];
+  /** Resolves compression settings through the active plugin contribution. */
+  compactionSettings?(settings: Settings | undefined): CompactionSettings;
   readonly sandboxMgr: SandboxManager | undefined;
   readonly extraContext: string;
   readonly ruleContent: string;
@@ -147,13 +150,9 @@ export function createAgentManager(opts: AgentManagerOptions): AgentManager {
     }
     return SOURCE_UNKNOWN;
   };
-  const compaction = compactionSettingsFromConfig(
-    effectiveSettings.compaction ?? {
-      enabled: false,
-      reserveTokens: 0,
-      keepRecentTokens: 0,
-    },
-  );
+  const compaction =
+    opts.runtime.compactionSettings?.(effectiveSettings) ??
+    compactionSettingsFromContributions(undefined, effectiveSettings);
   const factoryOptions: AgentFactoryOptions = {
     multiAgentEnabled,
     delegateEnabled: opts.delegateEnabled ?? false,

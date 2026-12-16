@@ -48,16 +48,22 @@ import {
 } from "../config/settings.ts";
 import { type AllowConfig } from "../config/allow.ts";
 import {
+  type CompactionPlan,
   type CompactionSettings,
   hasCompactableMessages,
   normalizeCompactionSettings,
+  planCompaction,
 } from "../context/compaction.ts";
 import { shouldCompactPercent } from "../context/context.ts";
+import { CompactionReadingBudgetError } from "../context/compaction_reader.ts";
 import {
   type ContextUsage,
   contextUsageFromMessages,
 } from "../context/context.ts";
-import { resolveTokenEstimator } from "../context/tokenizer.ts";
+import {
+  estimateTextTokens,
+  resolveTokenEstimator,
+} from "../context/tokenizer.ts";
 import { type Hint } from "../imageproc/mod.ts";
 import { type Registry, type ToolContext } from "../tools/tool.ts";
 import { type Sandbox } from "../sandbox/sandbox.ts";
@@ -84,11 +90,12 @@ import {
   completeProviderUsage,
   containsImageContent,
   contextGuardToolResult,
-  defaultAutoCompactionThreshold,
+  contextTokenSafetyMargin,
   encodedImagePayloadBytes,
   estimateChatRequestTokens,
   estimateGuardRequestTokens,
   estimateProviderUsage,
+  estimateToolDefinitionTokens,
   isContextGuardToolResult,
   providerImageRequestBudget,
   repairDanglingToolCalls,
@@ -175,6 +182,12 @@ import {
   TOOL_EXECUTION_REUSED,
 } from "./events.ts";
 import { compactWithOptions } from "../context/compaction.ts";
+import {
+  CheckpointTool,
+  needsCompactionReader as needsCompactionReaderFor,
+  newCheckpointReading,
+} from "./compaction_checkpoint.ts";
+import type { IsolatedTurnPolicy, LoopTurn } from "./isolated_turn.ts";
 import { generateID } from "../session/entry.ts";
 import { runAssistantEntryID } from "../session/run_user_message.ts";
 import {
@@ -491,6 +504,8 @@ export interface AgentLoopConfig extends Config {
   iterationBudget?: IterationBudgetPolicy;
   /** Max tool-only turns before a stuck-detection warning. 0 = default (95). */
   maxConsecutiveNoText?: number;
+  /** Isolated child-loop policy (compression checkpoint/reader). */
+  isolated?: IsolatedTurnPolicy;
 }
 
 /** Passed to ShouldStopAfterTurn. */
@@ -677,6 +692,7 @@ export class Agent {
   #toolAliases: Record<string, string> = {};
   #abortController = new AbortController();
   #forceCompact = false;
+  #checkpointSummary = "";
   /** Pending tool-approval decision resolvers keyed by approval ID. */
   #pendingApprovals = new Map<string, (approved: boolean) => void>();
   #approvalCounter = 0;
@@ -806,6 +822,15 @@ export class Agent {
    * of LLM_Agent_Cache.md).
    */
   buildFrozenPrompt(): void {
+    if (this.config.isolated !== undefined) {
+      const policy = this.config.isolated;
+      this.#frozenSystemPrompt = policy.prompt;
+      const defs = this.#registry?.definitions() ?? [];
+      this.#frozenToolDefs = defs;
+      this.#frozenToolNames = defs.map((def) => def.name);
+      this.#toolAliases = {};
+      return;
+    }
     const registry = this.#registry;
     if (registry === undefined) {
       this.#frozenSystemPrompt = "";
@@ -1037,10 +1062,31 @@ export class Agent {
       this.#forceCompact = false;
       return this.canForceCompact();
     }
-    return this.shouldAutoCompact();
+    return this.autoCompactionPlan(false) !== null;
   }
 
   // --- Request assembly / compaction --------------------------------------
+
+  /** Prepares one loop turn, applying an isolated child policy when set. */
+  prepareTurn(index: number, limit: number): LoopTurn {
+    const turn: LoopTurn = {
+      index,
+      remaining: limit - index,
+      tools: [...this.#frozenToolDefs],
+      policy: this.config.isolated,
+    };
+    if (this.config.isolated === undefined) {
+      turn.sessionContext = this.buildSessionContextMessage();
+    } else if (this.config.isolated.prepare !== undefined) {
+      const messages = this.config.isolated.prepare(turn);
+      if (messages !== undefined) {
+        this.#messages = [...messages];
+        this.#messageIds = messages.map(() => "");
+        this.#context.messages = [...messages];
+      }
+    }
+    return turn;
+  }
 
   /**
    * buildSessionContextMessage builds the [session context] message with
@@ -1100,8 +1146,11 @@ export class Agent {
   }
 
   /** Builds the provider request messages including the session context. */
-  buildRequestMessages(sessionContextMsg: Message): Message[] {
-    const allMessages: Message[] = [sessionContextMsg, ...this.#messages];
+  buildRequestMessages(sessionContextMsg: Message | undefined): Message[] {
+    const allMessages: Message[] =
+      sessionContextMsg === undefined
+        ? [...this.#messages]
+        : [sessionContextMsg, ...this.#messages];
     const repaired = repairDanglingToolCalls(allMessages);
     return stripUnsupportedMedia(repaired, this.config.model);
   }
@@ -1193,6 +1242,15 @@ export class Agent {
       const compaction = this.config.session.getLatestCompaction();
       if (compaction !== null) return compaction.summary;
     }
+    if (
+      messages.length > 0 &&
+      messages[0].systemInjected === true &&
+      messages[0].role === "user" &&
+      ((messages[0].content ?? "") === this.#checkpointSummary ||
+        (messages[0].content ?? "").startsWith("## Goal"))
+    ) {
+      return messages[0].content ?? "";
+    }
     for (let i = messages.length - 1; i >= 0; i--) {
       if (
         messages[i].systemInjected === true &&
@@ -1216,41 +1274,67 @@ export class Agent {
     return hasCompactableMessages(
       messages,
       model,
-      this.config.compactionSettings ?? {
-        enabled: false,
-        reserveTokens: 0,
-        keepRecentTokens: 0,
-      },
+      normalizeCompactionSettings(
+        this.config.compactionSettings ?? emptyCompactionSettings,
+      ),
       this.previousCompactionSummary(messages),
     );
   }
 
-  /** shouldAutoCompact reports whether the automatic threshold is exceeded. */
-  shouldAutoCompact(): boolean {
-    const settings = this.config.compactionSettings;
+  /**
+   * Plans an automatic compaction boundary from the same threshold and target
+   * ratio settings the Runtime resolved. Recovery bypasses the threshold and
+   * keeps only the latest safe turn.
+   */
+  autoCompactionPlan(recovery: boolean): CompactionPlan | null {
+    const settings = this.config.compactionSettings ?? emptyCompactionSettings;
+    if (!recovery && !settings.enabled) return null;
     const model = this.config.model;
-    if (settings === undefined || !settings.enabled) return false;
-    if (model === undefined || model.contextWindow <= 0) return false;
-    const messages = this.buildRequestMessages(
-      this.buildSessionContextMessage(),
-    );
-    const estimator = resolveTokenEstimator(settings, model);
-    const tokens = estimateChatRequestTokens(
-      this.#frozenSystemPrompt,
-      messages,
-      this.#frozenToolDefs,
-      estimator,
-    );
-    if (
-      !shouldCompactPercent(
-        tokens,
-        model.contextWindow,
-        defaultAutoCompactionThreshold,
-      )
-    ) {
-      return false;
+    if (model === undefined || model.contextWindow <= 0) return null;
+    const normalized = normalizeCompactionSettings(settings);
+    const sessionContextMsg = this.buildSessionContextMessage();
+    if (!recovery) {
+      const allMessages = this.buildRequestMessages(sessionContextMsg);
+      const estimator = resolveTokenEstimator(normalized, model);
+      const total = estimateChatRequestTokens(
+        this.#frozenSystemPrompt,
+        allMessages,
+        this.#frozenToolDefs,
+        estimator,
+      );
+      const guard = estimateGuardRequestTokens(
+        this.#frozenSystemPrompt,
+        allMessages,
+        this.#frozenToolDefs,
+        estimator,
+      );
+      const [limit, , window, ok] = this.requestTokenBudget();
+      if (
+        !shouldCompactPercent(total, window, normalized.threshold ?? 0.65) &&
+        (!ok || guard + contextTokenSafetyMargin <= limit)
+      ) {
+        return null;
+      }
     }
-    return this.canCompact();
+    const messages = this.getMessages();
+    const estimator = resolveTokenEstimator(normalized, model);
+    const fixed =
+      estimateTextTokens(this.#frozenSystemPrompt) +
+      estimateToolDefinitionTokens(this.#frozenToolDefs) +
+      estimator.estimateTokens(sessionContextMsg);
+    return planCompaction(
+      messages,
+      model,
+      normalized,
+      this.previousCompactionSummary(messages),
+      fixed,
+      recovery,
+    );
+  }
+
+  /** shouldAutoCompact reports whether an automatic compaction plan exists. */
+  shouldAutoCompact(): boolean {
+    return this.autoCompactionPlan(false) !== null;
   }
 
   /** Appends a system-injected message to the run context only. */
@@ -1923,50 +2007,129 @@ export class Agent {
     return true;
   }
 
+  /** Reports whether the summary request needs bounded adaptive reading. */
+  needsCompactionReader(messages: Message[], output: number): boolean {
+    return needsCompactionReaderFor(
+      this.config.model ?? null,
+      this.config.compactionSettings ?? emptyCompactionSettings,
+      messages,
+      output,
+    );
+  }
+
   /**
-   * Runs a summarization request through a child Agent loop. This deliberately
-   * avoids constructing a provider request here: the child uses the same
-   * provider implementation and model compatibility logic as every other
-   * sub-agent.
+   * Runs a summarization request through an isolated child Agent loop. The
+   * child owns a fresh registry and its own checkpoint/reader tools; it never
+   * modifies the parent's system prompt, tools, or history.
    */
   async summarizeMessagesWithSubAgent(
     signal: AbortSignal | undefined,
     messages: Message[],
     maxTokens: number,
   ): Promise<string> {
-    const workDir = workDirForAgent(this);
-    const registry = createRegistry(workDir, createNoneSandbox());
-    let model = this.config.model;
-    if (model !== undefined) model = { ...model, contextWindow: 0 };
+    if (!this.needsCompactionReader(messages, maxTokens)) {
+      try {
+        const summary = await this.runCheckpoint(
+          signal,
+          messages,
+          maxTokens,
+          false,
+        );
+        return summary;
+      } catch (err) {
+        if (signal?.aborted === true || !isContextOverflowError(err)) {
+          throw err;
+        }
+      }
+    }
+    return await this.runCheckpoint(signal, messages, maxTokens, true);
+  }
+
+  /** Runs one checkpoint child loop in normal or adaptive-reading mode. */
+  async runCheckpoint(
+    signal: AbortSignal | undefined,
+    messages: Message[],
+    maxTokens: number,
+    adaptive: boolean,
+  ): Promise<string> {
+    const model = this.config.model;
+    if (model === undefined) {
+      throw new Error("no model set for compaction");
+    }
+    const registry = createRegistry(workDirForAgent(this), createNoneSandbox());
+    const submit = new CheckpointTool();
+    registry.register(submit);
+    let childModel: Model = { ...model };
+    let iterations = 10;
+    if (adaptive) {
+      const prepared = newCheckpointReading(
+        messages,
+        childModel,
+        maxTokens,
+        registry,
+      );
+      submit.reading = prepared.reading;
+      iterations = prepared.iterations;
+      messages = prepared.reading.messages(iterations);
+    }
+    childModel = { ...childModel, contextWindow: 0 };
+    const isolated = submit.policy(childModel);
     const child = createAgentWithLoopConfig(
       {
         provider: this.config.provider,
         vendor: this.config.vendor,
-        model,
-        mode: this.config.mode,
+        model: childModel,
+        mode: "yolo",
         thinkingLevel: this.config.thinkingLevel,
         maxTokens,
+        maxTokensUserSet: true,
         compactionSettings: emptyCompactionSettings,
-        maxIterations: 1,
+        isolated,
+        maxIterations: iterations,
         toolExecutionMode: "sequential",
+        shouldStopAfterTurn: (turn) => submit.shouldStop(turn),
       },
       registry,
     );
-    child.#frozenSystemPrompt = this.#frozenSystemPrompt;
-    child.#frozenToolDefs = [];
-    child.#context.systemPrompt = this.#frozenSystemPrompt;
-    child.#context.tools = [];
-    let summary = "";
+    let runErr: Error | undefined;
+    let completed = false;
     for await (const event of child.runWithMessages(messages, signal)) {
-      if (event.type === EVENT_TEXT_DELTA) {
-        summary += event.textDelta ?? "";
-      } else if (event.type === EVENT_ERROR) {
-        if (event.error !== undefined) throw event.error;
+      if (event.type === EVENT_ERROR || event.type === EVENT_RUN_FINISHED) {
+        if (event.error !== undefined && runErr === undefined) {
+          runErr =
+            event.error instanceof Error
+              ? event.error
+              : new Error(String(event.error));
+          if (
+            adaptive &&
+            event.type === EVENT_ERROR &&
+            event.stopReason === "max_iterations"
+          ) {
+            runErr = new CompactionReadingBudgetError();
+          }
+        }
+        if (event.type === EVENT_RUN_FINISHED) {
+          completed = event.status === TASK_SUCCESS;
+        }
       }
     }
-    const result = summary.trim();
+    if (signal?.aborted === true) {
+      const reason = signal.reason;
+      throw reason instanceof Error
+        ? reason
+        : new DOMException("The operation was aborted.", "AbortError");
+    }
+    if (runErr !== undefined) {
+      throw runErr;
+    }
+    if (!completed) {
+      throw new Error(
+        "summarization ended without a successful terminal event",
+      );
+    }
+    const result = submit.value();
     if (result === "") {
-      throw new Error("tool result summarization returned empty result");
+      throw new Error("summarization returned empty result");
     }
     return result;
   }
@@ -2171,7 +2334,10 @@ export class Agent {
    * still exceeds the budget after the guard has omitted every compactable
    * tool result.
    */
-  prepareRequestMessages(sessionContextMsg: Message, ch: EventSink): Message[] {
+  prepareRequestMessages(
+    sessionContextMsg: Message | undefined,
+    ch: EventSink,
+  ): Message[] {
     const [budgetTokens, reserveTokens, contextWindow, ok] =
       this.requestTokenBudget();
     if (!ok) return this.buildRequestMessages(sessionContextMsg);
@@ -2218,7 +2384,8 @@ export class Agent {
       if (this.canForceCompact()) await this.compact(ctx, ch, true);
       return;
     }
-    if (this.shouldAutoCompact()) await this.compact(ctx, ch, false);
+    const plan = this.autoCompactionPlan(false);
+    if (plan !== null) await this.compact(ctx, ch, false, plan);
   }
 
   /** Performs context compaction using the Insert-then-Compress pattern. */
@@ -2226,6 +2393,7 @@ export class Agent {
     ctx: RunContext,
     ch: EventSink,
     force: boolean,
+    plan?: CompactionPlan | null,
   ): Promise<Error | undefined> {
     const model = this.config.model;
     const provider = this.config.provider;
@@ -2262,11 +2430,14 @@ export class Agent {
         previousSummary,
         {
           force,
+          ...(plan !== undefined && plan !== null ? { plan } : {}),
           thinkingLevel: normalizeThinkingLevel(
             this.config.thinkingLevel ?? "",
           ),
           temperature: model.temperature,
           topP: model.topP,
+          needsReader: (messages, output) =>
+            this.needsCompactionReader(messages, output),
           summarize: (
             signal: AbortSignal | undefined,
             summaryMessages: Message[],
@@ -2289,43 +2460,13 @@ export class Agent {
         });
         return canceled;
       }
-      let firstKeptEntryId = "";
-      if (result.firstKeptIndex >= 0) {
-        for (const id of msgIds.slice(result.firstKeptIndex)) {
-          if (id !== "") {
-            firstKeptEntryId = id;
-            break;
-          }
-        }
-      }
-      const summaryMsg = createSystemInjectedUserMessage(result.summary);
-      const keptMessages = cloneMessagesWithoutUsage(
-        msgs.slice(result.firstKeptIndex),
+      const commitErr = this.commitCompaction(
+        msgs,
+        msgIds,
+        result,
+        plan ?? null,
       );
-      const newMessages = [summaryMsg, ...keptMessages];
-      this.#messages = newMessages;
-      this.#context.messages = newMessages;
-      const newIds: string[] = [""];
-      if (result.firstKeptIndex >= 0) {
-        newIds.push(...msgIds.slice(result.firstKeptIndex));
-      }
-      this.#messageIds = newIds;
-      if (this.config.session !== undefined) {
-        try {
-          this.config.session.appendCompaction(
-            result.summary,
-            firstKeptEntryId,
-            result.tokensBefore,
-          );
-        } catch (err) {
-          this.sendEvent(ch, {
-            type: EVENT_STATUS,
-            statusMessage: `Failed to persist compaction: ${
-              (err as Error).message
-            }`,
-          });
-        }
-      }
+      if (commitErr !== undefined) throw commitErr;
       this.sendEvent(ch, {
         type: EVENT_COMPACTION_END,
         statusMessage: `Context compacted: ${result.tokensBefore} tokens`,
@@ -2346,8 +2487,112 @@ export class Agent {
         return cause;
       }
       this.sendEvent(ch, { type: EVENT_COMPACTION_END, error: cause });
-      return new Error(`compaction failed: ${cause.message}`);
+      return new Error(`compaction failed: ${cause.message}`, { cause });
     }
+  }
+
+  /**
+   * Commits one compaction result atomically: validates the planned boundary,
+   * rejects non-shrinking summaries or stale history, persists the pinned
+   * user boundary, then replaces the in-memory history.
+   */
+  commitCompaction(
+    msgs: Message[],
+    msgIds: string[],
+    result: {
+      summary: string;
+      firstKeptIndex: number;
+      tokensBefore: number;
+    },
+    plan: CompactionPlan | null,
+  ): Error | undefined {
+    if (msgIds.length !== msgs.length || (result.summary ?? "").trim() === "") {
+      return new Error("invalid compaction checkpoint");
+    }
+    let firstKeptEntryId = "";
+    for (const id of msgIds.slice(result.firstKeptIndex)) {
+      if (id !== "") {
+        firstKeptEntryId = id;
+        break;
+      }
+    }
+    const summaryMsg = createSystemInjectedUserMessage(result.summary);
+    const keptMessages = cloneMessagesWithoutUsage(
+      msgs.slice(result.firstKeptIndex),
+    );
+    const newMessages: Message[] = [summaryMsg];
+    const newIds: string[] = [""];
+    let pinnedId = "";
+    if (plan !== null && plan.pinnedUser >= 0) {
+      pinnedId = msgIds[plan.pinnedUser] ?? "";
+      if (
+        this.config.session !== undefined &&
+        (pinnedId === "" || firstKeptEntryId === "")
+      ) {
+        return new Error("missing durable tool-turn boundary");
+      }
+      newMessages.push(cloneMessagesWithoutUsage([msgs[plan.pinnedUser]])[0]);
+      newIds.push(pinnedId);
+    }
+    newMessages.push(...keptMessages);
+    newIds.push(...msgIds.slice(result.firstKeptIndex));
+    if (plan !== null) {
+      const estimator = resolveTokenEstimator(
+        this.config.compactionSettings ?? emptyCompactionSettings,
+        this.config.model ?? null,
+      );
+      if (
+        estimator.estimateMessagesTokens(newMessages) >= result.tokensBefore
+      ) {
+        return new Error("summary would not reduce context");
+      }
+    }
+    if (
+      msgs.length !== this.#messages.length ||
+      msgIds.length !== this.#messageIds.length ||
+      msgIds.some((id, index) => id !== this.#messageIds[index]) ||
+      msgs.some((msg, index) => msg !== this.#messages[index])
+    ) {
+      return new Error("history changed during compaction");
+    }
+    if (this.config.session !== undefined) {
+      try {
+        const session = this.config.session as unknown as {
+          appendCompactionWithUser?: (
+            summary: string,
+            firstKept: string,
+            pinned: string,
+            tokensBefore: number,
+          ) => string;
+        };
+        if (typeof session.appendCompactionWithUser === "function") {
+          session.appendCompactionWithUser(
+            result.summary,
+            firstKeptEntryId,
+            pinnedId,
+            result.tokensBefore,
+          );
+        } else {
+          this.config.session.appendCompaction(
+            result.summary,
+            firstKeptEntryId,
+            result.tokensBefore,
+          );
+        }
+      } catch (err) {
+        return new Error(
+          `persist compaction: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+          { cause: err },
+        );
+      }
+    }
+    this.#checkpointSummary = result.summary;
+    this.#messages = newMessages;
+    this.#context.messages = newMessages;
+    this.#messageIds = newIds;
+    return undefined;
   }
 
   /**
@@ -2372,7 +2617,11 @@ export class Agent {
       type: EVENT_STATUS,
       statusMessage: `Context too large (${cause.message}); compacting context and retrying...`,
     });
-    const err = await this.compact(ctx, ch, true);
+    const plan = this.autoCompactionPlan(true);
+    if (plan === null) {
+      return this.truncateHistoryForOverflow(ch);
+    }
+    const err = await this.compact(ctx, ch, false, plan);
     if (err !== undefined) {
       if (ctx.signal?.aborted === true || this.aborted()) {
         // Cancellation is not a context problem: keep the live history intact.
@@ -3753,10 +4002,10 @@ export class Agent {
 
         await this.compactIfNeeded(runCtx, ch);
 
-        const sessionContextMsg = this.buildSessionContextMessage();
+        const turn = this.prepareTurn(i, limit);
         let allMessages: Message[];
         try {
-          allMessages = this.prepareRequestMessages(sessionContextMsg, ch);
+          allMessages = this.prepareRequestMessages(turn.sessionContext, ch);
         } catch (thrown) {
           const err =
             thrown instanceof Error ? thrown : new Error(String(thrown));
@@ -3782,10 +4031,14 @@ export class Agent {
         const markers = selectCacheMarkers(allMessages);
         const messagesWithMarkers = applyCacheMarkers(allMessages, markers);
         const titleEnabled = this.#claimTitleRequest(i);
+        const baseOptions = turn.options;
         const params: ChatParams = {
           messages: messagesWithMarkers,
-          tools: this.#frozenToolDefs,
+          tools: turn.tools,
           systemPrompt: this.#frozenSystemPrompt,
+          ...(baseOptions === undefined
+            ? {}
+            : { responseOptions: baseOptions }),
           thinkingLevel: normalizeThinkingLevel(
             this.config.thinkingLevel ?? "",
           ),
@@ -3849,9 +4102,12 @@ export class Agent {
             return;
           }
           params.responseOptions = {
+            ...(baseOptions ?? {}),
             previousResponseId: responseState.previousResponseId,
             replayItems: responseState.replayItems,
-            suppressConversation: responseState.suppressConversation,
+            suppressConversation:
+              baseOptions?.suppressConversation === true ||
+              responseState.suppressConversation,
             responseArchive: this.responseArchiveSink(
               responseTurnId,
               responseState.version,
@@ -4162,6 +4418,33 @@ export class Agent {
         }
         responsesReplayFallback = false;
 
+        const rejected = turn.policy?.validate?.(
+          turn,
+          toolCalls,
+          hostedCallSeen,
+          stopReason,
+        );
+        if (rejected !== undefined) {
+          if (rejected.error === undefined) {
+            if ((rejected.feedback ?? "") !== "") {
+              this.injectTransientMessage(
+                createSystemInjectedUserMessage(rejected.feedback ?? ""),
+              );
+            }
+            continue;
+          }
+          this.#emitRunFinished(
+            ch,
+            TASK_FAILED,
+            rejected.reason ?? "error",
+            rejected.error,
+            usage,
+            undefined,
+          );
+          ch({ type: EVENT_ERROR, error: rejected.error });
+          ch(this.agentEndEvent());
+          return;
+        }
         if (isOutputTruncationReason(stopReason)) {
           if (
             !escalated &&

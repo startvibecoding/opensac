@@ -848,10 +848,14 @@ function remapForkData(
     case entryCompaction: {
       const entry = JSON.parse(raw) as {
         firstKeptEntryId: string;
+        pinnedUserEntryId?: string;
         previousCompactionId?: string;
         lastSummarizedEntryId?: string;
       };
       entry.firstKeptEntryId = remapEntryId(entry.firstKeptEntryId);
+      if (entry.pinnedUserEntryId) {
+        entry.pinnedUserEntryId = remapEntryId(entry.pinnedUserEntryId);
+      }
       if (entry.previousCompactionId) {
         entry.previousCompactionId = remapEntryId(entry.previousCompactionId);
       }

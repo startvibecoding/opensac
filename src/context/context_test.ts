@@ -855,7 +855,10 @@ test("DefaultCompactionSettings", () => {
   const s = defaultCompactionSettings();
   assert(s.enabled);
   assertEquals(s.reserveTokens, 16384);
-  assertEquals(s.keepRecentTokens, 20000);
+  assertEquals(s.keepRecentTokens, 0);
+  assertEquals(s.threshold, 0.65);
+  assertEquals(s.targetRatio, 0.35);
+  assertEquals(s.template, "auto");
 });
 
 test("ShouldCompactExact", () => {

@@ -28,6 +28,11 @@ import {
   WEB_TOOLS_PLUGIN_ID,
 } from "../../web/plugin.ts";
 import { SKILLS_PLUGIN_ID } from "../../skills/plugin.ts";
+import {
+  COMPACTION_PLUGIN_ID,
+  COMPACTION_PLUGIN,
+} from "../../context/compaction_plugin.ts";
+import { BUILTIN_COMPACTION_CONTRIBUTION } from "../../context/compaction_contribution.ts";
 import { createSkillRefContribution } from "../../tools/skill_ref.ts";
 import { createRegistry } from "../../tools/tool.ts";
 import {
@@ -254,5 +259,36 @@ test("web tools follow the webSearch enabled setting", () => {
   assertEquals(
     createWebToolsContribution(defaultSettings()).id,
     WEB_TOOLS_PLUGIN_ID,
+  );
+});
+
+test("compaction is one default-enabled built-in plugin", () => {
+  const rows = builtinPlugins(defaultSettings());
+  const compaction = rows.find((row) => row.id === COMPACTION_PLUGIN_ID);
+  assert(compaction !== undefined, "compaction must be one built-in plugin");
+  assertEquals(compaction?.contributes, ["compaction"]);
+  assertEquals(compaction?.enabled, true);
+  assertEquals(compaction?.reason, COMPACTION_PLUGIN.reason);
+
+  const disabled = defaultSettings();
+  disabled.compaction = { ...disabled.compaction!, enabled: false };
+  assertEquals(
+    builtinPlugins(disabled).find((row) => row.id === COMPACTION_PLUGIN_ID)
+      ?.enabled,
+    false,
+  );
+
+  const resolved = BUILTIN_COMPACTION_CONTRIBUTION.resolve(defaultSettings());
+  assertEquals(resolved.enabled, true);
+  assertEquals(resolved.threshold, 0.65);
+  assertEquals(resolved.targetRatio, 0.35);
+  assertEquals(resolved.template, "auto");
+  assertEquals(
+    BUILTIN_COMPACTION_CONTRIBUTION.resolve(undefined).enabled,
+    true,
+  );
+  assertEquals(
+    BUILTIN_COMPACTION_CONTRIBUTION.resolve(disabled).enabled,
+    false,
   );
 });

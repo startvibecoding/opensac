@@ -16,6 +16,8 @@ export * from "./agent_approval.ts";
 export * from "./agent_context.ts";
 export * from "./agent_support.ts";
 export * from "./compaction.ts";
+export * from "./compaction_checkpoint.ts";
+export * from "./isolated_turn.ts";
 export * from "./eventloop.ts";
 export * from "./followup.ts";
 export * from "./iteration_budget.ts";

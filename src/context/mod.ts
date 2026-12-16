@@ -12,6 +12,7 @@ export {
 } from "./context.ts";
 export {
   compact,
+  type CompactionPlan,
   type CompactionResult,
   type CompactionSettings,
   type CompactOptions,
@@ -19,6 +20,7 @@ export {
   compactWithOptions,
   type CompressionTemplate,
   compressLargeToolResults,
+  completeBoundaries,
   type CutPointResult,
   defaultCompactionSettings,
   defaultLargeToolResultTokens,
@@ -33,11 +35,20 @@ export {
   hasCompactableMessages,
   maxParallelToolCompactions,
   normalizeCompactionSettings,
+  planCompaction,
+  recentBudget,
   resolveCompressionTemplate,
+  scenarioTemplate,
+  detectScenario,
   serializeConversation,
   summarizeToolResult,
   summarizeToolResultOnce,
 } from "./compaction.ts";
+export {
+  CompactionReader,
+  CompactionReadingBudgetError,
+  estimateMessagesForReader,
+} from "./compaction_reader.ts";
 export { deepSeekTokenCount } from "./deepseek_tokenizer.ts";
 export {
   estimateGuardTokens,

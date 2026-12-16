@@ -497,6 +497,8 @@ export const catalogs: Record<Language, Record<MessageID, string>> = {
     "settings.field.image_generation_token": "Image Generation Token",
     "settings.field.image_generation_model": "Image Generation Model",
     "settings.field.extra_files": "Extra Files",
+    "settings.field.threshold": "Compaction Threshold",
+    "settings.field.target_ratio": "Compaction Target Ratio",
     "settings.field.reserve_tokens": "Reserve Tokens",
     "settings.field.keep_recent_tokens": "Keep Recent Tokens",
     "settings.field.tokenizer": "Tokenizer",
@@ -548,6 +550,10 @@ export const catalogs: Record<Language, Record<MessageID, string>> = {
       "Enter refresh interval seconds (0 = event-driven):",
     "settings.prompt.timeout_ms": "Enter timeout in milliseconds:",
     "settings.prompt.status_line_fallback": "Enter status line fallback:",
+    "settings.prompt.threshold":
+      "Enter auto-compaction threshold (0-1, default 0.65):",
+    "settings.prompt.target_ratio":
+      "Enter target context ratio after compaction (0-1, default 0.35):",
     "settings.prompt.reserve_tokens": "Enter reserve tokens:",
     "settings.prompt.keep_recent_tokens": "Enter keep recent tokens:",
     "settings.prompt.tokenizer": "Enter tokenizer (empty = auto):",
@@ -566,6 +572,7 @@ export const catalogs: Record<Language, Record<MessageID, string>> = {
     "settings.prompt.approval_prefixes":
       "Enter one command prefix per line. Trailing spaces are significant:",
     "settings.error.non_negative_integer": "Invalid non-negative integer",
+    "settings.error.ratio_range": "Enter a ratio greater than 0 and at most 1",
     "settings.runtime_reload_note":
       "Note: /reload may be needed for this setting to fully affect existing tools or sessions.",
     "settings.language": "TUI Language",
@@ -1330,6 +1337,8 @@ export const catalogs: Record<Language, Record<MessageID, string>> = {
     "settings.field.image_generation_token": "图片生成 Token",
     "settings.field.image_generation_model": "图片生成模型",
     "settings.field.extra_files": "额外文件",
+    "settings.field.threshold": "压缩触发阈值",
+    "settings.field.target_ratio": "压缩目标占比",
     "settings.field.reserve_tokens": "预留 Token",
     "settings.field.keep_recent_tokens": "保留最近 Token",
     "settings.field.tokenizer": "Tokenizer",
@@ -1378,6 +1387,9 @@ export const catalogs: Record<Language, Record<MessageID, string>> = {
     "settings.prompt.refresh_interval": "输入刷新间隔秒数（0 = 事件驱动）：",
     "settings.prompt.timeout_ms": "输入超时毫秒数：",
     "settings.prompt.status_line_fallback": "输入状态栏回退方式：",
+    "settings.prompt.threshold": "输入自动压缩触发阈值（0-1，默认 0.65）：",
+    "settings.prompt.target_ratio":
+      "输入压缩后目标上下文占比（0-1，默认 0.35）：",
     "settings.prompt.reserve_tokens": "输入预留 Token：",
     "settings.prompt.keep_recent_tokens": "输入保留最近 Token 数：",
     "settings.prompt.tokenizer": "输入 Tokenizer（留空 = 自动）：",
@@ -1395,6 +1407,7 @@ export const catalogs: Record<Language, Record<MessageID, string>> = {
     "settings.prompt.approval_prefixes":
       "每行输入一个命令前缀。尾随空格具有实际意义：",
     "settings.error.non_negative_integer": "无效的非负整数",
+    "settings.error.ratio_range": "请输入大于 0 且不超过 1 的比例",
     "settings.runtime_reload_note":
       "注意：可能需要执行 /reload，此设置才能完全影响已有工具或会话。",
     "settings.language": "TUI 语言",
