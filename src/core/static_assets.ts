@@ -17,7 +17,11 @@ import { runtime as nodeRuntime } from "../platform/runtime.ts";
 
 /** Resolves one request pathname to a response, or undefined when unhandled. */
 export interface CoreStaticAssetHandler {
-  resolve(pathname: string): Promise<Response | undefined>;
+  /**
+   * `request` is supplied by the Core HTTP transport so the SPA fallback can
+   * distinguish a browser document navigation from a fetch/XHR/probe request.
+   */
+  resolve(pathname: string, request?: Request): Promise<Response | undefined>;
 }
 
 /** Options for {@link createStaticAssetHandler}. */
@@ -83,7 +87,10 @@ export function createStaticAssetHandler(
   };
 
   return {
-    async resolve(pathname: string): Promise<Response | undefined> {
+    async resolve(
+      pathname: string,
+      request?: Request,
+    ): Promise<Response | undefined> {
       const relative = safeRelativePath(pathname);
       if (relative === undefined) return notFound();
       // The entry document is never cached: it references fingerprinted assets,
@@ -97,8 +104,10 @@ export function createStaticAssetHandler(
       if (file !== undefined) {
         return assetResponse(relative, file, immutable);
       }
-      if (!hasExtension(relative)) {
-        // Client-side route: the SPA entry owns it.
+      if (!hasExtension(relative) && wantsSpaDocument(request)) {
+        // Client-side route: the SPA entry owns it. Fetch/XHR/plugin API
+        // requests (fetch metadata or JSON Accept) must not receive HTML, or
+        // `response.json()` fails with "Unexpected token '<'".
         const html = await readIndex();
         if (html !== undefined) return htmlResponse(html, "no-store");
       }
@@ -130,6 +139,28 @@ function rejectTraversal(value: string): string | undefined {
     if (segment === "..") return undefined;
   }
   return value;
+}
+
+/**
+ * Reports whether this request is a browser document navigation that may fall
+ * back to the SPA entry. A missing request keeps the historical fallback for
+ * direct handler callers/tests; browsers send `Sec-Fetch-*` metadata that
+ * identifies fetch/XHR requests.
+ */
+function wantsSpaDocument(request: Request | undefined): boolean {
+  if (request === undefined) return true;
+  if (request.method !== "GET" && request.method !== "HEAD") return false;
+  const dest = (request.headers.get("sec-fetch-dest") ?? "").toLowerCase();
+  if (dest !== "") {
+    return dest === "document" || dest === "iframe" || dest === "frame";
+  }
+  const accept = (request.headers.get("accept") ?? "").toLowerCase();
+  if (accept.includes("text/html")) return true;
+  if (accept.includes("application/json")) return false;
+  // Older clients, Node fetch, and curl may omit fetch metadata; preserve the
+  // historical SPA fallback unless the request explicitly identifies as a
+  // browser fetch (`Sec-Fetch-Dest: empty`) or asks for JSON.
+  return true;
 }
 
 function hasExtension(path: string): boolean {

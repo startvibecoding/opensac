@@ -22,7 +22,28 @@ import { Button } from "../../vendored/primitives/Button.tsx";
 import { DisclosureRow } from "../../vendored/primitives/DisclosureRow.tsx";
 import { StateDot } from "../../vendored/primitives/StateDot.tsx";
 import { TextShimmer } from "../../vendored/primitives/TextShimmer.tsx";
+import {
+  TerminalBlock,
+  type TerminalBlockLabels,
+} from "../../vendored/primitives/TerminalBlock.tsx";
+import {
+  ReadBlock,
+  type ReadBlockLabels,
+} from "../../vendored/primitives/ReadBlock.tsx";
+import {
+  SearchBlock,
+  type SearchBlockLabels,
+} from "../../vendored/primitives/SearchBlock.tsx";
+import {
+  DiffBlock,
+  type DiffBlockLabels,
+} from "../../vendored/primitives/DiffBlock.tsx";
+import {
+  WebBlock,
+  type WebBlockLabels,
+} from "../../vendored/primitives/WebBlock.tsx";
 import { MarkdownText } from "../../vendored/primitives/markdown/MarkdownText.tsx";
+import { ImagePreview } from "../../vendored/primitives/ImagePreview.tsx";
 import {
   IconChevronDownOutlineRegular,
   IconCompactOutlineRegular,
@@ -41,9 +62,21 @@ import convCss from "../../vendored/screens/conversation/ConversationRoot.module
 import heroCss from "../../vendored/screens/conversation/HeroShell.module.css";
 import queueCss from "../../vendored/screens/conversation/QueueDock.module.css";
 import { Composer } from "./composer.tsx";
+import { WorkspacePicker } from "./workspace_picker.tsx";
+import type { CoreWorkspaceListing } from "../core-client.ts";
+import { DshSlot, useDshSlotEntries } from "./dsh_slots.tsx";
+import type { DshPluginRuntime } from "../dsh-plugin-runtime.ts";
 import type { ConversationStore } from "../store.ts";
 import type { PendingDecision, TranscriptRow } from "../transcript.ts";
 import { toolSummary } from "../tool_display.ts";
+import {
+  bashCard,
+  diffCard,
+  readCard,
+  searchCard,
+  toolImages,
+  webCard,
+} from "../tool_cards.ts";
 
 /** The markdown chrome the renderer bakes into its elements (identity-stable). */
 const MARKDOWN_LABELS = {
@@ -59,19 +92,135 @@ const MARKDOWN_LABELS = {
   footnotes: "Footnotes",
 } as const;
 
+const TERMINAL_LABELS: TerminalBlockLabels = {
+  commandLine: (line) => `command line ${String(line)}`,
+  signal: (signal) => signal,
+  exitCode: (code) => `exit ${String(code)}`,
+  noExitCode: "no exit code",
+  running: "running",
+  failed: "failed",
+  done: "done",
+  copy: "Copy",
+  copied: "Copied",
+  noOutput: "No output",
+  collapseAria: "Collapse output",
+  collapse: "Collapse",
+  expandAria: (hidden) => `Show ${String(hidden)} hidden lines`,
+  expand: (hidden) => `Show ${String(hidden)} more lines`,
+};
+
+const READ_LABELS: ReadBlockLabels = {
+  codeLabel: "Code",
+  wrapLabel: "Wrap",
+  unwrapLabel: "No wrap",
+  window: (shown, total) =>
+    `Showing ${String(shown)} of ${String(total)} lines`,
+  copy: "Copy",
+  copied: "Copied",
+  collapseAria: "Collapse file",
+  expandAria: (hidden) => `Show ${String(hidden)} hidden lines`,
+  collapse: "Collapse",
+  expand: (hidden) => `Show ${String(hidden)} more lines`,
+};
+
+const SEARCH_LABELS: SearchBlockLabels = {
+  pathsSummary: (shown, total, truncated) =>
+    truncated
+      ? `Showing ${String(shown)} / ${String(total)} paths`
+      : `${String(shown)} paths`,
+  matchesSummary: (shown, total, files, truncated) =>
+    truncated
+      ? `Showing ${String(shown)} / ${String(total)} matches · ${String(files)} files`
+      : `${String(shown)} matches · ${String(files)} files`,
+  copy: "Copy",
+  copied: "Copied",
+  noResults: "No results",
+  collapseAria: "Collapse results",
+  expandAria: (hidden) => `Show ${String(hidden)} hidden rows`,
+  collapse: "Collapse",
+  expand: (hidden) => `Show ${String(hidden)} more rows`,
+};
+
+const WEB_LABELS: WebBlockLabels = {
+  noResults: "No results",
+  sourcesTruncated: "Sources truncated",
+  http: "HTTP",
+  contentTruncated: "Content truncated",
+  markdown: MARKDOWN_LABELS,
+};
+
+const DIFF_LABELS: DiffBlockLabels = {
+  codeLabel: "Diff",
+  wrapLabel: "Wrap",
+  unwrapLabel: "No wrap",
+  copy: "Copy",
+  copied: "Copied",
+  collapseAria: "Collapse diff",
+  expandAria: (hidden) => `Show ${String(hidden)} hidden lines`,
+  collapse: "Collapse",
+  expand: (hidden) => `Show ${String(hidden)} more lines`,
+};
+
 /** Props for the conversation screen. */
 export interface ConversationScreenProps {
   store: ConversationStore;
   /** The work directory the session was opened for. */
   workDir: string;
+  /** DSH WebUI client plugin runtime for conversation views. */
+  webuiPlugins?: DshPluginRuntime;
+  /** Opens the Core host's native OS directory chooser. */
+  pickWorkspace?: () => Promise<string | null>;
+  /** Lists host directories for the in-app fallback picker. */
+  browseWorkspace?: (path?: string) => Promise<CoreWorkspaceListing>;
+  /** Applies a new working directory and starts a new session there. */
+  onChangeWorkDir?: (path: string) => void | Promise<void>;
 }
 
 /** Renders one conversation in dsh's skeleton. */
 export function ConversationScreen({
   store,
   workDir,
+  webuiPlugins,
+  pickWorkspace,
+  browseWorkspace,
+  onChangeWorkDir,
 }: ConversationScreenProps): React.ReactNode {
   const state = useSync(store);
+  const [workspaceOpen, setWorkspaceOpen] = useState(false);
+  const [workspaceBusy, setWorkspaceBusy] = useState(false);
+  const [workspaceError, setWorkspaceError] = useState("");
+  const canPickWorkspace =
+    onChangeWorkDir !== undefined &&
+    (pickWorkspace !== undefined || browseWorkspace !== undefined);
+  const pickWorkspaceNow = async (): Promise<void> => {
+    if (workspaceBusy || !canPickWorkspace) return;
+    if (pickWorkspace === undefined) {
+      setWorkspaceError("");
+      setWorkspaceOpen(true);
+      return;
+    }
+    setWorkspaceBusy(true);
+    setWorkspaceError("");
+    try {
+      const chosen = await pickWorkspace();
+      if (chosen !== null && chosen.trim() !== "") {
+        await onChangeWorkDir?.(chosen.trim());
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setWorkspaceError(message);
+      if (browseWorkspace !== undefined) setWorkspaceOpen(true);
+    } finally {
+      setWorkspaceBusy(false);
+    }
+  };
+  const viewEntries = useDshSlotEntries(webuiPlugins, "conversation.view");
+  const [selectedView, setSelectedView] = useState("");
+  const activeView =
+    selectedView !== "" &&
+    viewEntries.some((entry) => entry.id === selectedView)
+      ? selectedView
+      : "";
   const scroller = useRef<HTMLDivElement>(null);
   const pending = state.decisions[0];
   // hero = the blank new-session state; active = anything with content.
@@ -124,7 +273,25 @@ export function ConversationScreen({
                 </span>
               </span>
             </nav>
-            <div className={convCss.headerActions} />
+            <div className={convCss.headerActions}>
+              {viewEntries.map((entry) => {
+                const id = entry.id ?? "";
+                if (id === "") return null;
+                const active = id === activeView;
+                return (
+                  <button
+                    key={`dsh-view:${entry.pluginId}:${entry.sequence}`}
+                    type="button"
+                    className="plugin-view-tab"
+                    data-active={active ? "true" : undefined}
+                    aria-pressed={active}
+                    onClick={() => setSelectedView(active ? "" : id)}
+                  >
+                    {viewLabel(entry.label) || id}
+                  </button>
+                );
+              })}
+            </div>
           </div>
           <div className={convCss.headerUtilities}>
             <span className={convCss.crumb}>{workspaceLabel(workDir)}</span>
@@ -143,11 +310,29 @@ export function ConversationScreen({
               <div className={chatCss.root}>
                 <div className={chatCss.scroll} ref={scroller}>
                   <div className={chatCss.column}>
-                    {state.transcript.rows.map((row) => (
-                      <div className={chatCss.flowItem} key={row.id}>
-                        <Row row={row} />
+                    {activeView !== "" ? (
+                      <div className="plugin-conversation-view">
+                        <DshSlot
+                          runtime={webuiPlugins}
+                          name="conversation.view"
+                          entryId={activeView}
+                          ownerProps={{
+                            sessionId: state.sessionId,
+                            workDir,
+                          }}
+                        />
                       </div>
-                    ))}
+                    ) : null}
+                    {activeView === "" &&
+                      state.transcript.rows.map((row) => (
+                        <div className={chatCss.flowItem} key={row.id}>
+                          <Row
+                            row={row}
+                            workDir={workDir}
+                            runtime={webuiPlugins}
+                          />
+                        </div>
+                      ))}
                     {state.error !== "" && (
                       <div className={chatCss.flowItem}>
                         <div className={messageCss.turnErrorRow} role="status">
@@ -196,7 +381,14 @@ export function ConversationScreen({
               )}
               {hero && (
                 <div className={convCss.heroWorkspaceRow}>
-                  <button type="button" className={heroCss.workspace} disabled>
+                  <button
+                    type="button"
+                    className={heroCss.workspace}
+                    disabled={!canPickWorkspace || workspaceBusy}
+                    aria-expanded={workspaceOpen}
+                    aria-label={`Workspace: ${workDir}. Change workspace`}
+                    onClick={() => void pickWorkspaceNow()}
+                  >
                     <IconFolderOpenRegular
                       size={16}
                       className={heroCss.folder}
@@ -245,6 +437,19 @@ export function ConversationScreen({
           </div>
         </div>
       </div>
+      {browseWorkspace !== undefined && onChangeWorkDir !== undefined && (
+        <WorkspacePicker
+          open={workspaceOpen}
+          currentPath={workDir}
+          externalError={workspaceError}
+          onClose={() => {
+            setWorkspaceOpen(false);
+            setWorkspaceError("");
+          }}
+          browse={browseWorkspace}
+          onChoose={onChangeWorkDir}
+        />
+      )}
     </main>
   );
 }
@@ -257,6 +462,19 @@ function useSync(
     (listener) => store.subscribe(listener),
     () => store.getState(),
   );
+}
+
+/** Resolves a dsh slot label (string or localization thunk). */
+function viewLabel(label: string | (() => string) | undefined): string {
+  if (typeof label === "string") return label;
+  if (typeof label === "function") {
+    try {
+      return String(label());
+    } catch {
+      return "";
+    }
+  }
+  return "";
 }
 
 /** The workspace label: the directory's basename, or the raw path. */
@@ -316,7 +534,15 @@ function QueueDock(props: { items: readonly string[] }): React.ReactNode {
 }
 
 /** Renders one transcript row in dsh's own chrome. */
-function Row({ row }: { row: TranscriptRow }): React.ReactNode {
+function Row({
+  row,
+  workDir,
+  runtime,
+}: {
+  row: TranscriptRow;
+  workDir: string;
+  runtime?: DshPluginRuntime;
+}): React.ReactNode {
   switch (row.kind) {
     case "user_text":
       return (
@@ -342,7 +568,7 @@ function Row({ row }: { row: TranscriptRow }): React.ReactNode {
       return <ReasoningRow row={row} />;
     case "tool_call":
     case "tool_result":
-      return <ToolRow row={row} />;
+      return <ToolRow row={row} workDir={workDir} runtime={runtime} />;
     case "plan":
       return (
         <div className={assistantCss.root}>
@@ -475,22 +701,61 @@ function ReasoningRow({ row }: { row: TranscriptRow }): React.ReactNode {
   );
 }
 
-/** One tool call row with its expanded IN/OUT card (dsh ToolRow). */
-function ToolRow({ row }: { row: TranscriptRow }): React.ReactNode {
+/** One tool call row with a structured card or the generic IN/OUT fallback. */
+function ToolRow({
+  row,
+  workDir,
+  runtime,
+}: {
+  row: TranscriptRow;
+  workDir: string;
+  runtime?: DshPluginRuntime;
+}): React.ReactNode {
   const [open, setOpen] = useState(false);
+  const toolViews = useDshSlotEntries(runtime, "tool.call.toolview");
+  const toolName = row.toolName ?? "";
+  const pluginView =
+    toolName !== "" && toolViews.some((entry) => entry.key === toolName);
+  if (pluginView) {
+    return (
+      <DshSlot
+        runtime={runtime}
+        name="tool.call.toolview"
+        slotKey={toolName}
+        ownerProps={{
+          callId: row.id,
+          toolName,
+          phase: row.streaming ? "running" : "result",
+          block: {
+            callId: row.id,
+            name: toolName,
+            args: row.toolArgs,
+            argsRaw: JSON.stringify(row.toolArgs ?? {}),
+            result: row.text,
+            isError: row.failed,
+            diff: row.detail?.["diff"],
+            images: row.detail?.["images"],
+          },
+          cwd: workDir,
+          row,
+        }}
+      />
+    );
+  }
   const state = row.streaming ? "running" : row.failed ? "error" : "ok";
   const summary = toolSummary(row);
   const args =
     row.toolArgs === undefined ? "" : JSON.stringify(row.toolArgs, null, 2);
+  const card = renderToolCard(row);
   return (
-    <div className={toolCss.root} data-variant="call" data-tool={row.toolName}>
+    <div className={toolCss.root} data-variant="call" data-tool={toolName}>
       <DisclosureRow
         icon={
           <StateDot
             state={row.streaming ? "ongoing" : row.failed ? "error" : "done"}
           />
         }
-        title={row.toolName ?? "tool"}
+        title={toolName || "tool"}
         running={row.streaming}
         open={open}
         expandable
@@ -517,33 +782,136 @@ function ToolRow({ row }: { row: TranscriptRow }): React.ReactNode {
       >
         {open && (
           <div className={toolCss.bodyWrap}>
-            <div className={toolCss.ioCard}>
-              {args !== "" && (
-                <div className={toolCss.ioSection}>
-                  <span className={toolCss.ioLabel}>IN</span>
-                  <span className={toolCss.ioText}>{args}</span>
-                </div>
-              )}
-              {args !== "" && row.text !== "" && (
-                <span className={toolCss.ioDivider} aria-hidden="true" />
-              )}
-              {row.text !== "" && (
-                <div className={toolCss.ioSection}>
-                  <span className={toolCss.ioLabel}>OUT</span>
-                  <span
-                    className={toolCss.ioText}
-                    data-error={row.failed || undefined}
-                  >
-                    {row.text}
-                  </span>
-                </div>
-              )}
-            </div>
+            {toolImages(row).length > 0 && (
+              <div className="tool-images">
+                {toolImages(row).map((image, index) => (
+                  <ImagePreview
+                    key={`${row.id}-image-${String(index)}`}
+                    src={`data:${image.mimeType};base64,${image.data}`}
+                    alt={`Tool image ${String(index + 1)}`}
+                    loadingLabel="Loading image…"
+                    failedLabel="Image failed to load"
+                  />
+                ))}
+              </div>
+            )}
+            {card !== null ? (
+              card
+            ) : (
+              <div className={toolCss.ioCard}>
+                {args !== "" && (
+                  <div className={toolCss.ioSection}>
+                    <span className={toolCss.ioLabel}>IN</span>
+                    <span className={toolCss.ioText}>{args}</span>
+                  </div>
+                )}
+                {args !== "" && row.text !== "" && (
+                  <span className={toolCss.ioDivider} aria-hidden="true" />
+                )}
+                {row.text !== "" && (
+                  <div className={toolCss.ioSection}>
+                    <span className={toolCss.ioLabel}>OUT</span>
+                    <span
+                      className={toolCss.ioText}
+                      data-error={row.failed || undefined}
+                    >
+                      {row.text}
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         )}
       </DisclosureRow>
     </div>
   );
+}
+
+/** Renders one structured tool card when the tool output supports it. */
+function renderToolCard(row: TranscriptRow): React.ReactNode | null {
+  const tool = (row.toolName ?? "").toLowerCase();
+  if (tool === "bash") {
+    const card = bashCard(row);
+    if (card !== undefined) {
+      return (
+        <TerminalBlock
+          command={card.command}
+          cwd={card.cwd === "" ? undefined : card.cwd}
+          output={card.output}
+          exitCode={card.exitCode}
+          running={card.running}
+          background={card.background}
+          runStateDot={false}
+          labels={TERMINAL_LABELS}
+        />
+      );
+    }
+  }
+  if (tool === "read") {
+    const card = readCard(row);
+    if (card !== undefined) {
+      return (
+        <ReadBlock
+          label={card.label}
+          lines={card.lines}
+          totalLines={card.totalLines}
+          lang={card.lang}
+          labels={READ_LABELS}
+        />
+      );
+    }
+  }
+  if (tool === "grep" || tool === "find") {
+    const card = searchCard(row);
+    if (card !== undefined) {
+      return (
+        <SearchBlock
+          {...(card.kind === "matches"
+            ? { kind: "matches" as const, files: card.files }
+            : { kind: "paths" as const, paths: card.paths })}
+          truncated={card.truncated}
+          total={card.total}
+          labels={SEARCH_LABELS}
+        />
+      );
+    }
+  }
+  const web = webCard(row);
+  if (web !== undefined) {
+    if (web.kind === "search") {
+      return (
+        <WebBlock
+          kind="search"
+          {...(web.answer === undefined ? {} : { answer: web.answer })}
+          sources={web.sources}
+          truncated={web.truncated}
+          labels={WEB_LABELS}
+        />
+      );
+    }
+    return (
+      <div>
+        <WebBlock
+          kind="fetch"
+          url={web.url}
+          statusCode={web.statusCode}
+          truncated={web.truncated}
+          labels={WEB_LABELS}
+        />
+        {web.bodyMarkdown !== "" && (
+          <div className="web-fetch-body">
+            <MarkdownText text={web.bodyMarkdown} labels={MARKDOWN_LABELS} />
+          </div>
+        )}
+      </div>
+    );
+  }
+  const diff = diffCard(row);
+  if (diff !== undefined) {
+    return <DiffBlock diffs={diff.diffs} labels={DIFF_LABELS} />;
+  }
+  return null;
 }
 
 /** The first line of an arbitrary text. */

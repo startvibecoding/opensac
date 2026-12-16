@@ -109,6 +109,15 @@ export interface CoreSessionListEntry {
   preview: string;
 }
 
+/** One directory listing for the WebUI workspace picker. */
+export interface CoreWorkspaceListing {
+  path: string;
+  name: string;
+  parent: string | null;
+  home: string | null;
+  directories: Array<{ name: string; path: string }>;
+}
+
 /** One turn of a session's durable conversation (`session.transcript`). */
 export interface CoreTranscriptMessage {
   role: "user" | "assistant";
@@ -126,6 +135,16 @@ export interface CoreProviderCatalogEntry {
   models: Array<{ id: string; name: string }>;
 }
 
+/** DSH WebUI client-half metadata as `manage.plugins.list` projects it. */
+export interface CorePluginWebuiClient {
+  declared: boolean;
+  platform: string;
+  available: boolean;
+  inject: string[];
+  external: string[];
+  reason: string;
+}
+
 /** One plugin package as `manage.plugins.list` projects it. */
 export interface CorePluginEntry {
   id: string;
@@ -138,6 +157,15 @@ export interface CorePluginEntry {
   enabled: boolean;
   loaded: boolean;
   reason: string;
+  webuiClient?: CorePluginWebuiClient;
+}
+
+/** One DSH WebUI client bundle read back from the Core. */
+export interface CoreWebuiPluginBundle {
+  id: string;
+  packageName: string;
+  code: string;
+  bytes: number;
 }
 
 /** One registered appearance theme as `manage.appearance.list` projects it. */
@@ -366,8 +394,29 @@ export class CoreClient {
   }
 
   /** Binds one persisted session as the resident Core session. */
-  async openSession(sessionId: string): Promise<void> {
-    await this.call("session.open", { sessionId });
+  async openSession(sessionId: string, workDir?: string): Promise<void> {
+    await this.call("session.open", {
+      sessionId,
+      ...(workDir === undefined || workDir === "" ? {} : { workDir }),
+    });
+  }
+
+  /** Browses one host directory (empty path starts at the Core cwd). */
+  async browseWorkspace(path?: string): Promise<CoreWorkspaceListing> {
+    return await this.call<CoreWorkspaceListing>("manage.workspace.browse", {
+      ...(path === undefined || path === "" ? {} : { path }),
+    });
+  }
+
+  /** Opens the Core host's native OS directory chooser; null on cancel. */
+  async pickWorkspace(): Promise<string | null> {
+    const result = await this.call<{ path: string | null }>(
+      "manage.workspace.pick",
+      {},
+    );
+    return typeof result.path === "string" && result.path !== ""
+      ? result.path
+      : null;
   }
 
   /** Lists the persisted sessions of one working directory. */
@@ -390,6 +439,17 @@ export class CoreClient {
       sessionId,
     });
     return asArray<CoreTranscriptMessage>(result);
+  }
+
+  /** Forks one persisted session into a child branch owned by the Core. */
+  async forkSession(
+    sessionId: string,
+    titleMode?: string,
+  ): Promise<{ sessionId: string }> {
+    return await this.call<{ sessionId: string }>("session.fork", {
+      sessionId,
+      ...(titleMode === undefined || titleMode === "" ? {} : { titleMode }),
+    });
   }
 
   /** Reads the effective settings document for one working directory. */
@@ -466,6 +526,18 @@ export class CoreClient {
     return await this.call<CoreAppearanceResource>(
       "manage.appearance.resource",
       { themeId, resource },
+    );
+  }
+
+  /**
+   * Reads one trusted, enabled DSH WebUI client bundle for the browser
+   * module loader. The Core validates trust and containment; the browser still
+   * receives code, never a filesystem path.
+   */
+  async pluginBundle(id: string): Promise<CoreWebuiPluginBundle> {
+    return await this.call<CoreWebuiPluginBundle>(
+      "manage.webui.plugin.bundle",
+      { id },
     );
   }
 

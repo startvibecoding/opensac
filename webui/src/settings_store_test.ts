@@ -316,3 +316,28 @@ test("an unavailable appearance projection leaves the document readable", async 
   assertEquals(store.getState().appearance.themes, []);
   assertEquals(store.getState().error, "");
 });
+
+test("enabling web search preserves the existing webSearch block", async () => {
+  const transport = new FakeSettingsTransport();
+  transport.document = {
+    webSearch: { enabled: false, provider: "deepseek-openai", model: "x" },
+  };
+  const store = new SettingsStore({ transport, workDir: "/work" });
+  await store.load();
+  await store.setWebSearchEnabled(true);
+  assertEquals(transport.patches, [
+    {
+      webSearch: {
+        enabled: true,
+        provider: "deepseek-openai",
+        model: "x",
+      },
+    },
+  ]);
+  assertEquals(
+    (store.getState().document["webSearch"] as Record<string, unknown>)[
+      "enabled"
+    ],
+    true,
+  );
+});

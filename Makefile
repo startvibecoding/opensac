@@ -30,7 +30,7 @@ NODE_SCOPE ?=
 VERSION := $(shell $(NODE) scripts/version.ts 2>/dev/null)
 
 .PHONY: help node-build node-pack node-verify node-publish node-publish-pre \
-        node-publish-github webui-bundle install run test test-arch test-all \
+        node-publish-github webui-bundle install run run-web test test-arch test-all \
         check lint fmt check-fmt fuzz version clean clean-all docker-build
 
 help:
@@ -48,6 +48,7 @@ help:
 	@echo "Development targets:"
 	@echo "  install          Build the Node package and install the CLI globally"
 	@echo "  run              Start the TUI from source"
+	@echo "  run-web          Start the WebUI from source (Core + WebUI on one origin)"
 	@echo "  test             Run the test suite"
 	@echo "  test-arch        Run the architecture guard tests"
 	@echo "  test-all         Run the test suite and the architecture guards"
@@ -123,6 +124,9 @@ install:
 
 run:
 	$(NPM) start
+
+run-web:
+	$(NPM) start -- web
 
 test:
 	$(NPM) test

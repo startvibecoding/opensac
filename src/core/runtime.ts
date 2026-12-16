@@ -76,6 +76,22 @@ export interface CoreSkillView {
  * compiled-in capability has nothing to load; its `loaded` mirrors `enabled`, so
  * a disabled built-in is never claimed as running.
  */
+/** DSH WebUI client-half metadata projected for the plugin inventory. */
+export interface CorePluginWebuiClientView {
+  /** Whether package.json declares `dsh.client`. */
+  declared: boolean;
+  /** Declared client platform (`web` is the supported WebUI platform). */
+  platform: string;
+  /** Whether an in-package `exports["./client"]` bundle is available. */
+  available: boolean;
+  /** Informational client package edges from `dsh.client.inject`. */
+  inject: string[];
+  /** Additional baseline module-table requests from `dsh.client.external`. */
+  external: string[];
+  /** Compatibility reason when the client half is unavailable; empty when usable. */
+  reason: string;
+}
+
 export interface CorePluginView {
   /** The manifest id, which is the trust key. */
   id: string;
@@ -96,6 +112,8 @@ export interface CorePluginView {
   loaded: boolean;
   /** Why the package was skipped or rejected; empty when healthy. */
   reason: string;
+  /** DSH WebUI client-half compatibility metadata; absent for non-client packages. */
+  webuiClient?: CorePluginWebuiClientView;
 }
 
 /** Capability discovery metadata keyed by capability name. */

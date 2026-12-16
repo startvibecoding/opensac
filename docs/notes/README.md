@@ -48,3 +48,6 @@
 | `cordis-dsh-ecosystem.md` | Cordis 对齐 | 切换到 `@deepseek-ai/cordis@4.2`，支持 dsh 标准 Cordis 插件包（`dsh.bundle.patch`/`apply`/`inject`/`Config`），内置插件改为标准 Cordis 模块并挂到同一 PluginHost |
 | `cordis-appearance-plugins.md` | 外观插件 | WebUI 外观契约与 `opensacAppearance` Cordis 服务、Core `manage.appearance.*` 投影/资源、稀疏 `settings.json` 选择、dsh 声明式主题适配与 dshmarket 未完成边界 |
 | `dshmarket-catalog.md` | dshmarket | 只读目录发现层：`plugins.json` 解析/搜索/缓存、可选 URL/本地来源、Core `manage.dshmarket.*`、CLI `plugin search`，安装仍转发现有 `installPluginPackage` |
+| `webui-dsh-plugins.md` | WebUI 兼容 | dsh `dsh.client` 包发现与受控 bundle 读取、浏览器 Cordis + lazy-CJS 模块表、slot 服务接线、插件状态投影；附带会话搜索与 fork |
+| `web-tools.md` | 内置插件 | `web_search` / `web_fetch`：Web provider seam、HTTP fetch、DeepSeek 原生搜索、设置与 WebUI 卡片 |
+| `webui-workspace-picker.md` | WebUI 功能 | 新建会话 workspace picker：Core `manage.workspace.browse` 目录投影、hero 工作区按钮、切换 workspace 的会话/侧栏/设置联动 |

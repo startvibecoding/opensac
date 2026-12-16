@@ -14,6 +14,7 @@ import * as coreToolsPlugin from "../../tools/core_tools_plugin.ts";
 import * as planPlugin from "../../tools/plan.ts";
 import * as browserPlugin from "../../browser/plugin.ts";
 import * as imageGenerationPlugin from "../../tools/image_generation.ts";
+import * as webToolsPlugin from "../../web/plugin.ts";
 import * as artifactPlugin from "../artifact_plugin.ts";
 import * as cronPlugin from "../../cron/plugin.ts";
 import * as skillsPlugin from "../../skills/plugin.ts";
@@ -33,6 +34,7 @@ export const BUILTIN_CORDIS_COMPONENTS: readonly BuiltinCordisComponent[] = [
   },
   { id: coreToolsPlugin.name, component: coreToolsPlugin as unknown as Plugin },
   { id: planPlugin.name, component: planPlugin as unknown as Plugin },
+  { id: webToolsPlugin.name, component: webToolsPlugin as unknown as Plugin },
   { id: browserPlugin.name, component: browserPlugin as unknown as Plugin },
   {
     id: imageGenerationPlugin.name,

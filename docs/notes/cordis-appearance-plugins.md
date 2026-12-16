@@ -38,7 +38,7 @@ OpenSAC 已能装载标准 dsh Cordis 插件包，但 dshmarket 的外观/主题
 
 - `src/agentruntime/plugin/dsh_appearance.ts` 只识别显式声明的 `dsh.appearance` / `dsh.themes` / `dsh.theme` 字段，读取包内 JSON 文件或内联对象；格式为真实 dsh 生态导出的 `dsh-theme` v1（`format`、`version: 1`、`id`、`name`、`colorScheme`、`tokens`，并可扩展 `wallpaper` 路径）。
 - 转换规则：`--dsw-*` → `--osaw-*`、`--dsh-*` → `--osa-*`；未知 token 名直接拒绝而不是静默忽略；主题 id 以插件 id 为前缀避免跨包冲突；`colorScheme` 映射为 `light`/`dark` 模式；`compatibility` 记录来源与格式。
-- 对检测为外观插件但**没有声明式主题**的包（`dsh.client.inject` 含 `@deepseek-ai/dsh-client-ui-theme`、peer/dependency 依赖该包，或带 theme/wallpaper/appearance 等关键字），在导入前直接 `rejected`，原因以 `incompatible DSH appearance plugin:` 开头；不会伪装成 active，也不会执行其客户端脚本。
+- 对检测为外观插件但**没有声明式主题**且**没有可用 WebUI 客户端 bundle**的包（带 theme/wallpaper/appearance 等关键字；仅注入 `@deepseek-ai/dsh-client-ui-theme` 不再足以判为外观插件），在导入前直接 `rejected`，原因以 `incompatible DSH appearance plugin:` 开头；带可用 `exports["./client"]` 的包交给 WebUI 客户端插件宿主加载，不再在此拒绝。不会伪装成 active，也不在 Core 进程执行客户端脚本。
 - 若包同时提供声明式主题和客户端半部，声明式主题可用，`compatibility.unsupported` 明确记录未导入的 DSH 客户端服务/脚本。
 
 ### 5. WebUI 应用

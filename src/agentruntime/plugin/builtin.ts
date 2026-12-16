@@ -35,6 +35,8 @@ import { CRON_PLUGIN } from "../../cron/plugin.ts";
 import { CONTEXT_FILES_PLUGIN } from "../../contextfiles/plugin.ts";
 import { ARTIFACT_PLUGIN } from "../artifact_plugin.ts";
 import { IMAGE_GENERATION_PLUGIN } from "../../tools/image_generation.ts";
+import { WEB_TOOLS_PLUGIN } from "../../web/plugin.ts";
+import { isWebSearchEnabled } from "../../config/settings.ts";
 import { PLAN_PLUGIN } from "../../tools/plan.ts";
 import { CORE_TOOLS_PLUGIN_ID } from "../../tools/core_tools_plugin.ts";
 import { SKILLS_PLUGIN } from "../../skills/plugin.ts";
@@ -139,6 +141,12 @@ export function builtinPlugins(
       // it off and a client may turn it on per session.
       enabled: capability("browser", false),
       reason: BROWSER_PLUGIN.reason,
+    },
+    {
+      id: WEB_TOOLS_PLUGIN.id,
+      contributes: [...WEB_TOOLS_PLUGIN.contributes],
+      enabled: settings !== undefined && isWebSearchEnabled(settings),
+      reason: WEB_TOOLS_PLUGIN.reason,
     },
     {
       id: IMAGE_GENERATION_PLUGIN.id,

@@ -29,7 +29,7 @@ async function testPng(width: number, height: number): Promise<Uint8Array> {
       img.bitmap[i + 3] = 255;
     }
   }
-  return await img.encode();
+  return await img.encodePNG();
 }
 
 test("built-in browser skill is discoverable", () => {

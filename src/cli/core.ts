@@ -249,6 +249,9 @@ function createLazyProductionRuntimeHost(
   settings: Settings,
   eventSink: (event: import("../core/runtime.ts").CoreRuntimeEvent) => void,
   reverseRequest: import("../core/runtime.ts").CoreReverseRequest,
+  onPluginHostProvider?: (
+    provider: ReturnType<typeof createPluginHostProvider>,
+  ) => void,
 ): CoreRuntimeHost {
   let hostPromise: Promise<CoreRuntimeHost> | undefined;
   let runtimeHost: CoreRuntimeHost | undefined;
@@ -258,6 +261,7 @@ function createLazyProductionRuntimeHost(
     workDir: nodeRuntime.cwd(),
     settings,
   });
+  onPluginHostProvider?.(pluginHostProvider);
   const appearanceController = createAppearanceController({
     settings,
     pluginHost: pluginHostProvider,
@@ -681,6 +685,8 @@ export async function startCoreCommand(
   try {
     throwIfAborted(signal);
     const events = new CoreEventStream();
+    let pluginHostProviderForWeb:
+      ReturnType<typeof createPluginHostProvider> | undefined;
     const serverOptions: CoreServerOptions = {
       config: resolvedConfig,
       version,
@@ -690,10 +696,28 @@ export async function startCoreCommand(
       ...(options.staticAssets === undefined
         ? {}
         : { staticAssets: options.staticAssets }),
+      webRoutes: async (request) => {
+        const provider = pluginHostProviderForWeb;
+        if (provider === undefined) return false;
+        let host: Awaited<ReturnType<typeof provider.get>>;
+        try {
+          host = await provider.get();
+        } catch {
+          return false;
+        }
+        const webServer = host.service<{
+          handleRequest?: (request: Request) => Promise<boolean>;
+        }>("webServer");
+        if (typeof webServer?.handleRequest !== "function") return false;
+        return await webServer.handleRequest(request);
+      },
       runtime: createLazyProductionRuntimeHost(
         settings,
         (event) => events.publish(event),
         (id, method, params) => events.request(id, method, params),
+        (provider) => {
+          pluginHostProviderForWeb = provider;
+        },
       ),
     };
 

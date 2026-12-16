@@ -490,6 +490,7 @@ function applyToolEvent(
   if (event.type === EVENT_TOOL_EXECUTION_END) {
     existing.streaming = false;
     existing.failed = String(event.toolExecutionState ?? "") !== "completed";
+    existing.detail = mergeToolDetail(existing.detail, event);
   }
 }
 
@@ -504,6 +505,9 @@ function applyToolResult(
   const existing =
     key === "" ? undefined : transcript.rows.find((row) => row.id === key);
   const text = String(event.toolResult ?? "");
+  const failed =
+    String(event.toolExecutionState ?? "") === "failed" ||
+    event.toolError !== undefined;
   if (existing === undefined) {
     transcript.rows.push({
       id: `tool-result-${sequence}`,
@@ -512,12 +516,29 @@ function applyToolResult(
       text,
       toolName: String(event.toolName ?? ""),
       streaming: false,
-      failed: false,
+      failed,
+      detail: mergeToolDetail(undefined, event),
     });
     return;
   }
   existing.text = text;
   existing.streaming = false;
+  if (failed) existing.failed = true;
+  existing.detail = mergeToolDetail(existing.detail, event);
+}
+
+/** Keeps structured tool metadata (diffs/images) for the rich card renderers. */
+function mergeToolDetail(
+  current: Record<string, unknown> | undefined,
+  event: CoreAgentEvent,
+): Record<string, unknown> | undefined {
+  if (event.toolDiff === undefined && event.toolImages === undefined) {
+    return current;
+  }
+  const next: Record<string, unknown> = { ...(current ?? {}) };
+  if (event.toolDiff !== undefined) next["diff"] = event.toolDiff;
+  if (event.toolImages !== undefined) next["images"] = event.toolImages;
+  return next;
 }
 
 /** Applies a terminal Agent event to the working transcript copy. */

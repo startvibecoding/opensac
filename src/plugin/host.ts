@@ -34,6 +34,13 @@ import {
   type OpenSacCapabilitiesService,
 } from "./services.ts";
 import { AppearanceService } from "./appearance.ts";
+import {
+  createDshConnectionCompat,
+  DshLoaderCompat,
+  DshWebServerCompat,
+  DSH_COMPAT_VERSION,
+  ensureDshModuleCompatHooks,
+} from "./dsh_compat.ts";
 
 export type { HookChainView, HookNode };
 
@@ -81,6 +88,8 @@ export class PluginHost {
   readonly hooks: HookScope;
   readonly capabilities: OpenSacCapabilitiesService;
   appearance!: AppearanceService;
+  webServer!: DshWebServerCompat;
+  loader!: DshLoaderCompat;
   readonly #fiber: Fiber;
   #disposed = false;
 
@@ -100,6 +109,15 @@ export class PluginHost {
       apply: (ctx: Context) => {
         ctx.provide(OPEN_SAC_HOOKS_SERVICE, service);
         ctx.provide(OPEN_SAC_CAPABILITIES_SERVICE, capabilities);
+        ensureDshModuleCompatHooks();
+        this.webServer = new DshWebServerCompat(ctx);
+        this.loader = new DshLoaderCompat(ctx);
+        const compatCtx = ctx as unknown as {
+          provide(name: string, value: unknown): void;
+        };
+        compatCtx.provide("version", DSH_COMPAT_VERSION);
+        compatCtx.provide("directory", "");
+        compatCtx.provide("connection", createDshConnectionCompat());
         this.appearance = new AppearanceService(ctx);
       },
     });

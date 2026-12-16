@@ -13,6 +13,8 @@
 
 import type { Context, Fiber, Plugin } from "@deepseek-ai/cordis";
 import { PluginHost as CordisPluginHost } from "../../plugin/host.ts";
+import { join } from "../../compat/path.ts";
+import { runtime as nodeRuntime } from "../../platform/runtime.ts";
 import type { HookNode } from "../hook_chain.ts";
 import type { ToolCallBlockResult } from "../../agent/mod.ts";
 import type { RegistryContribution } from "../../tools/contribution.ts";
@@ -40,6 +42,10 @@ import {
 } from "../../plugin/plugin_meta.ts";
 import { OPEN_SAC_APPEARANCE_SERVICE } from "../../../sdk/plugin/appearance.ts";
 import { inspectDshAppearancePackage } from "./dsh_appearance.ts";
+import {
+  inspectDshClientPackage,
+  type DshClientInspection,
+} from "./dsh_client.ts";
 
 /** The lifecycle state of one loaded plugin. */
 export type PluginState = "active" | "pending" | "rejected";
@@ -81,6 +87,8 @@ export interface PluginPackageInput {
   source: PluginSource;
   /** Standard Cordis components; when present the package mounts as Cordis plugins. */
   cordisComponents?: CordisPluginComponent[];
+  /** DSH WebUI client-half metadata from discovery, when declared. */
+  dshClient?: DshClientInspection;
 }
 
 /**
@@ -316,6 +324,7 @@ export class PluginLoader {
     };
     this.#plugins.set(input.id, plugin);
     this.#fibers.set(input.id, [fiber]);
+    this.#registerLoaderEntry(input, [fiber]);
     return plugin;
   }
 
@@ -327,10 +336,16 @@ export class PluginLoader {
       dir: input.dir,
       pluginId: input.id,
     });
+    // A package with a usable browser half is handled by the WebUI client
+    // plugin host now, so an appearance-keyword package must not be rejected
+    // here just because its theme work lives in client JavaScript.
+    const client = input.dshClient ?? inspectPackageDshClient(input.dir);
+    const hasWebuiClient = client?.declared === true && client.available;
     if (
       inspection.isAppearancePlugin &&
       inspection.contributions.length === 0 &&
-      inspection.incompatibleReasons.length > 0
+      inspection.incompatibleReasons.length > 0 &&
+      !hasWebuiClient
     ) {
       const reason = inspection.incompatibleReasons[0] ?? "";
       this.#appearanceIncompatibilities.set(input.id, reason);
@@ -414,11 +429,24 @@ export class PluginLoader {
       scope: undefined,
     };
     this.#plugins.set(input.id, plugin);
-    this.#fibers.set(
-      input.id,
-      mounted.map((entry) => entry.fiber),
-    );
+    const fibers = mounted.map((entry) => entry.fiber);
+    this.#fibers.set(input.id, fibers);
+    this.#registerLoaderEntry(input, fibers);
     return plugin;
+  }
+
+  /** Publishes one loaded package to dsh's `loader.entries()` compatibility view. */
+  #registerLoaderEntry(input: PluginPackageInput, fibers: Fiber[]): void {
+    const loader = this.#cordis.loader;
+    if (loader === undefined) return;
+    loader.setEntry(input.id, {
+      options: {
+        id: input.id,
+        name: packageNameOf(input.dir) ?? input.id,
+      },
+      ...(fibers[0] === undefined ? {} : { fiber: fibers[0] }),
+      disabled: false,
+    });
   }
 
   /**
@@ -433,6 +461,7 @@ export class PluginLoader {
     this.#plugins.delete(pluginId);
     this.#fibers.delete(pluginId);
     this.#appearanceIncompatibilities.delete(pluginId);
+    this.#cordis.loader?.removeEntry(pluginId);
     if (fibers !== undefined) {
       await Promise.all(fibers.map((fiber) => fiber.dispose()));
     }
@@ -446,6 +475,7 @@ export class PluginLoader {
     this.#fibers.clear();
     this.#builtinFibers.length = 0;
     this.#appearanceIncompatibilities.clear();
+    this.#cordis.loader?.clear();
     await this.#cordis.dispose();
   }
 
@@ -501,6 +531,30 @@ export class PluginLoader {
     this.#plugins.set(input.id, plugin);
     this.#onError(input.id, new Error(reason));
     return plugin;
+  }
+}
+
+function packageNameOf(dir: string): string | undefined {
+  try {
+    const parsed = JSON.parse(
+      nodeRuntime.readTextFileSync(join(dir, "package.json")) as string,
+    ) as { name?: unknown };
+    return typeof parsed.name === "string" && parsed.name.trim() !== ""
+      ? parsed.name.trim()
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function inspectPackageDshClient(dir: string): DshClientInspection | undefined {
+  try {
+    const parsed = JSON.parse(
+      nodeRuntime.readTextFileSync(join(dir, "package.json")) as string,
+    );
+    return inspectDshClientPackage(dir, parsed);
+  } catch {
+    return undefined;
   }
 }
 

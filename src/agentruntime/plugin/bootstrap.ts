@@ -150,6 +150,9 @@ export async function loadPluginsForHost(
       ...(plugin.cordisComponents === undefined
         ? {}
         : { cordisComponents: plugin.cordisComponents }),
+      ...(plugin.dshClient === undefined
+        ? {}
+        : { dshClient: plugin.dshClient }),
     });
     if (result.state === "active") {
       loaded.push(result);

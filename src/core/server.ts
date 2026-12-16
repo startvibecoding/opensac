@@ -64,6 +64,12 @@ export interface CoreServerOptions {
    * or expire tickets (tests) or to share one across listeners.
    */
   tickets?: CoreTicketAuthority;
+  /**
+   * Optional HTTP route projection from the shared plugin host (for example
+   * dsh Cordis packages registering `/dsh-market/*` through `webServer`).
+   * Return true when the route owns the raw Node response.
+   */
+  webRoutes?: (request: Request) => boolean | Promise<boolean>;
 }
 
 /** A running Core HTTP listener. */
@@ -275,7 +281,7 @@ export class CoreServer {
     return handle;
   }
 
-  async #handleRequest(request: Request): Promise<Response> {
+  async #handleRequest(request: Request): Promise<Response | undefined> {
     const pathname = new URL(request.url).pathname;
 
     if (pathname === "/health") {
@@ -313,9 +319,19 @@ export class CoreServer {
     }
 
     if (pathname !== "/rpc") {
+      const webRoutes = this.#options.webRoutes;
+      if (webRoutes !== undefined) {
+        let handled = false;
+        try {
+          handled = await webRoutes(request);
+        } catch {
+          handled = false;
+        }
+        if (handled) return undefined;
+      }
       const assets = this.#options.staticAssets;
       if (assets !== undefined) {
-        const served = await assets.resolve(pathname);
+        const served = await assets.resolve(pathname, request);
         if (served !== undefined) return served;
       }
       return jsonRpcErrorResponse(null, -32601, "Not found", 404);

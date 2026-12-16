@@ -42,6 +42,8 @@ const require = createRequire(import.meta.url);
 
 /** Symbol carrying the raw Node upgrade context on a synthesized `Request`. */
 const upgradeContext = Symbol("opensacNodeUpgrade");
+/** Symbol carrying the raw Node HTTP request/response pair on a synthesized `Request`. */
+const httpExchangeContext = Symbol("opensacNodeHttpExchange");
 /** Symbol marking a client produced by the `createHttpClient` shim. */
 const httpClientMarker = Symbol("opensacHttpClient");
 
@@ -98,6 +100,7 @@ class NodeChildProcess {
       ],
       uid: spec.uid,
       gid: spec.gid,
+      windowsHide: spec.windowsHide === true,
       ...(spec.signal !== undefined ? { signal: spec.signal } : {}),
     });
     this.pid = this.#proc.pid ?? -1;
@@ -181,6 +184,7 @@ class NodeCommand {
       uid: options.uid,
       gid: options.gid,
       signal: options.signal,
+      windowsHide: options.windowsHide === true,
     };
   }
 
@@ -215,6 +219,7 @@ class NodeCommand {
       ],
       uid: this.#spec.uid,
       gid: this.#spec.gid,
+      windowsHide: this.#spec.windowsHide === true,
     });
     return {
       success: res.status === 0,
@@ -296,6 +301,13 @@ function statusText(status: number): string {
   }
 }
 
+/** Returns the raw Node HTTP exchange behind a Core `Request`, when present. */
+function nodeHttpExchange(
+  request: Request,
+): { req: any; res: any } | undefined {
+  return (request as any)[httpExchangeContext];
+}
+
 function serve(target: any, maybeHandler?: any): any {
   const options = typeof target === "function" ? {} : (target ?? {});
   const handler = typeof target === "function" ? target : maybeHandler;
@@ -315,9 +327,20 @@ function serve(target: any, maybeHandler?: any): any {
   });
 
   server.on("request", (req, res) => {
-    Promise.resolve(handler(requestFromNode(req))).then(
-      (response) => respondToNode(res, response),
+    const request = requestFromNode(req);
+    (request as any)[httpExchangeContext] = { req, res };
+    Promise.resolve(handler(request)).then(
+      (response) => {
+        if (response === undefined || res.headersSent || res.writableEnded) {
+          return;
+        }
+        return respondToNode(res, response);
+      },
       (error) => {
+        if (res.headersSent || res.writableEnded) {
+          res.destroy();
+          return;
+        }
         res.statusCode = 500;
         res.end(String(error?.message ?? error));
       },
@@ -804,6 +827,7 @@ export const runtimeNet: Record<string, unknown> = {
   makeTempDir,
   makeTempDirSync,
   serve,
+  nodeHttpExchange,
   listen,
   upgradeWebSocket,
   connect,

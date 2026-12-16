@@ -96,6 +96,8 @@ import {
   projectSkillDirs,
 } from "../skills/mod.ts";
 import { createImageGenerationContribution } from "../tools/image_generation.ts";
+import { createWebToolsContribution } from "../web/plugin.ts";
+import { isWebSearchEnabled } from "../config/settings.ts";
 import { createSkillRefContribution } from "../tools/skill_ref.ts";
 import { createRegistry, type Registry, type Tool } from "../tools/tool.ts";
 import {
@@ -629,7 +631,7 @@ export class SessionRuntime {
     this.browserEnabled = browserEnabled;
     this.webSearchEnabled = webSearchEnabled;
     this.applySandboxLevel(sandboxEnabled);
-    this.synchronizeCoreToolsLocked(browserEnabled);
+    this.synchronizeCoreToolsLocked(browserEnabled, webSearchEnabled);
     this.lastUsed = new Date();
   }
 
@@ -660,7 +662,7 @@ export class SessionRuntime {
     this.browserEnabled = browserEnabled;
     this.webSearchEnabled = webSearchEnabled;
     this.applySandboxLevel(sandboxEnabled);
-    this.synchronizeCoreToolsLocked(browserEnabled);
+    this.synchronizeCoreToolsLocked(browserEnabled, webSearchEnabled);
     this.lastUsed = new Date();
     if (manager !== undefined) {
       const persisted =
@@ -1171,7 +1173,11 @@ export class SessionRuntime {
     if (this.registry !== null) {
       createSkillRefContribution(skillsMgr).register(this.registry);
     }
-    this.synchronizeCoreToolsLocked(opts.browser);
+    this.synchronizeCoreToolsLocked(
+      opts.browser,
+      this.webSearchEnabled,
+      settings,
+    );
     this.expert = binding;
     this.skillsMgr = skillsMgr;
     this.extraContext = extraContext + activeContext;
@@ -1207,7 +1213,11 @@ export class SessionRuntime {
     this.synchronizeCoreToolsLocked(browserEnabled);
   }
 
-  private synchronizeCoreToolsLocked(browserEnabled: boolean): void {
+  private synchronizeCoreToolsLocked(
+    browserEnabled: boolean,
+    webSearchEnabled: boolean = this.webSearchEnabled,
+    settings: Settings | null = this.resourceSettings,
+  ): void {
     if (this.registry === null) return;
     // The browser tool is a named contribution: enabling the capability is its
     // register, disabling is its release, and both go through the one door.
@@ -1215,6 +1225,16 @@ export class SessionRuntime {
       BROWSER_TOOL_CONTRIBUTION.register(this.registry);
     } else {
       BROWSER_TOOL_CONTRIBUTION.release(this.registry);
+    }
+    if (settings === null || settings === undefined) return;
+    // Same door for the built-in web tools. Registration is idempotent by tool
+    // name; the release path removes only web_search/web_fetch.
+    if (webSearchEnabled) {
+      installRegistryContributions(this.registry, [
+        createWebToolsContribution(settings),
+      ]);
+    } else {
+      createWebToolsContribution(settings).release(this.registry);
     }
   }
 
@@ -2227,6 +2247,8 @@ export class Builder {
     runtime.mailbox = createMemberMailbox();
     runtime.expertCenter = new Center(opts.workDir);
     runtime.pluginHost = opts.pluginHost ?? null;
+    runtime.webSearchEnabled = isWebSearchEnabled(settings);
+    runtime.synchronizeCoreTools(opts.browser);
     runtime.refreshExpertBinding();
     runtime.applyRegistryHooks(opts.registryHooks ?? []);
     const servers = loadConfiguredServers(opts.workDir);

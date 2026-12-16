@@ -28,6 +28,10 @@ import {
   readCordisPackage,
   type CordisPluginComponent,
 } from "./cordis_package.ts";
+import {
+  inspectDshClientPackage,
+  type DshClientInspection,
+} from "./dsh_client.ts";
 
 /** One discovered plugin package, before trust and loading. */
 export interface DiscoveredPlugin {
@@ -38,6 +42,8 @@ export interface DiscoveredPlugin {
   source: PluginSource;
   /** Standard Cordis package components; undefined for `opensac` packages. */
   cordisComponents?: CordisPluginComponent[];
+  /** DSH WebUI client-half metadata when package.json declares `dsh.client`. */
+  dshClient?: DshClientInspection;
 }
 
 /** A discovery problem: the package was skipped, and why. */
@@ -165,6 +171,7 @@ export function readPackage(
   } catch {
     throw new Error(`plugin package ${dir}: package.json is not valid JSON`);
   }
+  const dshClient = inspectDshClientPackage(dir, parsed);
   const manifest = manifestFromPackageJson(parsed);
   if (manifest !== undefined) {
     return {
@@ -173,6 +180,7 @@ export function readPackage(
       entry: join(dir, manifest.entry),
       manifest,
       source,
+      ...(dshClient === undefined ? {} : { dshClient }),
     };
   }
   const cordis = readCordisPackage(dir, parsed);
@@ -184,6 +192,7 @@ export function readPackage(
     manifest: cordis.manifest,
     source,
     cordisComponents: cordis.components,
+    ...(dshClient === undefined ? {} : { dshClient }),
   };
 }
 

@@ -23,6 +23,10 @@ import {
   createImageGenerationContribution,
 } from "../../tools/image_generation.ts";
 import { PLAN_PLUGIN_ID, PLAN_TOOL_CONTRIBUTION } from "../../tools/plan.ts";
+import {
+  createWebToolsContribution,
+  WEB_TOOLS_PLUGIN_ID,
+} from "../../web/plugin.ts";
 import { SKILLS_PLUGIN_ID } from "../../skills/plugin.ts";
 import { createSkillRefContribution } from "../../tools/skill_ref.ts";
 import { createRegistry } from "../../tools/tool.ts";
@@ -231,4 +235,24 @@ test("every row carries a reason and a valid api version", () => {
     assert(row.contributes.length > 0, `${row.id} must name a seam`);
     assertEquals(BUILTIN_PLUGIN_API_VERSION, 1);
   }
+});
+
+test("web tools follow the webSearch enabled setting", () => {
+  const settings = defaultSettings();
+  settings.webSearch = { enabled: true };
+  const rows = builtinPlugins(settings);
+  assertEquals(
+    rows.find((entry) => entry.id === WEB_TOOLS_PLUGIN_ID)?.enabled,
+    true,
+  );
+  settings.webSearch = { enabled: false };
+  assertEquals(
+    builtinPlugins(settings).find((entry) => entry.id === WEB_TOOLS_PLUGIN_ID)
+      ?.enabled,
+    false,
+  );
+  assertEquals(
+    createWebToolsContribution(defaultSettings()).id,
+    WEB_TOOLS_PLUGIN_ID,
+  );
 });

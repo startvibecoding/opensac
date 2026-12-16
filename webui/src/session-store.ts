@@ -28,6 +28,8 @@ export interface SessionListState {
   rows: SessionRow[];
   /** The session the conversation screen shows; empty for a brand-new one. */
   activeSessionId: string;
+  /** The workspace directory the listed sessions belong to. */
+  workDir: string;
   /** True while a Core call is in flight. */
   loading: boolean;
   /** Last error, surfaced as a system row. */
@@ -44,6 +46,8 @@ export interface SessionListTransport {
   listSessions(workDir?: string): Promise<CoreSessionListEntry[]>;
   openSession(sessionId: string): Promise<void>;
   deleteSession(sessionId: string): Promise<void>;
+  /** Optional additive Core fork surface; absent means fork is unavailable. */
+  forkSession?(sessionId: string): Promise<{ sessionId: string }>;
 }
 
 /** Options for {@link SessionListStore}. */
@@ -59,7 +63,7 @@ export interface SessionListStoreOptions {
  */
 export class SessionListStore {
   readonly #transport: SessionListTransport;
-  readonly #workDir: string;
+  #workDir: string;
   readonly #listeners = new Set<() => void>();
   #state: SessionListState;
   #snapshot: SessionListState;
@@ -70,6 +74,7 @@ export class SessionListStore {
     this.#state = {
       rows: [],
       activeSessionId: "",
+      workDir: options.workDir,
       loading: false,
       error: "",
       needsPassword: false,
@@ -88,6 +93,28 @@ export class SessionListStore {
     return () => {
       this.#listeners.delete(listener);
     };
+  }
+
+  /** The workspace directory whose sessions are currently listed. */
+  get workDir(): string {
+    return this.#workDir;
+  }
+
+  /**
+   * Switches the workspace directory, clears the old selection, and re-reads
+   * the sessions the Core persisted for the new directory.
+   */
+  async setWorkDir(workDir: string): Promise<void> {
+    const next = workDir.trim();
+    if (next === "" || next === this.#workDir) return;
+    this.#workDir = next;
+    this.#commit({
+      workDir: next,
+      activeSessionId: "",
+      rows: [],
+      error: "",
+    });
+    await this.refresh();
   }
 
   /** Re-reads the persisted sessions from the Core. */
@@ -150,6 +177,33 @@ export class SessionListStore {
         ? { activeSessionId: "" }
         : {}),
     });
+  }
+
+  /**
+   * Forks one session through the Core, refreshes the list, and selects the
+   * child branch the Core minted. A Core without `session.fork` is a no-op
+   * error rather than a local history copy.
+   */
+  async fork(sessionId: string): Promise<void> {
+    if (this.#transport.forkSession === undefined) {
+      this.#commit({ error: "session fork is not available on this Core" });
+      return;
+    }
+    try {
+      const child = await this.#transport.forkSession(sessionId);
+      await this.refresh();
+      if (typeof child?.sessionId === "string" && child.sessionId !== "") {
+        this.select(child.sessionId);
+      }
+    } catch (error) {
+      if (isAuthError(error)) {
+        this.#commit({ needsPassword: true, error: "" });
+        return;
+      }
+      this.#commit({
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
 
   /** Applies a patch and notifies subscribers. */

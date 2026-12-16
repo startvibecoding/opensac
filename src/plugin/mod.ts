@@ -32,3 +32,11 @@ export {
   HOOK_CHAIN_AFTER_CALL as AFTER_CALL,
   KERNEL_RANK,
 } from "../agentruntime/hook_chain.ts";
+export {
+  DshLoaderCompat,
+  DshWebServerCompat,
+  DSH_COMPAT_VERSION,
+  ensureDshModuleCompatHooks,
+  type DshLoaderEntry,
+  type DshWebRoute,
+} from "./dsh_compat.ts";

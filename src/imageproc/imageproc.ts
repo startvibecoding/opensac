@@ -425,19 +425,17 @@ async function encodeForPolicyOnce(
 ): Promise<EncodedOnce> {
   const maxOutputBytes = policy.maxOutputBytes;
   if (hasTransparency(img)) {
-    return { data: await img.encode(), mimeType: "image/png" };
+    return { data: await img.encodePNG(), mimeType: "image/png" };
   }
   if (sourceMime === "image/png") {
-    const data = await img.encode();
+    const data = await img.encodePNG();
     if (maxOutputBytes <= 0 || data.length <= maxOutputBytes) {
       return { data, mimeType: "image/png" };
     }
   }
   const qualities = [90, 85, 80, 75, 70];
   for (const quality of qualities) {
-    const data = await img.encodeJPEG(
-      quality as Parameters<Image["encodeJPEG"]>[0],
-    );
+    const data = await img.encodeJPEG({ quality });
     if (
       maxOutputBytes <= 0 ||
       data.length <= maxOutputBytes ||

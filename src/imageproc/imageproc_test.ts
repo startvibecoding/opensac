@@ -50,11 +50,11 @@ function transparentImage(width: number, height: number): Image {
 }
 
 async function encodePNG(img: Image): Promise<Uint8Array> {
-  return await img.encode();
+  return await img.encodePNG();
 }
 
 async function encodeJPEG(img: Image, quality: number): Promise<Uint8Array> {
-  return await img.encodeJPEG(quality as Parameters<Image["encodeJPEG"]>[0]);
+  return await img.encodeJPEG({ quality });
 }
 
 test("prepareBytes resizes JPEG", async () => {

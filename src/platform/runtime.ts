@@ -122,6 +122,8 @@ export interface CommandOptions {
   gid?: number;
   signal?: AbortSignal;
   windowsRawArguments?: boolean;
+  /** Hide any console window the child would create on Windows. */
+  windowsHide?: boolean;
 }
 
 export interface CommandStatus {
@@ -216,7 +218,10 @@ export interface ServeOptions {
 }
 
 export interface ServeHandler {
-  (request: Request, info: ServeHandlerInfo): Response | Promise<Response>;
+  (
+    request: Request,
+    info: ServeHandlerInfo,
+  ): Response | undefined | Promise<Response | undefined>;
 }
 
 export interface ServeFunction {
@@ -366,6 +371,10 @@ export interface Runtime {
 
   // Networking.
   serve: ServeFunction;
+  /** Raw Node HTTP req/res pair attached by `serve` for dsh webServer compatibility. */
+  nodeHttpExchange(
+    request: Request,
+  ): { req: unknown; res: unknown } | undefined;
   listen(options: ListenOptions): Listener;
   connect(options: ConnectOptions): Promise<Conn>;
   createHttpClient(options: {

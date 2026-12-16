@@ -88,10 +88,12 @@ export function inspectDshAppearancePackage(input: {
   const hasAppearanceKeyword = keywords.some((keyword) =>
     APPEARANCE_KEYWORDS.has(keyword),
   );
+  // A client plugin that merely injects the theme service (for example a
+  // plugin market that reads the active theme) is not an appearance plugin.
+  // Only explicit declarative theme specs or appearance-themed package
+  // keywords classify a package here.
   const isAppearancePlugin =
-    declarativeSpecs.length > 0 ||
-    themeClientDependency ||
-    hasAppearanceKeyword;
+    declarativeSpecs.length > 0 || hasAppearanceKeyword;
   if (!isAppearancePlugin) {
     return emptyInspection(false);
   }

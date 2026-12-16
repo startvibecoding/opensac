@@ -121,7 +121,7 @@ test("MCP stdio image tool result carries image content", async () => {
   img.bitmap[1] = 6;
   img.bitmap[2] = 7;
   img.bitmap[3] = 255;
-  const payload = encodeBase64(await img.encode());
+  const payload = encodeBase64(await img.encodePNG());
 
   const commandDir = runtime.makeTempDirSync();
   const commandPath = path.join(commandDir, "mcp-image-fixture");

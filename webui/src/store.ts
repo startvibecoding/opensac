@@ -79,7 +79,7 @@ export interface ConversationTransport {
   clientId: string;
   createSession(workDir: string): Promise<string>;
   /** Binds one persisted session as the resident Core session. */
-  openSession(sessionId: string): Promise<void>;
+  openSession(sessionId: string, workDir?: string): Promise<void>;
   /** Projects one session's durable conversation turns. */
   transcript(sessionId: string): Promise<DurableTurn[]>;
   prompt(
@@ -235,10 +235,11 @@ export class ConversationStore {
    * nothing of the previous one behind, and the Core mints the persisted
    * identity when the first prompt of the new conversation is accepted.
    */
-  async startNew(): Promise<void> {
+  async startNew(workDir?: string): Promise<void> {
     this.#subscription?.close();
     this.#subscription = undefined;
     this.#liveRequests.clear();
+    const nextWorkDir = (workDir ?? "").trim();
     this.#commit({
       sessionId: "",
       runId: "",
@@ -248,6 +249,7 @@ export class ConversationStore {
       attachments: [],
       draft: "",
       decisions: [],
+      ...(nextWorkDir === "" ? {} : { workDir: nextWorkDir }),
       error: "",
       needsPassword: false,
     });
@@ -292,7 +294,7 @@ export class ConversationStore {
       needsPassword: false,
     });
     try {
-      await this.#transport.openSession(sessionId);
+      await this.#transport.openSession(sessionId, this.#state.workDir);
     } catch (error) {
       if (isAuthError(error)) {
         this.#commit({ needsPassword: true, error: "" });
@@ -633,7 +635,7 @@ export function transportFromClient(client: CoreClient): ConversationTransport {
   return {
     clientId: client.clientId,
     createSession: (workDir) => client.createSession(workDir),
-    openSession: (sessionId) => client.openSession(sessionId),
+    openSession: (sessionId, workDir) => client.openSession(sessionId, workDir),
     transcript: (sessionId) => client.transcript(sessionId),
     prompt: (sessionId, text, preparedInputs) =>
       client.prompt(sessionId, text, preparedInputs),

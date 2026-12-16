@@ -25,12 +25,15 @@ import sectionCss from "../../vendored/screens/settings/GeneralSection.module.cs
 import settingsCss from "../../vendored/screens/settings/SettingsRoot.module.css";
 import type { CoreAppearanceSnapshot } from "../core-client.ts";
 import { MODE_OPTIONS, type SettingsStore } from "../settings-store.ts";
+import { Switch } from "../../vendored/primitives/Switch.tsx";
 import { PluginsSection } from "./plugins_section.tsx";
 import { AppearanceThemes } from "./appearance_section.tsx";
+import { DshSlot, useDshSlotEntries } from "./dsh_slots.tsx";
+import type { DshPluginRuntime } from "../dsh-plugin-runtime.ts";
 import { applyTheme, readTheme, type ThemePreference } from "./theme.ts";
 
-/** The settings sections the rail offers. */
-type SectionId = "general" | "models" | "plugins";
+/** The built-in settings sections the rail offers. */
+type SectionId = string;
 
 /** The rail rows, in order. */
 const SECTIONS: ReadonlyArray<{ id: SectionId; label: string }> = [
@@ -42,6 +45,10 @@ const SECTIONS: ReadonlyArray<{ id: SectionId; label: string }> = [
 /** Props for the settings overlay. */
 export interface SettingsScreenProps {
   store: SettingsStore;
+  /** DSH WebUI client plugin runtime for contributed sections/cards/actions. */
+  webuiPlugins?: DshPluginRuntime;
+  /** Initial rail section (for example `plugins` from the sidebar shortcut). */
+  initialSection?: string;
   /** Called when the user closes the panel. */
   onClose: () => void;
 }
@@ -49,13 +56,26 @@ export interface SettingsScreenProps {
 /** Renders the settings panel with a nav rail and its section content. */
 export function SettingsScreen({
   store,
+  webuiPlugins,
+  initialSection,
   onClose,
 }: SettingsScreenProps): React.ReactNode {
   const state = useSyncExternalStore(
     (listener) => store.subscribe(listener),
     () => store.getState(),
   );
-  const [active, setActive] = useState<SectionId>("general");
+  const dynamicSections = useDshSlotEntries(webuiPlugins, "settings.section");
+  const sectionIcons = useDshSlotEntries(webuiPlugins, "settings.section.icon");
+  const [active, setActive] = useState<SectionId>(
+    initialSection === undefined || initialSection === ""
+      ? "general"
+      : initialSection,
+  );
+  useEffect(() => {
+    if (initialSection !== undefined && initialSection !== "") {
+      setActive(initialSection);
+    }
+  }, [initialSection]);
   useEffect(() => {
     void store.load();
   }, [store]);
@@ -90,6 +110,40 @@ export function SettingsScreen({
                 <span className={settingsCss.navLabel}>{section.label}</span>
               </button>
             ))}
+            {dynamicSections.map((section) => {
+              const id = section.id ?? "";
+              if (id === "") return null;
+              const hasCustomIcon = sectionIcons.some(
+                (entry) => entry.id === id,
+              );
+              return (
+                <button
+                  key={`dsh:${section.pluginId}:${section.sequence}`}
+                  type="button"
+                  className={`${settingsCss.navCell} ${
+                    id === active ? settingsCss.active : ""
+                  }`}
+                  aria-current={id === active ? "true" : undefined}
+                  onClick={() => setActive(id)}
+                >
+                  <span className={settingsCss.navIcon}>
+                    {hasCustomIcon ? (
+                      <DshSlot
+                        runtime={webuiPlugins}
+                        name="settings.section.icon"
+                        entryId={id}
+                        ownerProps={{ size: 16 }}
+                      />
+                    ) : (
+                      <IconPersonalizationOutlineMedium size={16} />
+                    )}
+                  </span>
+                  <span className={settingsCss.navLabel}>
+                    {slotLabel(section.label) || id}
+                  </span>
+                </button>
+              );
+            })}
           </div>
         </nav>
         <div className={settingsCss.content}>
@@ -98,6 +152,11 @@ export function SettingsScreen({
               {state.saving && (
                 <span className={preferenceCss.desc}>Saving…</span>
               )}
+              <DshSlot
+                runtime={webuiPlugins}
+                name="settings.action"
+                ownerProps={{ close: onClose }}
+              />
             </div>
             <button
               type="button"
@@ -115,13 +174,29 @@ export function SettingsScreen({
               </p>
             )}
             {active === "general" && (
-              <GeneralSection store={store} state={state} />
+              <GeneralSection
+                store={store}
+                state={state}
+                webuiPlugins={webuiPlugins}
+              />
             )}
             {active === "models" && (
               <ModelsSection store={store} state={state} />
             )}
             {active === "plugins" && (
-              <PluginsSection plugins={state.plugins} loading={state.loading} />
+              <PluginsSection
+                plugins={state.plugins}
+                loading={state.loading}
+                webuiPlugins={webuiPlugins}
+              />
+            )}
+            {!SECTIONS.some((section) => section.id === active) && (
+              <DshSlot
+                runtime={webuiPlugins}
+                name="settings.section"
+                entryId={active}
+                ownerProps={{ close: onClose }}
+              />
             )}
           </div>
         </div>
@@ -167,6 +242,7 @@ interface SettingsView {
 function GeneralSection(props: {
   store: SettingsStore;
   state: SettingsView;
+  webuiPlugins?: DshPluginRuntime;
 }): React.ReactNode {
   const [preference, setPreference] = useState<ThemePreference>(() =>
     readTheme(),
@@ -219,7 +295,26 @@ function GeneralSection(props: {
         </select>
       </div>
 
+      <div className={preferenceCss.row}>
+        <div className={preferenceCss.rowText}>
+          <span className={preferenceCss.title}>Web search & fetch</span>
+          <span className={preferenceCss.desc}>
+            Adds web_search and web_fetch tools. Search uses the selected
+            provider key, webSearch.apiKey, or DEEPSEEK_API_KEY; fetch works
+            independently.
+          </span>
+        </div>
+        <Switch
+          checked={webSearchEnabled(props.state.document["webSearch"])}
+          label="Enable web search and fetch"
+          disabled={props.state.saving}
+          onChange={(next) => void props.store.setWebSearchEnabled(next)}
+        />
+      </div>
+
       <AppearanceThemes store={props.store} state={props.state} />
+
+      <DshSlot runtime={props.webuiPlugins} name="settings.general.item" />
     </div>
   );
 }
@@ -297,6 +392,27 @@ function ModelsSection(props: {
       </div>
     </div>
   );
+}
+
+/** Reads one document field for a boolean switch in the settings screen. */
+function webSearchEnabled(value: unknown): boolean {
+  if (value !== null && typeof value === "object" && !Array.isArray(value)) {
+    return (value as Record<string, unknown>)["enabled"] === true;
+  }
+  return false;
+}
+
+/** Resolves one dsh slot label (string or localization thunk). */
+function slotLabel(label: string | (() => string) | undefined): string {
+  if (typeof label === "string") return label;
+  if (typeof label === "function") {
+    try {
+      return String(label());
+    } catch {
+      return "";
+    }
+  }
+  return "";
 }
 
 /** Reads one string field of the settings document. */

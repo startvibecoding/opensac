@@ -130,6 +130,40 @@ test("tool lifecycle events fold into one tool row", () => {
   assertEquals(row.failed, false);
 });
 
+test("structured tool metadata (diff and images) survives folding", () => {
+  const transcript = foldFrames("run-1", [
+    frame("run-1", {
+      type: EVENT_TOOL_CALL,
+      toolCallId: "call-1",
+      toolName: "edit",
+      toolArgs: { path: "src/a.ts" },
+    }),
+    frame("run-1", {
+      type: EVENT_TOOL_RESULT,
+      toolCallId: "call-1",
+      toolName: "edit",
+      toolResult: "edited",
+      toolDiff: {
+        path: "src/a.ts",
+        added: 1,
+        deleted: 1,
+        unified: "@@\n-old\n+new",
+        oldText: "old\n",
+        newText: "new\n",
+      },
+      toolImages: [{ mimeType: "image/png", data: "AA==" }],
+    }),
+  ]);
+  const row = transcript.rows[0];
+  assertEquals(
+    (row?.detail?.["diff"] as Record<string, unknown>)["path"],
+    "src/a.ts",
+  );
+  assertEquals(row?.detail?.["images"], [
+    { mimeType: "image/png", data: "AA==" },
+  ]);
+});
+
 test("a failed tool execution marks its row", () => {
   const transcript = foldFrames("run-1", [
     frame("run-1", {
@@ -627,6 +661,16 @@ test("a resumed session sends its next prompt as a new run", async () => {
     store.getState().transcript.rows.map((row) => row.text),
     ["earlier question", "next"],
   );
+});
+
+test("starting a new conversation in another workspace passes it to the Core", async () => {
+  const transport = new FakeTransport();
+  const store = new ConversationStore({ transport, workDir: "/old" });
+  await store.open();
+  transport.created.length = 0;
+  await store.startNew("/new");
+  assertEquals(transport.created, ["/new"]);
+  assertEquals(store.getState().workDir, "/new");
 });
 
 test("starting a new conversation releases the previous one", async () => {

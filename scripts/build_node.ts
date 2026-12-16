@@ -111,7 +111,7 @@ export function nodePackageJson(version: string, name = NODE_PACKAGE_NAME) {
     dependencies: {
       "@deepseek-ai/cordis": "^4.2.0",
       "@jsquash/webp": "^1",
-      imagescript: "^1",
+      imagescript: "^4",
       ink: "^5",
       react: "^18",
       undici: "^6",

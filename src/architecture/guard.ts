@@ -104,6 +104,8 @@ const CORE_ALLOWED_LOCAL_FILES = new Set([
   "src/stats/stats.ts",
   // The shared Node runtime helpers (fs/env/process/net) every module uses.
   "src/platform/runtime.ts",
+  // Host-side native directory chooser for the WebUI workspace picker.
+  "src/platform/directory_picker.ts",
   // The process entrypoint resolves its build/launcher identity from the one
   // product-version owner before claiming the Core environment.
   "src/version/version.ts",

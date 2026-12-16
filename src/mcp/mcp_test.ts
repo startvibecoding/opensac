@@ -248,7 +248,7 @@ async function makeTestPNG(): Promise<Uint8Array> {
   img.bitmap[1] = 20;
   img.bitmap[2] = 30;
   img.bitmap[3] = 255;
-  return await img.encode();
+  return await img.encodePNG();
 }
 
 const mcpTestPNG = await makeTestPNG();

@@ -17,12 +17,15 @@ import type { CoreSessionListEntry } from "./core-client.ts";
 class FakeSessionTransport implements SessionListTransport {
   opened: string[] = [];
   deleted: string[] = [];
+  forkSession?: (sessionId: string) => Promise<{ sessionId: string }>;
   entries: CoreSessionListEntry[] = [];
   /** When set, every call is refused the way an authenticated Core refuses. */
   refuseWith = "";
   failListWith = "";
+  listedDirs: string[] = [];
 
-  async listSessions(): Promise<CoreSessionListEntry[]> {
+  async listSessions(workDir?: string): Promise<CoreSessionListEntry[]> {
+    if (workDir !== undefined) this.listedDirs.push(workDir);
     if (this.failListWith !== "") {
       throw new Error(
         `core rpc session.listPersisted failed: ${this.failListWith}`,
@@ -155,4 +158,66 @@ test("subscribers hear every projection change", async () => {
   assert(notified >= 2);
   // After unsubscribing the store stays usable; only notifications stop.
   assertEquals(store.getState().activeSessionId, "");
+});
+
+test("forking a session goes through the Core and selects the child branch", async () => {
+  const transport = new FakeSessionTransport();
+  transport.entries = [entry("session-1", "first")];
+  transport.forkSession = async (sessionId: string) => {
+    assertEquals(sessionId, "session-1");
+    transport.entries = [
+      ...transport.entries,
+      entry("session-fork", "first (fork)"),
+    ];
+    return { sessionId: "session-fork" };
+  };
+  const store = new SessionListStore({ transport, workDir: "/work" });
+  await store.refresh();
+  store.select("session-1");
+  await store.fork("session-1");
+  assertEquals(store.getState().activeSessionId, "session-fork");
+  assertEquals(
+    store.getState().rows.map((row) => row.sessionId),
+    ["session-1", "session-fork"],
+  );
+  assertEquals(store.getState().error, "");
+});
+
+test("forking reports an unavailable Core surface or auth refusal", async () => {
+  const missing = new FakeSessionTransport();
+  const store = new SessionListStore({ transport: missing, workDir: "/work" });
+  await store.fork("session-1");
+  assertEquals(
+    store.getState().error,
+    "session fork is not available on this Core",
+  );
+
+  const refused = new FakeSessionTransport();
+  refused.forkSession = async () => {
+    throw new Error("core rpc failed: HTTP 401");
+  };
+  const authenticated = new SessionListStore({
+    transport: refused,
+    workDir: "/work",
+  });
+  await authenticated.fork("session-1");
+  assertEquals(authenticated.getState().needsPassword, true);
+  assertEquals(authenticated.getState().error, "");
+});
+
+test("switching the workspace clears the selection and lists the new directory", async () => {
+  const transport = new FakeSessionTransport();
+  transport.entries = [entry("session-1", "old")];
+  const store = new SessionListStore({ transport, workDir: "/old" });
+  await store.refresh();
+  store.select("session-1");
+  transport.entries = [entry("session-2", "new")];
+  await store.setWorkDir("/new");
+  assertEquals(transport.listedDirs, ["/old", "/new"]);
+  assertEquals(store.getState().workDir, "/new");
+  assertEquals(store.getState().activeSessionId, "");
+  assertEquals(
+    store.getState().rows.map((row) => row.sessionId),
+    ["session-2"],
+  );
 });

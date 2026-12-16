@@ -202,3 +202,141 @@ body[data-opensac-wallpaper-active] [data-opensac-sidebar] {
   line-height: 18px;
   color: var(--osaw-alias-state-warn-primary);
 }
+/* A dsh `main` panel selected from `sidebar.panellist` replaces the centre
+ * conversation view; the plugin owns its own inner layout. */
+.plugin-main-panel {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+  overflow: auto;
+  background: var(--osaw-alias-bg-base);
+  color: var(--osaw-alias-label-primary);
+}
+/* Plugin-contributed conversation view tabs and their body. */
+.plugin-view-tab {
+  border: 0.5px solid var(--osaw-alias-border-l3);
+  border-radius: var(--osaw-radius-sm);
+  padding: 3px 10px;
+  background: transparent;
+  color: var(--osaw-alias-label-secondary);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.plugin-view-tab:hover,
+.plugin-view-tab[data-active="true"] {
+  background: var(--osaw-alias-interactive-bg-hover);
+  color: var(--osaw-alias-label-primary);
+}
+
+.plugin-conversation-view {
+  width: 100%;
+  min-width: 0;
+  padding: 12px 0;
+  box-sizing: border-box;
+}
+
+/* Image blocks recorded on a tool result (dsh `tool.call.images`). */
+.tool-images {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+/* Rendered body of a web_fetch tool card, below its URL/status summary. */
+.web-fetch-body {
+  margin-top: 8px;
+  color: var(--osaw-alias-label-primary);
+}
+
+/* Workspace picker dialog (WebUI new-session workspace selection). */
+.workspace-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.workspace-picker-path {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.workspace-picker-path .modalInput {
+  flex: 1;
+  min-width: 0;
+}
+
+.workspace-picker-current {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  color: var(--osaw-alias-label-secondary);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.workspace-picker-current code {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--osaw-alias-label-primary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.workspace-picker-nav {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.workspace-picker-status {
+  color: var(--osaw-alias-label-tertiary);
+  font-size: 12px;
+}
+
+.workspace-directory-list {
+  display: flex;
+  flex-direction: column;
+  max-height: 260px;
+  overflow: auto;
+  border: 0.5px solid var(--osaw-alias-border-l3);
+  border-radius: var(--osaw-radius-md);
+}
+
+.workspace-directory-row {
+  display: flex;
+  align-items: center;
+  min-height: 34px;
+  padding: 6px 10px;
+  border: none;
+  border-bottom: 0.5px solid var(--osaw-alias-border-l2);
+  background: transparent;
+  color: var(--osaw-alias-label-primary);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.workspace-directory-row:last-child {
+  border-bottom: none;
+}
+
+.workspace-directory-row:hover {
+  background: var(--osaw-alias-interactive-bg-hover);
+}
+
+.workspace-picker-empty {
+  padding: 12px;
+  color: var(--osaw-alias-label-tertiary);
+  font-size: 12px;
+  line-height: 18px;
+}

@@ -29,6 +29,7 @@ function writeDshPackage(options: {
   peerDependencies?: Record<string, string>;
   theme?: Record<string, unknown>;
   wallpaper?: boolean;
+  clientBundle?: string;
 }): string {
   const dir = nodeRuntime.makeTempDirSync({ prefix: "opensac-dsh-theme-" });
   nodeRuntime.writeTextFileSync(
@@ -38,7 +39,12 @@ function writeDshPackage(options: {
         name: "@acme/dsh-theme-fixture",
         version: "1.2.0",
         type: "module",
-        exports: { ".": "./index.mjs" },
+        exports: {
+          ".": "./index.mjs",
+          ...(options.clientBundle === undefined
+            ? {}
+            : { "./client": { default: "./client.js" } }),
+        },
         dsh: {
           bundle: { patch: "./cordis.patch.yml" },
           ...(options.dsh ?? {}),
@@ -71,6 +77,9 @@ function writeDshPackage(options: {
       join(dir, "theme.dsh-theme.json"),
       `${JSON.stringify(options.theme, null, 2)}\n`,
     );
+  }
+  if (options.clientBundle !== undefined) {
+    nodeRuntime.writeTextFileSync(join(dir, "client.js"), options.clientBundle);
   }
   return dir;
 }
@@ -215,6 +224,61 @@ test("a client-JavaScript dsh theme is rejected with a reason, never active", as
       assertEquals(loader.appearanceIncompatibilities(), [
         { pluginId: "dsh-theme-fixture", reason },
       ]);
+    } finally {
+      await loader.shutdown();
+    }
+  } finally {
+    nodeRuntime.removeSync(dir, { recursive: true });
+  }
+});
+
+test("a client plugin that injects the theme service is not an appearance plugin", async () => {
+  const dir = writeDshPackage({
+    dsh: {
+      client: {
+        platform: "web",
+        inject: [
+          "@deepseek-ai/dsh-client-locale",
+          "@deepseek-ai/dsh-client-ui-settings",
+          "@deepseek-ai/dsh-client-ui-theme",
+        ],
+      },
+    },
+    keywords: ["dsh-plugin", "market"],
+    clientBundle:
+      'window.__ModuleLoader__.load({ id: "@acme/dsh-theme-fixture", factory: (require) => ({ apply() {} }) });\n',
+  });
+  try {
+    const { loader, state, reason } = await loadDirectory(dir);
+    try {
+      assertEquals(state, "active", reason);
+      assertEquals(loader.appearanceIncompatibilities(), []);
+      assertEquals(await loader.appearanceRegistrations(), []);
+    } finally {
+      await loader.shutdown();
+    }
+  } finally {
+    nodeRuntime.removeSync(dir, { recursive: true });
+  }
+});
+
+test("a theme-keyword package with a WebUI client bundle mounts instead of being rejected", async () => {
+  const dir = writeDshPackage({
+    dsh: {
+      client: {
+        platform: "web",
+        inject: ["@deepseek-ai/dsh-client-ui-theme"],
+      },
+    },
+    keywords: ["dsh-plugin", "theme"],
+    clientBundle:
+      'window.__ModuleLoader__.load({ id: "@acme/dsh-theme-fixture", factory: (require) => ({ apply() {} }) });\n',
+  });
+  try {
+    const { loader, state, reason } = await loadDirectory(dir);
+    try {
+      assertEquals(state, "active", reason);
+      assertEquals(loader.appearanceIncompatibilities(), []);
     } finally {
       await loader.shutdown();
     }

@@ -13,7 +13,13 @@
 // The Core endpoint comes from the page itself (`<meta name="opensac-core">`),
 // which the `opensac web` entry sets; it defaults to the page's own origin.
 
-import { StrictMode, useEffect, useRef, useState } from "react";
+import {
+  StrictMode,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { createRoot } from "react-dom/client";
 
 import "./styles.ts";
@@ -27,6 +33,8 @@ import { Sidebar } from "./shell/sidebar.tsx";
 import { ConversationScreen } from "./shell/conversation.tsx";
 import { SettingsScreen } from "./shell/settings.tsx";
 import { AttachmentPanel } from "./attachment-panel.tsx";
+import { DshPluginRuntime } from "./dsh-plugin-runtime.ts";
+import { DshSlot } from "./shell/dsh_slots.tsx";
 import { installTheme, applyAppearance } from "./shell/theme.ts";
 import { Storyboard } from "../storyboard/index.tsx";
 
@@ -62,12 +70,19 @@ function routeOf(hash: string): Route {
   return "conversation";
 }
 
+/** Maps the settings hash onto an initial settings rail section. */
+function settingsSectionOf(hash: string): string {
+  return hash.startsWith("#/settings/plugins") ? "plugins" : "general";
+}
+
 /** One page-load shell: the client and the three stores belong to this tab. */
 function useShell(): {
+  client: CoreClient;
   sessions: SessionListStore;
   conversation: ConversationStore;
   settings: SettingsStore;
   attachments: AttachmentStore;
+  webuiPlugins: DshPluginRuntime;
   workDir: string;
 } {
   const [shell] = useState(() => {
@@ -77,6 +92,7 @@ function useShell(): {
     });
     const directory = workDir();
     return {
+      client,
       sessions: new SessionListStore({ transport: client, workDir: directory }),
       conversation: new ConversationStore({
         transport: transportFromClient(client),
@@ -84,6 +100,12 @@ function useShell(): {
       }),
       settings: new SettingsStore({ transport: client, workDir: directory }),
       attachments: new AttachmentStore({ transport: client }),
+      webuiPlugins: new DshPluginRuntime({
+        transport: {
+          plugins: () => client.plugins(),
+          pluginBundle: (id) => client.pluginBundle(id),
+        },
+      }),
       workDir: directory,
     };
   });
@@ -94,8 +116,15 @@ function App(): React.ReactNode {
   const [route, setRoute] = useState<Route>(() =>
     routeOf(window.location.hash),
   );
+  const [settingsSection, setSettingsSection] = useState<string>(() =>
+    settingsSectionOf(window.location.hash),
+  );
   useEffect(() => {
-    const onHashChange = (): void => setRoute(routeOf(window.location.hash));
+    const onHashChange = (): void => {
+      const hash = window.location.hash;
+      setRoute(routeOf(hash));
+      setSettingsSection(settingsSectionOf(hash));
+    };
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
   }, []);
@@ -124,9 +153,19 @@ function App(): React.ReactNode {
     );
   }, [appearance, shell]);
   const [selected, setSelected] = useState("");
+  const [workDir, setWorkDir] = useState(shell.workDir);
+  const activePanelId = useSyncExternalStore(
+    (listener) => shell.webuiPlugins.subscribe(listener),
+    () => shell.webuiPlugins.activePanelId(),
+    () => shell.webuiPlugins.activePanelId(),
+  );
 
   useEffect(() => {
     void shell.sessions.refresh();
+  }, [shell]);
+
+  useEffect(() => {
+    void shell.webuiPlugins.load();
   }, [shell]);
 
   // The sidebar selection drives the conversation: an empty selection is a
@@ -178,8 +217,25 @@ function App(): React.ReactNode {
     return unsubscribe;
   }, [shell]);
 
+  const changeWorkspace = async (path: string): Promise<void> => {
+    const next = path.trim();
+    if (next === "" || next === workDir) return;
+    // The workspace switch starts a fresh conversation in the selected
+    // directory; mark the selection effect as handled so it does not mint a
+    // second session when the sidebar's active row clears.
+    handledSelection.current = "";
+    shell.settings.setWorkDir(next);
+    setWorkDir(next);
+    await shell.conversation.startNew(next);
+    shell.attachments.open("");
+    await shell.sessions.setWorkDir(next);
+  };
+
   const openSettings = (): void => {
     window.location.hash = "#/settings";
+  };
+  const openPlugins = (): void => {
+    window.location.hash = "#/settings/plugins";
   };
   const closeOverlay = (): void => {
     window.location.hash = "#/";
@@ -193,20 +249,58 @@ function App(): React.ReactNode {
         <Sidebar
           store={shell.sessions}
           toggle={toggle}
-          onSelect={(sessionId) => shell.sessions.select(sessionId)}
-          onNew={() => shell.sessions.selectNew()}
+          webuiPlugins={shell.webuiPlugins}
+          activePanelId={activePanelId}
+          onSelectPanel={(panelId) =>
+            shell.webuiPlugins.selectPanel(panelId || null)
+          }
+          onSelect={(sessionId) => {
+            shell.webuiPlugins.selectPanel(null);
+            shell.sessions.select(sessionId);
+          }}
+          onNew={() => {
+            shell.webuiPlugins.selectPanel(null);
+            shell.sessions.selectNew();
+          }}
           onSettings={openSettings}
+          onPlugins={openPlugins}
         />
       )}
       overlay={
-        route === "settings" ? (
-          <SettingsScreen store={shell.settings} onClose={closeOverlay} />
-        ) : route === "attachments" ? (
-          <AttachmentPanel store={shell.attachments} onClose={closeOverlay} />
-        ) : null
+        <>
+          <DshSlot runtime={shell.webuiPlugins} name="shell.overlay" />
+          {route === "settings" ? (
+            <SettingsScreen
+              store={shell.settings}
+              webuiPlugins={shell.webuiPlugins}
+              initialSection={settingsSection}
+              onClose={closeOverlay}
+            />
+          ) : route === "attachments" ? (
+            <AttachmentPanel store={shell.attachments} onClose={closeOverlay} />
+          ) : null}
+        </>
       }
     >
-      <ConversationScreen store={shell.conversation} workDir={shell.workDir} />
+      {activePanelId !== "" ? (
+        <div className="plugin-main-panel" data-opensac-plugin-panel="">
+          <DshSlot
+            runtime={shell.webuiPlugins}
+            name="main"
+            slotKey={activePanelId}
+            ownerProps={{ activePanelId }}
+          />
+        </div>
+      ) : (
+        <ConversationScreen
+          store={shell.conversation}
+          workDir={workDir}
+          webuiPlugins={shell.webuiPlugins}
+          pickWorkspace={() => shell.client.pickWorkspace()}
+          browseWorkspace={(path) => shell.client.browseWorkspace(path)}
+          onChangeWorkDir={changeWorkspace}
+        />
+      )}
     </AppFrame>
   );
 }

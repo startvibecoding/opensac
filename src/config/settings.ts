@@ -158,6 +158,17 @@ export interface WebSearchSettings {
   provider?: string;
   providerType?: string;
   model?: string;
+  /** Optional Anthropic-compatible search endpoint base (append `/messages`). */
+  baseUrl?: string;
+  /** Optional explicit search API key; falls back to provider key/env. */
+  apiKey?: string;
+  /** Env var used for the search key when neither apiKey nor provider key is set. */
+  apiKeyEnv?: string;
+  maxResults?: number;
+  maxQueries?: number;
+  searchTimeoutMs?: number;
+  fetchTimeoutMs?: number;
+  maxOutputChars?: number;
 }
 
 export interface ImageGenerationSettings {
@@ -741,6 +752,14 @@ function jsonWebSearch(w: WebSearchSettings): Record<string, unknown> {
   putNonEmpty(o, "provider", w.provider);
   putNonEmpty(o, "providerType", w.providerType);
   putNonEmpty(o, "model", w.model);
+  putNonEmpty(o, "baseUrl", w.baseUrl);
+  putNonEmpty(o, "apiKey", w.apiKey);
+  putNonEmpty(o, "apiKeyEnv", w.apiKeyEnv);
+  put(o, "maxResults", w.maxResults);
+  put(o, "maxQueries", w.maxQueries);
+  put(o, "searchTimeoutMs", w.searchTimeoutMs);
+  put(o, "fetchTimeoutMs", w.fetchTimeoutMs);
+  put(o, "maxOutputChars", w.maxOutputChars);
   return o;
 }
 
@@ -989,7 +1008,20 @@ const SETTINGS_OBJECT_KEYS: Record<string, Set<string>> = {
     "timeoutMs",
     "fallback",
   ]),
-  webSearch: new Set(["enabled", "provider", "providerType", "model"]),
+  webSearch: new Set([
+    "enabled",
+    "provider",
+    "providerType",
+    "model",
+    "baseUrl",
+    "apiKey",
+    "apiKeyEnv",
+    "maxResults",
+    "maxQueries",
+    "searchTimeoutMs",
+    "fetchTimeoutMs",
+    "maxOutputChars",
+  ]),
   imageGeneration: new Set([
     "enabled",
     "provider",
@@ -1934,6 +1966,20 @@ export function mergeWebSearchSettings(
   }
   if (override.providerType) base.providerType = override.providerType;
   if (override.model) base.model = override.model;
+  if (override.baseUrl) base.baseUrl = override.baseUrl;
+  if (override.apiKey) base.apiKey = override.apiKey;
+  if (override.apiKeyEnv) base.apiKeyEnv = override.apiKeyEnv;
+  if (override.maxResults !== undefined) base.maxResults = override.maxResults;
+  if (override.maxQueries !== undefined) base.maxQueries = override.maxQueries;
+  if (override.searchTimeoutMs !== undefined) {
+    base.searchTimeoutMs = override.searchTimeoutMs;
+  }
+  if (override.fetchTimeoutMs !== undefined) {
+    base.fetchTimeoutMs = override.fetchTimeoutMs;
+  }
+  if (override.maxOutputChars !== undefined) {
+    base.maxOutputChars = override.maxOutputChars;
+  }
   return normalizeWebSearchSettings(base);
 }
 

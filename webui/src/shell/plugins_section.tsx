@@ -18,6 +18,13 @@ import { Tag } from "../../vendored/primitives/Tag.tsx";
 import { IconChevronDownOutlineRegular } from "../../vendored/primitives/icons/index.tsx";
 import { IconSearchOutlineRegular } from "../../vendored/primitives/icons/index.tsx";
 import inventoryCss from "../../vendored/screens/plugin-inventory/PluginInventorySettingsTab.module.css";
+import type { CorePluginWebuiClient } from "../core-client.ts";
+import type { DshPluginRuntime } from "../dsh-plugin-runtime.ts";
+import {
+  DshSlot,
+  useDshPluginStatuses,
+  useDshSlotEntries,
+} from "./dsh_slots.tsx";
 
 /** One row the panel renders: a built-in capability or a package. */
 interface InventoryRow {
@@ -30,12 +37,14 @@ interface InventoryRow {
   loaded: boolean;
   enabled: boolean;
   reason: string;
+  webuiClient?: CorePluginWebuiClient;
 }
 
 /** Props for the section. */
 export interface PluginsSectionProps {
   plugins: InventoryRow[];
   loading: boolean;
+  webuiPlugins?: DshPluginRuntime;
 }
 
 /**
@@ -49,8 +58,12 @@ export interface PluginsSectionProps {
 export function PluginsSection({
   plugins,
   loading,
+  webuiPlugins,
 }: PluginsSectionProps): React.ReactNode {
   const [query, setQuery] = useState("");
+  const clientStatuses = useDshPluginStatuses(webuiPlugins);
+  const pluginCards = useDshSlotEntries(webuiPlugins, "settings.plugin.item");
+  const pluginTabs = useDshSlotEntries(webuiPlugins, "settings.plugins.tab");
   const [expanded, setExpanded] = useState<string | null>(null);
   const [builtinOpen, setBuiltinOpen] = useState(true);
   const [packagesOpen, setPackagesOpen] = useState(true);
@@ -182,13 +195,17 @@ export function PluginsSection({
                     stateText={
                       row.loaded
                         ? "loaded"
-                        : row.trusted
-                          ? "trusted"
-                          : "not trusted"
+                        : hasUsableWebuiClient(row)
+                          ? "WebUI client"
+                          : row.trusted
+                            ? "trusted"
+                            : "not trusted"
                     }
                     tag={
                       row.loaded ? (
                         <Tag tone="success">loaded</Tag>
+                      ) : hasUsableWebuiClient(row) ? (
+                        <Tag tone="info">WebUI client</Tag>
                       ) : row.trusted ? (
                         <Tag tone="warning">trusted</Tag>
                       ) : (
@@ -207,6 +224,82 @@ export function PluginsSection({
               </p>
             ))}
         </section>
+
+        {webuiPlugins !== undefined && clientStatuses.length > 0 && (
+          <section
+            className={inventoryCss.group}
+            data-plugin-scope="webui-client"
+          >
+            <div className={inventoryCss.groupTitleRow}>
+              <span className={inventoryCss.groupTitle}>
+                WebUI client plugins
+              </span>
+            </div>
+            <p className={inventoryCss.groupSub}>
+              DSH browser-half bundles loaded in this page
+            </p>
+            <ul className={inventoryCss.cards}>
+              {clientStatuses.map((status) => (
+                <li
+                  key={`webui-client:${status.id}`}
+                  className={inventoryCss.card}
+                  data-open="true"
+                >
+                  <div className={inventoryCss.cardContent}>
+                    <span className={inventoryCss.cardMainRow}>
+                      <strong
+                        className={inventoryCss.cardTitle}
+                        title={status.id}
+                      >
+                        {shortName(status.id)}
+                      </strong>
+                      <span className={inventoryCss.cardTrailing}>
+                        <Tag tone={statusTone(status.state)}>
+                          {status.state}
+                        </Tag>
+                      </span>
+                    </span>
+                    <span className={inventoryCss.cardDescription}>
+                      {status.reason !== ""
+                        ? status.reason
+                        : `loaded ${status.modules.length} module(s)`}
+                    </span>
+                    <span className={inventoryCss.cardMeta}>
+                      <code className={inventoryCss.cardIdentity}>
+                        {status.packageName}
+                      </code>
+                    </span>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+
+        {webuiPlugins !== undefined &&
+          (pluginCards.length > 0 || pluginTabs.length > 0) && (
+            <section
+              className={inventoryCss.group}
+              data-plugin-scope="webui-panels"
+            >
+              <div className={inventoryCss.groupTitleRow}>
+                <span className={inventoryCss.groupTitle}>Plugin panels</span>
+              </div>
+              <p className={inventoryCss.groupSub}>
+                Interfaces contributed through the DSH slots API
+              </p>
+              <div className={inventoryCss.cards}>
+                <DshSlot runtime={webuiPlugins} name="settings.plugins.tab" />
+                <DshSlot
+                  runtime={webuiPlugins}
+                  name="settings.plugin.item"
+                  excludePlugins={[
+                    ...new Set(pluginTabs.map((entry) => entry.pluginId)),
+                  ]}
+                />
+              </div>
+            </section>
+          )}
       </div>
     </div>
   );
@@ -261,7 +354,12 @@ function PluginCard(props: {
         </span>
         <span className={inventoryCss.cardDescription}>
           {row.contributes.join(", ") || "—"}
-          {row.reason !== "" ? ` · ${row.reason}` : ""}
+          {row.webuiClient !== undefined && row.webuiClient.declared
+            ? ` · WebUI client ${row.webuiClient.available ? row.webuiClient.platform : "incompatible"}`
+            : ""}
+          {row.reason !== "" && !(hasUsableWebuiClient(row) && !row.loaded)
+            ? ` · ${row.reason}`
+            : ""}
         </span>
         <span className={inventoryCss.cardMeta}>
           <code className={inventoryCss.cardIdentity}>{row.id}</code>
@@ -287,6 +385,19 @@ function PluginCard(props: {
               <dt>Configuration</dt>
               <dd>{props.stateText}</dd>
             </div>
+            {row.webuiClient !== undefined && row.webuiClient.declared && (
+              <div>
+                <dt>WebUI client</dt>
+                <dd>
+                  {row.webuiClient.available
+                    ? `available (${row.webuiClient.platform})`
+                    : row.webuiClient.reason || "unavailable"}
+                  {row.webuiClient.inject.length > 0
+                    ? ` · inject: ${row.webuiClient.inject.join(", ")}`
+                    : ""}
+                </dd>
+              </div>
+            )}
             {row.reason !== "" && (
               <div>
                 <dt>Reason</dt>
@@ -298,6 +409,26 @@ function PluginCard(props: {
       )}
     </li>
   );
+}
+
+/** Reports whether a package has a trusted, enabled WebUI client half. */
+function hasUsableWebuiClient(row: InventoryRow): boolean {
+  return (
+    row.trusted &&
+    row.enabled &&
+    row.webuiClient?.declared === true &&
+    row.webuiClient.available === true
+  );
+}
+
+/** Maps a client-plugin lifecycle state onto the shared Tag tones. */
+function statusTone(
+  state: string,
+): "success" | "warning" | "danger" | "neutral" {
+  if (state === "active") return "success";
+  if (state === "pending") return "warning";
+  if (state === "failed") return "danger";
+  return "neutral";
 }
 
 /**

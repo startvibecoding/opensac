@@ -12,6 +12,7 @@ import { BROWSER_PLUGIN_ID } from "../../browser/plugin.ts";
 import { CONTEXT_FILES_PLUGIN_ID } from "../../contextfiles/plugin.ts";
 import { CORE_TOOLS_PLUGIN_ID } from "../../tools/core_tools_plugin.ts";
 import { PLAN_PLUGIN_ID } from "../../tools/plan.ts";
+import { WEB_TOOLS_PLUGIN_ID } from "../../web/plugin.ts";
 import { IMAGE_GENERATION_PLUGIN_ID } from "../../tools/image_generation.ts";
 import { ARTIFACT_PLUGIN_ID } from "../artifact_plugin.ts";
 import { CRON_PLUGIN_ID } from "../../cron/plugin.ts";
@@ -26,6 +27,7 @@ test("every built-in capability is a standard Cordis plugin module", () => {
     CONTEXT_FILES_PLUGIN_ID,
     CORE_TOOLS_PLUGIN_ID,
     PLAN_PLUGIN_ID,
+    WEB_TOOLS_PLUGIN_ID,
     BROWSER_PLUGIN_ID,
     IMAGE_GENERATION_PLUGIN_ID,
     ARTIFACT_PLUGIN_ID,

@@ -1,4 +1,5 @@
 import { runtime as nodeRuntime } from "../platform/runtime.ts";
+import { pickNativeDirectory } from "../platform/directory_picker.ts";
 import { decodeBase64, encodeBase64 } from "../compat/encoding.ts";
 import { fileURLToPath } from "../compat/path.ts";
 import * as path from "../compat/path.ts";
@@ -27,6 +28,7 @@ import {
   type CorePromptExecution,
   type CorePromptInput,
   type CorePluginView,
+  type CorePluginWebuiClientView,
   type CoreProviderCatalogView,
   type CoreReverseRequest,
   type CoreRuntimeDependencies,
@@ -258,6 +260,7 @@ import {
   type PluginEnabledUpdate,
 } from "../agentruntime/plugin/management.ts";
 import { isPluginTrusted } from "../agentruntime/plugin/trust.ts";
+import { readDshClientBundle } from "../agentruntime/plugin/dsh_client.ts";
 import {
   AgentManagerESMAdapter,
   type ESMRoleEventSink,
@@ -581,6 +584,15 @@ export function createProductionCoreExtensionHandler(
             projectResult(project, counts.get(project.id) ?? 0),
           ),
         };
+      }
+      case "manage.workspace.browse": {
+        const raw = typeof input.path === "string" ? input.path.trim() : "";
+        return workspaceBrowseView(raw);
+      }
+      case "manage.workspace.pick": {
+        const selected = await pickNativeDirectory(signal);
+        if (selected === null) return { path: null };
+        return { path: resolveWorkspaceDirectory(selected) };
       }
       case "manage.experts.create": {
         const context = expertContext(input);
@@ -943,6 +955,32 @@ export function createProductionCoreExtensionHandler(
         refreshPluginSettings();
         return result;
       }
+      case "manage.webui.plugin.bundle": {
+        const id = requiredString(input, "id");
+        const discovery = discoverPlugins({
+          workDir: nodeRuntime.cwd(),
+          settings,
+        });
+        const plugin = discovery.plugins.find((entry) => entry.id === id);
+        if (plugin === undefined) {
+          throw new Error(
+            `plugin ${id} is not installed or is disabled in settings`,
+          );
+        }
+        if (!isPluginTrusted(id)) {
+          throw new Error(`plugin ${id} is not trusted`);
+        }
+        if (plugin.dshClient === undefined || !plugin.dshClient.declared) {
+          throw new Error(`plugin ${id} does not declare a dsh.client bundle`);
+        }
+        const bundle = readDshClientBundle(plugin.dir, plugin.dshClient);
+        return {
+          id,
+          packageName: plugin.dshClient.packageName,
+          code: bundle.code,
+          bytes: bundle.bytes,
+        };
+      }
       case "manage.appearance.list":
       case "manage.appearance.get":
         return await appearanceListView();
@@ -1170,6 +1208,20 @@ export function createProductionCoreExtensionHandler(
   };
 }
 
+/** Projects one DSH client-half inspection into the secret-safe plugin view. */
+function webuiClientView(
+  inspection: import("../agentruntime/plugin/dsh_client.ts").DshClientInspection,
+): CorePluginWebuiClientView {
+  return {
+    declared: inspection.declared,
+    platform: inspection.platform,
+    available: inspection.available,
+    inject: [...inspection.inject],
+    external: [...inspection.external],
+    reason: inspection.reason,
+  };
+}
+
 function extensionParams(value: unknown): Record<string, unknown> {
   if (
     value === undefined ||
@@ -1243,6 +1295,76 @@ function optionalStatus(value: unknown): string {
     throw new Error("attachment status must be generated or input");
   }
   return value === "input" ? "accepted" : value;
+}
+
+/** Resolves one host path to an existing directory's real path. */
+function resolveWorkspaceDirectory(raw: string): string {
+  const resolved = path.resolve(raw);
+  let realPath: string;
+  try {
+    realPath = nodeRuntime.realPathSync(resolved);
+  } catch {
+    throw new Error(`workspace directory not found: ${resolved}`);
+  }
+  let info;
+  try {
+    info = nodeRuntime.statSync(realPath);
+  } catch {
+    throw new Error(`workspace directory cannot be read: ${realPath}`);
+  }
+  if (!info.isDirectory) {
+    throw new Error(`workspace path is not a directory: ${realPath}`);
+  }
+  return realPath;
+}
+
+/** Browses one host directory for the WebUI workspace picker. */
+function workspaceBrowseView(rawPath: string): Record<string, unknown> {
+  const home =
+    nodeRuntime.env.get("HOME") ?? nodeRuntime.env.get("USERPROFILE") ?? "";
+  let expanded = rawPath;
+  if (expanded === "") expanded = nodeRuntime.cwd();
+  else if (expanded === "~") expanded = home;
+  else if (
+    (expanded.startsWith("~/") || expanded.startsWith("~\\")) &&
+    home !== ""
+  ) {
+    expanded = path.join(home, expanded.slice(2));
+  }
+  const realPath = resolveWorkspaceDirectory(expanded);
+  const directories: Array<{ name: string; path: string }> = [];
+  try {
+    for (const entry of nodeRuntime.readDirSync(realPath)) {
+      if (entry.name.startsWith(".")) continue;
+      let isDirectory = entry.isDirectory;
+      if (!isDirectory && entry.isSymlink) {
+        try {
+          isDirectory = nodeRuntime.statSync(
+            path.join(realPath, entry.name),
+          ).isDirectory;
+        } catch {
+          isDirectory = false;
+        }
+      }
+      if (!isDirectory) continue;
+      if (directories.length >= 500) break;
+      directories.push({
+        name: entry.name,
+        path: path.join(realPath, entry.name),
+      });
+    }
+  } catch {
+    throw new Error(`workspace directory cannot be listed: ${realPath}`);
+  }
+  directories.sort((left, right) => left.name.localeCompare(right.name));
+  const parentPath = path.dirname(realPath);
+  return {
+    path: realPath,
+    name: path.basename(realPath) || realPath,
+    parent: parentPath === realPath ? null : parentPath,
+    home: home !== "" ? home : null,
+    directories,
+  };
 }
 
 function projectResult(
@@ -2630,7 +2752,20 @@ const applicationSectionFields: Record<string, ReadonlySet<string>> = {
     "template",
   ]),
   toolExecution: new Set(["mode", "maxConcurrency"]),
-  webSearch: new Set(["enabled", "provider", "providerType", "model"]),
+  webSearch: new Set([
+    "enabled",
+    "provider",
+    "providerType",
+    "model",
+    "baseUrl",
+    "apiKey",
+    "apiKeyEnv",
+    "maxResults",
+    "maxQueries",
+    "searchTimeoutMs",
+    "fetchTimeoutMs",
+    "maxOutputChars",
+  ]),
   imageGeneration: new Set([
     "enabled",
     "provider",
@@ -2825,6 +2960,19 @@ function validateApplicationField(
       ["padding", "refreshInterval", "timeoutMs"].includes(field))
   ) {
     integer(0);
+    return;
+  }
+  if (
+    section === "webSearch" &&
+    [
+      "maxResults",
+      "maxQueries",
+      "searchTimeoutMs",
+      "fetchTimeoutMs",
+      "maxOutputChars",
+    ].includes(field)
+  ) {
+    integer(1);
     return;
   }
   string();
@@ -5622,6 +5770,9 @@ export async function createCoreRuntimeHost(
           enabled: true,
           loaded: active.has(plugin.id),
           reason: rejected.get(plugin.id) ?? "",
+          ...(plugin.dshClient === undefined
+            ? {}
+            : { webuiClient: webuiClientView(plugin.dshClient) }),
         });
       }
       // A settings declaration can disable a discovered package; discovery
@@ -5657,6 +5808,9 @@ export async function createCoreRuntimeHost(
               enabled: false,
               loaded: active.has(id),
               reason: rejected.get(id) ?? "",
+              ...(plugin.dshClient === undefined
+                ? {}
+                : { webuiClient: webuiClientView(plugin.dshClient) }),
             });
             continue;
           }
@@ -5676,6 +5830,9 @@ export async function createCoreRuntimeHost(
                   enabled: false,
                   loaded: active.has(id),
                   reason: rejected.get(id) ?? "",
+                  ...(declared.dshClient === undefined
+                    ? {}
+                    : { webuiClient: webuiClientView(declared.dshClient) }),
                 });
                 continue;
               }

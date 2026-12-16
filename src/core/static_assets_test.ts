@@ -158,3 +158,62 @@ test("an empty bundle directory declines everything", async () => {
     nodeRuntime.removeSync(root, { recursive: true });
   }
 });
+
+test("fetch and XHR requests do not receive the SPA index", async () => {
+  const root = bundle();
+  try {
+    const handler = createStaticAssetHandler(root);
+    const pluginFetch = new Request("http://localhost/dsh-market/status", {
+      headers: {
+        accept: "application/json",
+        "sec-fetch-dest": "empty",
+        "sec-fetch-mode": "cors",
+      },
+    });
+    assertEquals(
+      await handler.resolve("/dsh-market/status", pluginFetch),
+      undefined,
+    );
+
+    const biliProbe = new Request("http://localhost/__bili/?embed=1", {
+      headers: { accept: "*/*", "sec-fetch-dest": "empty" },
+    });
+    assertEquals(await handler.resolve("/__bili/", biliProbe), undefined);
+
+    const postRoute = new Request("http://localhost/dsh-market/install", {
+      method: "POST",
+      headers: { accept: "*/*" },
+    });
+    assertEquals(
+      await handler.resolve("/dsh-market/install", postRoute),
+      undefined,
+    );
+  } finally {
+    nodeRuntime.removeSync(root, { recursive: true });
+    nodeRuntime.removeSync(join(root, "..", "osa-static-secret.txt"));
+  }
+});
+
+test("browser document navigations still fall back to the SPA index", async () => {
+  const root = bundle();
+  try {
+    const handler = createStaticAssetHandler(root);
+    const navigation = new Request("http://localhost/session/abc123", {
+      headers: {
+        accept: "text/html,application/xhtml+xml",
+        "sec-fetch-dest": "document",
+        "sec-fetch-mode": "navigate",
+      },
+    });
+    const response = await handler.resolve("/session/abc123", navigation);
+    assertEquals(response?.status, 200);
+    assertEquals(
+      response?.headers.get("content-type"),
+      "text/html; charset=utf-8",
+    );
+    assertEquals(await response?.text(), "<html>app</html>");
+  } finally {
+    nodeRuntime.removeSync(root, { recursive: true });
+    nodeRuntime.removeSync(join(root, "..", "osa-static-secret.txt"));
+  }
+});

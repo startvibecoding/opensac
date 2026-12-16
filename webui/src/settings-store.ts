@@ -14,6 +14,7 @@ import {
   type CoreAppearanceResource,
   type CoreAppearanceSnapshot,
   type CorePluginEntry,
+  type CorePluginWebuiClient,
 } from "./core-client.ts";
 
 /** One provider entry of the catalog as the screen renders it. */
@@ -35,6 +36,8 @@ export interface PluginRow {
   /** Whether discovery kept the package (a declaration may disable it). */
   enabled: boolean;
   reason: string;
+  /** DSH WebUI client-half compatibility metadata, when declared. */
+  webuiClient?: CorePluginWebuiClient;
 }
 
 /** Everything the settings screen renders. */
@@ -97,7 +100,7 @@ export const MODE_OPTIONS = ["plan", "agent", "yolo"] as const;
 /** Owns the settings document, the model catalog, and the plugin projection. */
 export class SettingsStore {
   readonly #transport: SettingsTransport;
-  readonly #workDir: string;
+  #workDir: string;
   readonly #listeners = new Set<() => void>();
   #state: SettingsState;
   #snapshot: SettingsState;
@@ -257,6 +260,12 @@ export class SettingsStore {
     }
   }
 
+  /** Switches the work directory used by the next settings read/patch. */
+  setWorkDir(workDir: string): void {
+    const next = workDir.trim();
+    if (next !== "") this.#workDir = next;
+  }
+
   /** Sets the default provider and model in one sparse patch. */
   async selectModel(providerName: string, modelID: string): Promise<void> {
     await this.patch({ defaultProvider: providerName, defaultModel: modelID });
@@ -265,6 +274,16 @@ export class SettingsStore {
   /** Sets the product default execution mode. */
   async selectMode(mode: string): Promise<void> {
     await this.patch({ defaultMode: mode });
+  }
+
+  /** Enables/disables the built-in web tools + hosted web search. */
+  async setWebSearchEnabled(enabled: boolean): Promise<void> {
+    const raw = this.#state.document["webSearch"];
+    const current =
+      raw !== null && typeof raw === "object" && !Array.isArray(raw)
+        ? (raw as Record<string, unknown>)
+        : {};
+    await this.patch({ webSearch: { ...current, enabled } });
   }
 
   /** Applies a patch and notifies subscribers. */
@@ -304,6 +323,9 @@ export function toPluginRow(entry: CorePluginEntry): PluginRow {
     loaded: entry.loaded === true,
     enabled: entry.enabled !== false,
     reason: entry.reason ?? "",
+    ...(entry.webuiClient === undefined
+      ? {}
+      : { webuiClient: entry.webuiClient }),
   };
 }
 

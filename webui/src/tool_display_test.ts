@@ -42,3 +42,32 @@ test("non-bash tool summaries keep their existing behavior", () => {
   });
   assertEquals(toolSummary(read), "src/a.ts");
 });
+
+test("file and search tools summarize their arguments before raw output", () => {
+  assertEquals(
+    toolSummary(
+      row({
+        toolName: "read",
+        toolArgs: { path: "src/a.ts" },
+        text: "1\tconst a = 1;\n",
+      }),
+    ),
+    "src/a.ts",
+  );
+  assertEquals(
+    toolSummary(
+      row({
+        toolName: "grep",
+        toolArgs: { pattern: "TODO", path: "src" },
+        text: "src/a.ts:1:TODO",
+      }),
+    ),
+    "TODO — src",
+  );
+  assertEquals(
+    toolSummary(
+      row({ toolName: "find", toolArgs: { pattern: "*.ts" }, text: "a.ts" }),
+    ),
+    "*.ts",
+  );
+});
