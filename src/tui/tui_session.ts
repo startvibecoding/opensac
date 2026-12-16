@@ -35,6 +35,7 @@ import { AppController } from "./app_controller.ts";
 import { TuiRun } from "./tui_run.ts";
 import { localTimeZone, Translator } from "./i18n.ts";
 import { InputState } from "./input_state.ts";
+import { isCommandInput } from "./command_specs.ts";
 import { ToolModalState, type ToolModalTarget } from "./tool_modal.ts";
 import {
   type ModalBlock,
@@ -1559,7 +1560,7 @@ export class TUISession implements CommandHost {
 
   /** Dispatches one submitted line: commands locally, else a prompt run. */
   async handleSubmit(text: string): Promise<void> {
-    if (text.startsWith("/")) {
+    if (isCommandInput(text)) {
       try {
         const result = await dispatchCommand(text, this);
         if (result.message !== undefined && result.message !== "") {

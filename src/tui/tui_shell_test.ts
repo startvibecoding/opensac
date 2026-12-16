@@ -214,6 +214,60 @@ test({
 });
 
 test({
+  name: "shell coalesces a split multi-line paste across chunks",
+  sanitizeOps: false,
+  sanitizeResources: false,
+  async fn() {
+    const h = mount();
+    await sleep(60);
+    // A terminal may split one paste at an arbitrary byte boundary; the first
+    // chunk ends mid-line and must not be inserted before the rest arrives.
+    h.stdin.push("line0");
+    await sleep(2);
+    h.stdin.push("\nline1\nline2\nline3\nline4\nline5");
+    await sleep(180);
+    assertEquals(h.input.value, "[paste #1 +6 lines]");
+    h.stdin.push("\r");
+    await sleep(60);
+    assertEquals(h.submitted, ["line0\nline1\nline2\nline3\nline4\nline5"]);
+    h.unmount();
+  },
+});
+
+test({
+  name: "shell keeps newlines in a small multi-line paste without submitting",
+  sanitizeOps: false,
+  sanitizeResources: false,
+  async fn() {
+    const h = mount();
+    await sleep(60);
+    h.stdin.push("first\nsecond");
+    await sleep(150);
+    assertEquals(h.input.value, "first\nsecond");
+    assertEquals(h.submitted, []);
+    h.unmount();
+  },
+});
+
+test({
+  name: "shell submits a human Enter and does not swallow following typing",
+  sanitizeOps: false,
+  sanitizeResources: false,
+  async fn() {
+    const h = mount();
+    await sleep(60);
+    h.stdin.push("hello");
+    await sleep(40);
+    h.stdin.push("\r");
+    h.stdin.push("x");
+    await sleep(80);
+    assertEquals(h.submitted, ["hello"]);
+    assertEquals(h.input.value, "x");
+    h.unmount();
+  },
+});
+
+test({
   name: "ESM panel is exclusive and closes while output continues",
   sanitizeOps: false,
   sanitizeResources: false,

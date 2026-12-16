@@ -7,6 +7,7 @@ import { assert, assertEquals } from "../compat/assert.ts";
 import {
   commandSpecs,
   findCommandSpec,
+  isCommandInput,
   isKnownCommand,
   parseInputLine,
   splitFields,
@@ -111,6 +112,18 @@ test("parseInputLine dispatches commands, skills, and text", () => {
   const text = parseInputLine("explain the build failure");
   assertEquals(text.kind, "text");
   assertEquals(text.command, "");
+});
+
+test("multi-line content is prompt text even when it starts with a slash", () => {
+  assertEquals(isCommandInput("/clear"), true);
+  assertEquals(isCommandInput("  /mode yolo  "), true);
+  // A single-line paste with a trailing newline still runs the command.
+  assertEquals(isCommandInput("/clear\n"), true);
+  assertEquals(isCommandInput("/clear\nhello"), false);
+  assertEquals(isCommandInput("/clear\r\nhello"), false);
+  const multiline = parseInputLine("/clear\nhello");
+  assertEquals(multiline.kind, "text");
+  assertEquals(multiline.command, "");
 });
 
 test("isKnownCommand recognizes specs and rejects unknowns", () => {

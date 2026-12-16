@@ -3,7 +3,11 @@
 // bracketed paste folds to one event.
 
 import { assertEquals } from "../compat/assert.ts";
-import { coalesceSplitPaste, splitInputChunk } from "./keys.ts";
+import {
+  coalesceSplitPaste,
+  queuedInputNeedsPasteWindow,
+  splitInputChunk,
+} from "./keys.ts";
 import { test } from "#testing";
 
 test("plain text chunk becomes one text event", () => {
@@ -168,4 +172,35 @@ test("coalesceSplitPaste joins split pastes but not plain typing", () => {
   assertEquals(coalesceSplitPaste(splitInputChunk("hi")), null);
   assertEquals(coalesceSplitPaste(splitInputChunk("hi\r")), null);
   assertEquals(coalesceSplitPaste(splitInputChunk("a\rb\rc")), "a\nb\nc");
+});
+
+test("coalesceSplitPaste rejects events that arrived at human speed", () => {
+  assertEquals(
+    coalesceSplitPaste(splitInputChunk("a\rb\rc"), [0, 5, 10]),
+    "a\nb\nc",
+  );
+  // A slow gap between Enter and the next key is human typing, not a paste.
+  assertEquals(
+    coalesceSplitPaste(splitInputChunk("a\rb\rc"), [0, 80, 85]),
+    null,
+  );
+});
+
+test("queuedInputNeedsPasteWindow only extends for paste evidence", () => {
+  assertEquals(queuedInputNeedsPasteWindow(splitInputChunk("\r")), false);
+  assertEquals(queuedInputNeedsPasteWindow(splitInputChunk("a\rb")), true);
+  assertEquals(
+    queuedInputNeedsPasteWindow(splitInputChunk("a\rb"), [0, 10, 20]),
+    true,
+  );
+  assertEquals(
+    queuedInputNeedsPasteWindow(splitInputChunk("a\rb"), [0, 80, 85]),
+    false,
+  );
+  assertEquals(
+    queuedInputNeedsPasteWindow(
+      splitInputChunk("\x1b[200~line1\nline2\x1b[201~"),
+    ),
+    false,
+  );
 });

@@ -145,6 +145,27 @@ test("answering an unknown decision still clears the panel quietly", async () =>
   }
 });
 
+test("multi-line paste starting with a slash is submitted as prompt", async () => {
+  const iso = isolateConfigDir();
+  try {
+    const s = session();
+    await s.handleSubmit("/clear\nhello");
+    const messages = s.controller.store.messages;
+    assert(
+      !messages.some((m) => m.includes("Conversation cleared")),
+      "multi-line paste must not execute a command",
+    );
+    // It took the prompt path (which fails before session start here) rather
+    // than locally clearing the transcript.
+    assert(
+      messages.some((m) => m.startsWith("Error:")),
+      "expected prompt submission failure",
+    );
+  } finally {
+    iso.restore();
+  }
+});
+
 test("an early submit failure unwinds busy and surfaces the error", async () => {
   const iso = isolateConfigDir();
   try {

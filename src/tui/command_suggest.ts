@@ -7,7 +7,7 @@
 import { Translator } from "./i18n.ts";
 import { commandSpecs } from "./command_specs.ts";
 import { Suggest, type SuggestItem } from "./components/suggest/suggest.ts";
-import { splitFields } from "./command_specs.ts";
+import { isCommandInput, splitFields } from "./command_specs.ts";
 
 /** Builds suggestion items from the command spec table. */
 export function commandSuggestionItems(
@@ -30,15 +30,14 @@ export function commandSuggestionItemsForInput(
   value: string,
   tr: Translator = new Translator("en"),
 ): { items: SuggestItem[]; query: string } | undefined {
-  if (!value.startsWith("/") || value.includes("\n")) {
-    return undefined;
+  if (!isCommandInput(value)) return undefined;
+  const query = value.replace(/[\r\n]+$/, "");
+  if (!/[ \t]/.test(query)) {
+    return { items: commandSuggestionItems(tr), query };
   }
-  if (!/[ \t]/.test(value)) {
-    return { items: commandSuggestionItems(tr), query: value };
-  }
-  const items = commandArgumentSuggestionItems(value);
+  const items = commandArgumentSuggestionItems(query);
   if (items.length === 0) return undefined;
-  return { items, query: value };
+  return { items, query };
 }
 
 /** Static per-command argument tables (Go commandArgumentSuggestionItems). */

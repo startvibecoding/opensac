@@ -15,7 +15,13 @@ import { App } from "./app.tsx";
 import type { AppController } from "./app_controller.ts";
 import type { TUISession } from "./tui_session.ts";
 import type { InputState } from "./input_state.ts";
-import { coalesceSplitPaste, type KeyEvent, splitInputChunk } from "./keys.ts";
+import {
+  coalesceSplitPaste,
+  type KeyEvent,
+  queuedInputNeedsPasteWindow,
+  splitInputChunk,
+  SPLIT_PASTE_BURST_GAP_MS,
+} from "./keys.ts";
 import { formatCachePercent, formatTokens } from "./formatters.ts";
 import { formatTokenSpeed } from "./token_speed.ts";
 import { SPINNER_INTERVAL_MS, spinnerFrame } from "./spinner.ts";
@@ -37,8 +43,15 @@ export interface TuiShellProps {
   onExit: () => void;
 }
 
-/** Events are held this long to coalesce a terminal-split paste. */
-const SPLIT_PASTE_IDLE_MS = 16;
+/** Normal input batching window (~60fps). */
+const INPUT_IDLE_MS = 16;
+/** Extended idle window held only while queued events look like a split paste. */
+const SPLIT_PASTE_IDLE_MS = 120;
+
+interface TimedKeyEvent {
+  event: KeyEvent;
+  arrived: number;
+}
 
 export function TuiShell({
   session,
@@ -60,8 +73,11 @@ export function TuiShell({
   const externalSpin = spin !== undefined;
   const frame = spin ?? localSpin;
 
-  const queueRef = useRef<KeyEvent[]>([]);
+  const queueRef = useRef<TimedKeyEvent[]>([]);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const scheduledTargetRef = useRef(0);
+  const lastInputEventAtRef = useRef(0);
+  const lastTickLateRef = useRef(0);
   const handlersRef = useRef({ session, controller, exit, onExit, onSubmit });
 
   handlersRef.current = { session, controller, exit, onExit, onSubmit };
@@ -131,17 +147,33 @@ export function TuiShell({
         timerRef.current = null;
       }
     };
+    const isCompleteMultilinePaste = (item: TimedKeyEvent): boolean =>
+      item.event.type === "text" &&
+      item.event.paste &&
+      /[\r\n]/.test(item.event.text);
     const flush = () => {
       cancelTimer();
-      const events = queueRef.current;
+      const batch = queueRef.current;
       queueRef.current = [];
-      if (events.length === 0) return;
+      if (batch.length === 0) return;
+      const events = batch.map((item) => item.event);
+      const arrived = batch.map((item) => item.arrived);
+      // A stalled update loop distorts arrival timestamps, so this batch can
+      // no longer be told apart from a paste burst. Submit instead of folding.
+      const timingReliable =
+        lastTickLateRef.current <= SPLIT_PASTE_BURST_GAP_MS;
+      lastTickLateRef.current = 0;
       const current = handlersRef.current;
-      const coalesced = coalesceSplitPaste(events);
-      if (coalesced !== null) {
-        current.session.input.insertPaste(coalesced);
-        forceRender((n) => n + 1);
-        return;
+      // A complete bracketed paste is whole on its own; never merge it with
+      // keys that follow in the same batch (for example a quick Enter).
+      const completePaste = batch.some(isCompleteMultilinePaste);
+      if (timingReliable && !completePaste) {
+        const coalesced = coalesceSplitPaste(events, arrived);
+        if (coalesced !== null) {
+          current.session.input.insertPaste(coalesced);
+          forceRender((n) => n + 1);
+          return;
+        }
       }
       for (const ev of events) {
         processEvent(ev, current.session, current.controller, current);
@@ -150,36 +182,76 @@ export function TuiShell({
     };
     const schedule = () => {
       cancelTimer();
-      timerRef.current = setTimeout(flush, SPLIT_PASTE_IDLE_MS);
+      const queue = queueRef.current;
+      if (queue.length === 0) return;
+      const events = queue.map((item) => item.event);
+      const arrived = queue.map((item) => item.arrived);
+      const delay = queuedInputNeedsPasteWindow(events, arrived)
+        ? SPLIT_PASTE_IDLE_MS
+        : INPUT_IDLE_MS;
+      const target = queue[queue.length - 1].arrived + delay;
+      scheduledTargetRef.current = target;
+      timerRef.current = setTimeout(
+        () => {
+          timerRef.current = null;
+          const late = Date.now() - scheduledTargetRef.current;
+          if (late > lastTickLateRef.current) {
+            lastTickLateRef.current = late;
+          }
+          flush();
+        },
+        Math.max(0, target - Date.now()),
+      );
+    };
+    const enqueue = (event: KeyEvent, arrived: number) => {
+      queueRef.current.push({ event, arrived });
+      lastInputEventAtRef.current = arrived;
+      schedule();
     };
     const onInput = (chunk: string) => {
       const events = splitInputChunk(chunk);
       if (events.length === 0) return;
-      // Plain keystrokes and short text apply immediately; only a chunk that
-      // could be part of a terminal-split paste (a newline, a bare Enter, or
-      // text while events are already pending) waits for the idle window.
-      const couldBePaste =
-        queueRef.current.length > 0 ||
-        events.some(
-          (ev) =>
-            (ev.type === "text" && (ev.paste || ev.text.includes("\n"))) ||
-            (ev.type === "key" &&
-              (ev.name === "enter" || ev.name === "newline")),
-        );
-      if (!couldBePaste) {
-        for (const ev of events) {
+      for (const ev of events) {
+        const now = Date.now();
+        if (ev.type === "text" || ev.name === "newline") {
+          enqueue(ev, now);
+          continue;
+        }
+        if (ev.type === "key" && ev.name === "enter") {
+          const lastEventAt = lastInputEventAtRef.current;
+          // Defer Enter only while it still belongs to the same machine-speed
+          // burst (a real split paste). A human Enter submits immediately so
+          // the keys that follow cannot be swallowed as a pasted newline.
+          const deferEnter =
+            !handlersRef.current.session.input.suggestionsVisible &&
+            (queueRef.current.length > 0 ||
+              (lastEventAt !== 0 &&
+                now - lastEventAt <= SPLIT_PASTE_BURST_GAP_MS));
+          if (deferEnter) {
+            enqueue(ev, now);
+            continue;
+          }
+          flush();
           processEvent(
             ev,
             handlersRef.current.session,
             handlersRef.current.controller,
             handlersRef.current,
           );
+          forceRender((n) => n + 1);
+          continue;
         }
+        // Special keys apply immediately; flush pending text first so their
+        // relative order is preserved (type, then Backspace/arrow).
+        flush();
+        processEvent(
+          ev,
+          handlersRef.current.session,
+          handlersRef.current.controller,
+          handlersRef.current,
+        );
         forceRender((n) => n + 1);
-        return;
       }
-      queueRef.current.push(...events);
-      schedule();
     };
     internal_eventEmitter.on("input", onInput);
     return () => {

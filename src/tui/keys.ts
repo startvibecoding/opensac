@@ -43,6 +43,13 @@ export type KeyName =
 /** Text runs longer than this are treated as pastes without bracketed markers. */
 export const PASTE_TEXT_THRESHOLD = 500;
 
+/**
+ * Upper bound on the gap between events of one machine-speed pasted burst.
+ * A terminal delivers a paste in one or more back-to-back writes, so its key
+ * events arrive microseconds apart; human typing never does.
+ */
+export const SPLIT_PASTE_BURST_GAP_MS = 30;
+
 /** CSI sequences that start a bracketed paste. */
 const PASTE_START = "\u001b[200~";
 const PASTE_END = "\u001b[201~";
@@ -283,21 +290,29 @@ function parseEscape(
  * or null when the run is ordinary typing. This mirrors the Go App's
  * `coalescedSplitPaste`.
  */
-export function coalesceSplitPaste(events: KeyEvent[]): string | null {
+export function coalesceSplitPaste(
+  events: KeyEvent[],
+  arrived?: readonly number[],
+): string | null {
+  // Only one machine-speed burst can be a split paste. Slower gaps are the
+  // user typing, and coalescing those would swallow a real Enter and append
+  // the text that follows it to the still-unsubmitted input.
+  if (arrived !== undefined && !isSplitPasteBurst(arrived)) return null;
   let out = "";
   let enterCount = 0;
   let sawEnter = false;
   let textAfterEnter = false;
   for (const ev of events) {
     if (ev.type === "text") {
-      if (ev.text === "") continue;
+      const text = ev.text.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
+      if (text === "") continue;
       if (sawEnter) textAfterEnter = true;
-      enterCount += (ev.text.match(/\n/g) ?? []).length;
-      if (ev.text.includes("\n")) {
+      enterCount += (text.match(/\n/g) ?? []).length;
+      if (text.includes("\n")) {
         sawEnter = true;
         textAfterEnter = true;
       }
-      out += ev.text;
+      out += text;
       continue;
     }
     switch (ev.name) {
@@ -322,4 +337,58 @@ export function coalesceSplitPaste(events: KeyEvent[]): string | null {
   }
   if (enterCount === 0 || !textAfterEnter) return null;
   return out;
+}
+
+/**
+ * Reports whether queued events still look like an in-flight split paste that
+ * needs the extended idle window before flushing. Newline-bearing text and
+ * Enter keys adjacent to text are paste evidence; a lone deferred Enter (or a
+ * run of Enters) carries none, so it keeps the normal input delay and submits
+ * promptly. Complete bracketed paste events are delivered whole and do not
+ * extend the window either.
+ */
+export function queuedInputNeedsPasteWindow(
+  events: KeyEvent[],
+  arrived?: readonly number[],
+): boolean {
+  let hasEnter = false;
+  let hasText = false;
+  for (const ev of events) {
+    if (ev.type === "text") {
+      const text = ev.text.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
+      if (text === "") continue;
+      if (text.includes("\n")) {
+        if (ev.paste) continue;
+        return true;
+      }
+      hasText = true;
+      continue;
+    }
+    switch (ev.name) {
+      case "enter":
+        if (ev.alt) continue;
+        hasEnter = true;
+        break;
+      case "newline":
+        hasEnter = true;
+        break;
+      case "space":
+        hasText = true;
+        break;
+    }
+  }
+  if (!hasEnter || !hasText) return false;
+  if (arrived !== undefined && !isSplitPasteBurst(arrived)) return false;
+  return true;
+}
+
+/** True when every queued event arrived within one paste burst window. */
+export function isSplitPasteBurst(
+  arrived: readonly number[],
+  gapMs: number = SPLIT_PASTE_BURST_GAP_MS,
+): boolean {
+  for (let i = 1; i < arrived.length; i++) {
+    if (arrived[i] - arrived[i - 1] > gapMs) return false;
+  }
+  return true;
 }

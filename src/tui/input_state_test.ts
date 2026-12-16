@@ -65,6 +65,14 @@ test("history navigation recalls and restores the draft", () => {
   assertEquals(s.value, "draft");
 });
 
+test("multi-line content is not a slash command", () => {
+  const s = state();
+  s.insertText("/clear\nhello");
+  assertEquals(s.commandInputActive(), false);
+  assertEquals(s.commandNameInputActive(), false);
+  assertEquals(s.suggestionsVisible, false);
+});
+
 test("slash command suggestions filter and accept", () => {
   const s = state();
   s.insertText("/mo");

@@ -239,6 +239,17 @@ export function splitFields(input: string): string[] {
 }
 
 /**
+ * Reports whether an input line should be dispatched as a slash command.
+ * Multi-line content is always prompt text, even when it starts with "/";
+ * trailing whitespace/newlines are trimmed first so a single-line paste like
+ * "/clear\n" still runs the command.
+ */
+export function isCommandInput(input: string): boolean {
+  const trimmed = input.trim();
+  return trimmed.startsWith("/") && !/[\r\n]/.test(trimmed);
+}
+
+/**
  * ParsedInput is the dispatch-level shape of one input line: either a slash
  * command (with `/skill:<name>` as its own form) or plain prompt text.
  */
@@ -260,6 +271,9 @@ export function parseInputLine(line: string): ParsedInput {
   const parts = splitFields(line);
   if (parts.length === 0) {
     return { kind: "text", command: "", args: [] };
+  }
+  if (!isCommandInput(line)) {
+    return { kind: "text", command: "", args: parts };
   }
   const first = parts[0];
   if (first.startsWith("/skill:")) {

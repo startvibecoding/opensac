@@ -13,6 +13,7 @@ import {
   commandSuggestionItems,
   commandSuggestionItemsForInput,
 } from "./command_suggest.ts";
+import { isCommandInput } from "./command_specs.ts";
 import { Translator } from "./i18n.ts";
 import { type KeyName } from "./keys.ts";
 import { PasteStore } from "./paste.ts";
@@ -96,14 +97,13 @@ export class InputState {
 
   /** True while the draft is a slash command without a newline. */
   commandInputActive(): boolean {
-    const value = this.editor.value;
-    return value.startsWith("/") && !value.includes("\n");
+    return isCommandInput(this.editor.value);
   }
 
   /** True while the command name (before the first space) is being typed. */
   commandNameInputActive(): boolean {
     const value = this.editor.value;
-    return value.startsWith("/") && !/[ \t\n]/.test(value);
+    return isCommandInput(value) && !/[ \t]/.test(value);
   }
 
   get suggestionsVisible(): boolean {
