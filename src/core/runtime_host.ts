@@ -1434,6 +1434,7 @@ function settingsPatch(
     "thinkingLevel",
     "sandboxEnabled",
     "sandboxLevel",
+    "aiAutoReview",
     "webSearchEnabled",
   ]);
   const fields = Object.keys(patch);
@@ -1451,6 +1452,8 @@ function settingsPatch(
     ...settings,
     sandbox:
       settings.sandbox === undefined ? undefined : { ...settings.sandbox },
+    approval:
+      settings.approval === undefined ? undefined : { ...settings.approval },
     webSearch:
       settings.webSearch === undefined ? undefined : { ...settings.webSearch },
   };
@@ -1535,6 +1538,17 @@ function settingsPatch(
         }
         next.webSearch = { ...(next.webSearch ?? {}), enabled: raw };
         updates.webSearch = next.webSearch;
+        break;
+      }
+      case "aiAutoReview": {
+        if (typeof raw !== "boolean") {
+          throw new Error("aiAutoReview must be boolean");
+        }
+        next.approval = {
+          ...(next.approval ?? {}),
+          aiAutoReview: raw,
+        };
+        updates.approval = next.approval;
         break;
       }
     }
@@ -2802,7 +2816,12 @@ const applicationSectionFields: Record<string, ReadonlySet<string>> = {
     "tmpSize",
     "protectGit",
   ]),
-  approval: new Set(["bashWhitelist", "bashBlacklist", "confirmBeforeWrite"]),
+  approval: new Set([
+    "aiAutoReview",
+    "bashWhitelist",
+    "bashBlacklist",
+    "confirmBeforeWrite",
+  ]),
 };
 
 function applicationPatch(
@@ -2933,7 +2952,8 @@ function validateApplicationField(
     (section === "statusLine" && field === "enabled") ||
     (["enabled", "allowNetwork", "protectGit"].includes(field) &&
       section === "sandbox") ||
-    (section === "approval" && field === "confirmBeforeWrite")
+    (section === "approval" &&
+      (field === "confirmBeforeWrite" || field === "aiAutoReview"))
   ) {
     bool();
     return;
@@ -3079,6 +3099,7 @@ function applicationView(settings: Settings): Record<string, unknown> {
       protectGit: sandbox?.protectGit ?? false,
     },
     approval: {
+      aiAutoReview: approval?.aiAutoReview === true,
       bashWhitelist: [...(approval?.bashWhitelist ?? [])],
       bashBlacklist: [...(approval?.bashBlacklist ?? [])],
       confirmBeforeWrite: approval?.confirmBeforeWrite === true,
@@ -3178,6 +3199,7 @@ function settingsView(settings: Settings): Record<string, unknown> {
     providers: providerViews(settings),
     sandboxEnabled: settings.sandbox?.enabled ?? false,
     sandboxLevel: settings.sandbox?.level ?? "",
+    aiAutoReview: settings.approval?.aiAutoReview !== false,
     webSearchEnabled: isWebSearchEnabled(settings),
     skillsDisabled: [...(skillsDisabled(settings) ?? [])],
     memoryEnabled: true,

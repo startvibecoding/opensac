@@ -87,7 +87,9 @@ test("beforeToolCall chain: kernel policy node runs ahead of an adapter hook", (
 });
 
 test("beforeToolCall chain allows when no policy forces and no hook contributes", () => {
-  const chain = buildBeforeToolCallChain(new ExecutionPolicy());
+  const chain = buildBeforeToolCallChain(
+    new ExecutionPolicy({ source: SOURCE_TUI }),
+  );
   assert.equal(chain.isEmpty, true);
   assert.equal(
     chain.compile(isBlockingToolResult)(callCtx(HIGH_RISK)),

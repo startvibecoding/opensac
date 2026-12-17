@@ -144,10 +144,10 @@ test("session/new creates a runtime and projects modes", async () => {
     currentModeId: string;
     availableModes: { id: string; name: string }[];
   };
-  assertEquals(modes.availableModes.length, 4);
+  assertEquals(modes.availableModes.length, 3);
   assertEquals(
     modes.availableModes.map((m) => m.id),
-    ["agent", "plan", "yolo", "os"],
+    ["agent", "yolo", "os"],
   );
   assert(server.sessionRuntime(sessionId) !== null);
 });

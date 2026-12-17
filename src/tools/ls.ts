@@ -44,12 +44,12 @@ export class LsTool implements Tool {
     };
   }
 
-  execute(_ctx: ToolContext, params: Record<string, unknown>): ToolResult {
+  execute(ctx: ToolContext, params: Record<string, unknown>): ToolResult {
     let dirPath = this.#registry.getWorkDir();
     const v = params["path"];
     if (typeof v === "string" && v !== "") {
       try {
-        dirPath = this.#registry.resolvePath(v);
+        dirPath = this.#registry.resolveToolPath(ctx, v, false);
       } catch (err) {
         throw new Error(`invalid path: ${messageOf(err)}`);
       }
@@ -71,6 +71,12 @@ export class LsTool implements Tool {
     for (const entry of entries) {
       const name = entry.name;
       if (name.startsWith(".")) continue;
+      if (
+        this.#registry.checkFileAccess(ctx, join(dirPath, name), false) !==
+        undefined
+      ) {
+        continue;
+      }
 
       let info: FileInfo;
       try {

@@ -92,7 +92,7 @@ export class EditTool implements Tool {
 
     let p: string;
     try {
-      p = this.#registry.resolvePath(pathParam);
+      p = this.#registry.resolveToolPath(ctx, pathParam, true);
     } catch (err) {
       throw new Error(`invalid path: ${messageOf(err)}`);
     }

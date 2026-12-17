@@ -57,7 +57,7 @@ test("commandSpecs keeps the Go spec table exactly", () => {
     expectedNames,
   );
   // Usage strings are protocol text and must remain English/unchanged.
-  assertEquals(findCommandSpec("/mode")?.usage, "/mode [plan|agent|yolo|os]");
+  assertEquals(findCommandSpec("/mode")?.usage, "/mode [agent|yolo|os]");
   assertEquals(
     findCommandSpec("/sessions")?.usage,
     "/sessions [ls|set <id>|clear|del <id>|fork]",

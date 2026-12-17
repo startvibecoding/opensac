@@ -4,12 +4,7 @@
 // the `opensac` and the namespaced `opensac.dev` keys. Unknown metadata is ignored
 // by design so clients can roll out optional fields independently.
 
-import {
-  MODE_AGENT,
-  MODE_OS,
-  MODE_PLAN,
-  MODE_YOLO,
-} from "../agentruntime/source.ts";
+import { modeChoices } from "../agentruntime/session_options.ts";
 import type { SessionRuntime } from "../agentruntime/session_runtime.ts";
 
 /** One editor cursor selection snapshot carried by prompt metadata. */
@@ -141,12 +136,10 @@ export function sessionModes(
   const mode = runtime.configSnapshot().mode;
   return {
     currentModeId: mode,
-    availableModes: [
-      { id: MODE_AGENT, name: "Agent" },
-      { id: MODE_PLAN, name: "Plan" },
-      { id: MODE_YOLO, name: "Yolo" },
-      { id: MODE_OS, name: "OS" },
-    ],
+    availableModes: modeChoices().map((choice) => ({
+      id: choice.value,
+      name: choice.name,
+    })),
   };
 }
 

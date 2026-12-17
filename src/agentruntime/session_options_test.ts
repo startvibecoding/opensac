@@ -67,6 +67,10 @@ test("SessionConfigOptionsWithProvidersBuildsSortedCatalog", () => {
 
   const mode = options.find((o) => o.id === CONFIG_OPTION_MODE)!;
   assertEquals(mode.currentValue, MODE_YOLO);
+  assertEquals(
+    mode.options!.map((c) => c.value),
+    ["agent", "yolo", "os"],
+  );
 
   // Thinking level appears only for a reasoning model.
   const thinking = options.find((o) => o.id === CONFIG_OPTION_THINKING_LEVEL)!;

@@ -279,9 +279,9 @@ test("/quit requests exit", async () => {
 
 test("/mode validates and mutates", async () => {
   const { host: h, calls } = host();
-  const ok = await dispatchCommand("/mode plan", h);
+  const ok = await dispatchCommand("/mode agent", h);
   assertEquals(ok.error, undefined);
-  assertEquals(calls, ["setMode:plan"]);
+  assertEquals(calls, ["setMode:agent"]);
   const bad = await dispatchCommand("/mode bogus", h);
   assertEquals(bad.error, true);
   // Bare /mode reports the current mode.

@@ -63,7 +63,7 @@ export function commandArgumentSuggestionItems(value: string): SuggestItem[] {
       break;
     case "/mode":
       if (argIndex === 1) {
-        return argumentItems(cmd, ["plan", "agent", "yolo", "os"]);
+        return argumentItems(cmd, ["agent", "yolo", "os"]);
       }
       break;
     case "/think":

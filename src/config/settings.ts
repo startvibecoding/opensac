@@ -265,8 +265,13 @@ export interface RetrySettings {
 }
 
 export interface ApprovalSettings {
+  /** An independent agent reviews Agent-mode approvals by default. */
+  aiAutoReview?: boolean;
+  /** Command prefixes that auto-approve in agent mode. */
   bashWhitelist?: string[];
+  /** Command prefixes that always require approval, including yolo/os. */
   bashBlacklist?: string[];
+  /** Requires approval before write/edit/insert tools run in agent mode. */
   confirmBeforeWrite?: boolean;
 }
 
@@ -558,17 +563,8 @@ export function defaultSettings(): Settings {
     theme: "dark",
     retry: { enabled: true, maxRetries: 5, baseDelayMs: 3000 },
     approval: {
-      bashWhitelist: [
-        "go ",
-        "make ",
-        "git ",
-        "npm ",
-        "yarn ",
-        "node ",
-        "python ",
-        "pip ",
-      ],
-      confirmBeforeWrite: true,
+      aiAutoReview: true,
+      confirmBeforeWrite: false,
     },
   };
 }
@@ -850,6 +846,7 @@ function jsonRetry(r: RetrySettings): Record<string, unknown> {
 
 function jsonApproval(a: ApprovalSettings): Record<string, unknown> {
   const o: Record<string, unknown> = {};
+  put(o, "aiAutoReview", a.aiAutoReview);
   putNonEmpty(o, "bashWhitelist", a.bashWhitelist);
   putNonEmpty(o, "bashBlacklist", a.bashBlacklist);
   put(o, "confirmBeforeWrite", a.confirmBeforeWrite);
@@ -1070,7 +1067,12 @@ const SETTINGS_OBJECT_KEYS: Record<string, Set<string>> = {
     "protectGit",
   ]),
   retry: new Set(["enabled", "maxRetries", "baseDelayMs"]),
-  approval: new Set(["bashWhitelist", "bashBlacklist", "confirmBeforeWrite"]),
+  approval: new Set([
+    "aiAutoReview",
+    "bashWhitelist",
+    "bashBlacklist",
+    "confirmBeforeWrite",
+  ]),
   decision: new Set(["timeoutMs"]),
   pluginPolicy: new Set([
     "hookTimeoutMs",
@@ -1321,12 +1323,16 @@ export function loadSettingsFor(cwd: string): Settings {
   const projectPathValue = projectPathFor(cwd, "settings.json");
   const projectData = readTextFileIfExists(projectPathValue);
   if (projectData !== undefined) {
+    const approver = s.approval?.aiAutoReview;
     try {
       s = parseSettings(s, projectData);
     } catch (err) {
       throw new Error(
         `parse project settings ${projectPathValue}: ${(err as Error).message}`,
       );
+    }
+    if (approver !== undefined) {
+      s.approval = { ...(s.approval ?? {}), aiAutoReview: approver };
     }
   }
 
@@ -1384,6 +1390,7 @@ export function loadSettingsWithMeta(): {
   const projectPathValue = projectSettingsPath();
   const projectData = readTextFileIfExists(projectPathValue);
   if (projectData !== undefined) {
+    const approver = s.approval?.aiAutoReview;
     try {
       s = parseSettings(s, projectData);
     } catch (err) {
@@ -1393,6 +1400,9 @@ export function loadSettingsWithMeta(): {
           `Warning: invalid project settings backed up and ignored: ${err}\n`,
         ),
       );
+    }
+    if (approver !== undefined) {
+      s.approval = { ...(s.approval ?? {}), aiAutoReview: approver };
     }
   } else if (Verbose) {
     if (readTextFileIfExists(projectPath("setting.json")) !== undefined) {
@@ -2350,15 +2360,21 @@ export function sandboxSettingsOptions(s: SandboxSettings): SandboxOptions {
 }
 
 /**
- * Resolves the sandbox Level from settings once for every entry point.
- * Disabled settings mean direct execution (Level.None); "strict" requires
- * the strict backend; anything else is the best-effort standard level.
+ * Resolves the configured sandbox Level from settings once for every entry
+ * point. Disabled settings mean direct execution (Level.None); "strict"
+ * requires the strict backend; anything else is the standard level. Agent mode
+ * still defaults to the standard workspace-writable sandbox in run resolution.
  */
 export function sandboxLevelFromSettings(
   settings: Settings | undefined,
 ): Level {
   if (!settings?.sandbox?.enabled) return Level.None;
   return settings.sandbox.level === "strict" ? Level.Strict : Level.Standard;
+}
+
+/** Reports whether Agent-mode AI review is enabled for these settings. */
+export function aiAutoReviewEnabled(settings: Settings | undefined): boolean {
+  return settings?.approval?.aiAutoReview === true;
 }
 
 /** Returns the configured disabled skill names, or undefined. */

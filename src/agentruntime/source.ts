@@ -86,7 +86,8 @@ export class ExecutionPolicy {
     if (requested !== "" && !isValidMode(requested)) {
       throw new Error(`invalid mode ${JSON.stringify(requested)}`);
     }
-    const session = trimSpace(sessionMode);
+    let session = trimSpace(sessionMode);
+    if (session === "router") session = MODE_PLAN;
     if (session !== "" && !isValidMode(session)) {
       throw new Error(`invalid mode ${JSON.stringify(session)}`);
     }
@@ -94,6 +95,7 @@ export class ExecutionPolicy {
     if (session !== "") return session;
     let defaultMode = trimSpace(this.defaultMode);
     if (defaultMode === "") defaultMode = MODE_YOLO;
+    if (defaultMode === "router") return MODE_PLAN;
     if (!isValidMode(defaultMode)) {
       throw new Error(`invalid default mode ${JSON.stringify(defaultMode)}`);
     }
@@ -189,6 +191,30 @@ export function isValidMode(mode: string): boolean {
     default:
       return false;
   }
+}
+
+/** Reports whether a mode can initialize a project (legacy plan cannot). */
+export function canInitializeProject(mode: string): boolean {
+  switch (trimSpace(mode)) {
+    case MODE_AGENT:
+    case MODE_YOLO:
+    case MODE_OS:
+      return true;
+    default:
+      return false;
+  }
+}
+
+/** Reports whether a user message is an explicit read-only planning request. */
+export function isPlanningRequest(text: string): boolean {
+  const fields = text
+    .trim()
+    .split(/\s+/)
+    .filter((f) => f !== "");
+  return (
+    (fields.length > 0 && fields[0] === "/plan") ||
+    (fields.length >= 2 && fields[0] === "/mode" && fields[1] === MODE_PLAN)
+  );
 }
 
 /**

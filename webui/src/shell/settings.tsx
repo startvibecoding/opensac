@@ -288,6 +288,7 @@ function GeneralSection(props: {
     readTheme(),
   );
   const mode = stringOf(props.state.document["defaultMode"]) || "yolo";
+  const aiAutoReview = props.state.document["aiAutoReview"] !== false;
   const choose = (next: ThemePreference): void => {
     setPreference(next);
     applyTheme(next);
@@ -333,6 +334,22 @@ function GeneralSection(props: {
             </option>
           ))}
         </select>
+      </div>
+
+      <div className={preferenceCss.row}>
+        <div className={preferenceCss.rowText}>
+          <span className={preferenceCss.title}>Agent AI review</span>
+          <span className={preferenceCss.desc}>
+            In Agent mode an independent reviewer decides risk approvals; turn
+            it off to review those requests yourself.
+          </span>
+        </div>
+        <Switch
+          checked={aiAutoReview}
+          label="Enable Agent AI approval review"
+          disabled={props.state.saving}
+          onChange={(next) => void props.store.setAiAutoReview(next)}
+        />
       </div>
 
       <div className={preferenceCss.row}>

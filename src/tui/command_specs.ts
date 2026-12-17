@@ -40,7 +40,7 @@ export const commandSpecs: CommandSpec[] = [
   {
     name: "/mode",
     value: "/mode ",
-    usage: "/mode [plan|agent|yolo|os]",
+    usage: "/mode [agent|yolo|os]",
     description: "commands.mode.description",
   },
   {

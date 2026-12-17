@@ -47,6 +47,7 @@ export {
   type ModelCompat,
   type ModelCompatFallback,
   type ModelConfig,
+  aiAutoReviewEnabled,
   modelMaxTokensWasSet,
   normalizeSamplingPtr,
   normalizeWebSearchSettings,

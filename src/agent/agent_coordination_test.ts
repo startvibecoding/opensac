@@ -257,5 +257,8 @@ test("needsApproval method reads the agent's mode and rules", () => {
     },
     undefined,
   );
-  assert(!allowed.needsApproval("write", { path: "any/file.go" }));
+  assert(
+    allowed.needsApproval("write", { path: "any/file.go" }),
+    "explicit confirmBeforeWrite wins over autoEdit",
+  );
 });

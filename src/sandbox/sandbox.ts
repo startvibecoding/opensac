@@ -104,6 +104,12 @@ export interface Sandbox {
   name(): string;
   /** Returns the sandbox level. */
   level(): Level;
+  /** Checks a resolved path against the sandbox's file-level policy. */
+  checkFileAccess?(path: string, write: boolean): Error | undefined;
+  /** Reports whether direct writes to Git metadata are protected. */
+  gitWriteProtected?(): boolean;
+  /** Returns the verified one-shot Git write scope, when supported. */
+  gitWriteScope?(): string;
 }
 
 /** Implemented by backends that can temporarily remove the Git deny rule. */
@@ -130,6 +136,8 @@ export class Manager {
   #active: Sandbox | undefined;
   #initErr: Error | undefined;
   #fallbackErr: Error | undefined;
+  #projectDir: string;
+  #options: Options;
 
   constructor(projectDir: string, opts: Options = {}) {
     let effective = opts;
@@ -140,6 +148,8 @@ export class Manager {
       normalizeErr = err instanceof Error ? err : new Error(String(err));
     }
     this.#initErr = normalizeErr;
+    this.#projectDir = projectDir;
+    this.#options = effective;
 
     this.#sandboxes.set(Level.None, createNoneSandbox());
     this.#sandboxes.set(
@@ -150,6 +160,11 @@ export class Manager {
       Level.Strict,
       createPlatformSandbox(projectDir, Level.Strict, effective),
     );
+  }
+
+  /** Returns the file-level policy for a level even when no backend exists. */
+  filePolicy(level: Level): FilePolicy {
+    return createFilePolicy(this.#projectDir, level, this.#options);
   }
 
   /**
@@ -241,4 +256,8 @@ export function formatSandboxInfo(s: Sandbox | undefined): string {
 // import cycle between the manager and its backends.
 import { createNoneSandbox } from "./none.ts";
 import { createPlatformSandbox } from "./platform.ts";
-import { normalizeOptions } from "./policy.ts";
+import {
+  createFilePolicy,
+  type FilePolicy,
+  normalizeOptions,
+} from "./policy.ts";

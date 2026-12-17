@@ -98,6 +98,13 @@ import {
 import { createImageGenerationContribution } from "../tools/image_generation.ts";
 import { createWebToolsContribution } from "../web/plugin.ts";
 import { isWebSearchEnabled } from "../config/settings.ts";
+import { sandboxBashApproval } from "./tool_policy.ts";
+import { resolveRunSandbox as resolveRunSandboxFor } from "./mode_sandbox.ts";
+import { reviewApproval as reviewApprovalImpl } from "./approval_review.ts";
+import {
+  requireSingleSubmissionPolicy,
+  singleSubmissionStop,
+} from "../agent/single_submission.ts";
 import { createSkillRefContribution } from "../tools/skill_ref.ts";
 import { createRegistry, type Registry, type Tool } from "../tools/tool.ts";
 import {
@@ -161,6 +168,7 @@ import {
 } from "./session_source.ts";
 import {
   ExecutionPolicy,
+  MODE_OS,
   MODE_YOLO,
   policyForSource,
   resolveIterationBudget,
@@ -401,6 +409,44 @@ export class SessionRuntime {
       policyDefault,
     );
     return policyForSource(resolved.resolution.source, policyDefault);
+  }
+
+  /** Runtime-owned approval reviewer entry for shared AgentManager builds. */
+  reviewApproval(
+    parent: import("../agent/agent.ts").Agent,
+    approvalId: string,
+    toolCallId: string,
+    toolName: string,
+    args: Record<string, unknown>,
+    ctx: RunContext | undefined,
+  ) {
+    return reviewApprovalImpl(
+      this,
+      parent,
+      approvalId,
+      toolCallId,
+      toolName,
+      args,
+      ctx?.signal,
+    );
+  }
+
+  /** Resolves one run's effective sandbox backend for the shared factory path. */
+  resolveRunSandbox(
+    mode: string,
+    directory: string,
+    settings: import("../config/settings.ts").Settings | undefined,
+    inherited?: Level,
+  ) {
+    return resolveRunSandboxFor(
+      mode,
+      directory,
+      settings ?? this.resourceSettings ?? undefined,
+      this.sandboxMgr,
+      this.registry?.getSandbox(),
+      this.sandboxEnabled,
+      inherited,
+    );
   }
 
   /** Resolves one source/mode pair from Runtime-owned identity. */
@@ -878,6 +924,11 @@ export class SessionRuntime {
       }
       case CONFIG_OPTION_MODE: {
         const mode = this.resolvePolicy(currentMode, value, MODE_YOLO).mode;
+        if (mode === MODE_OS && this.expert !== null && this.expert.team) {
+          throw new Error(
+            "OS mode only supports bash and cannot run an expert team",
+          );
+        }
         if (manager !== undefined) {
           manager.appendModeChange(mode);
         }
@@ -1862,6 +1913,64 @@ export class SessionRuntime {
     }
     const policy = this.resolvedExecutionPolicy(MODE_YOLO);
     mode = policy.resolveMode("", mode);
+    const sandboxToolNames = new Set([
+      "bash",
+      "read",
+      "write",
+      "edit",
+      "insert",
+      "ls",
+      "find",
+      "grep",
+    ]);
+    let runSandbox: import("../sandbox/sandbox.ts").Sandbox | undefined;
+    let sandboxError: Error | undefined;
+    if (registry.all().some((t) => sandboxToolNames.has(t.name()))) {
+      const resolvedSandbox = resolveRunSandboxFor(
+        mode,
+        registry.getWorkDir(),
+        settings,
+        sandboxMgr,
+        registry.getSandbox(),
+        this.sandboxEnabled,
+      );
+      runSandbox = resolvedSandbox.sandbox;
+      sandboxError = resolvedSandbox.error;
+    }
+    let compactionSettings = this.compactionSettings(settings);
+    let maxIterations = opts.maxIterations;
+    let isolated:
+      import("../agent/isolated_turn.ts").IsolatedTurnPolicy | undefined;
+    let shouldStopAfterTurn:
+      | ((turn: {
+          toolResults: import("../provider/types.ts").Message[];
+        }) => boolean)
+      | undefined;
+    if ((opts.submissionTool ?? "") !== "") {
+      const registration = registry.all();
+      if (
+        opts.minimalContext !== true ||
+        opts.auxiliaryRole !== true ||
+        manager !== undefined ||
+        registration.length !== 1 ||
+        registration[0].name() !== opts.submissionTool
+      ) {
+        throw new Error("isolated submission requires one private tool");
+      }
+      compactionSettings = {
+        enabled: false,
+        reserveTokens: 0,
+        keepRecentTokens: 0,
+      };
+      maxIterations = 1;
+      toolExecutionMode = "sequential";
+      isolated = requireSingleSubmissionPolicy(
+        opts.submissionTool!,
+        extraContext,
+        opts.model,
+      );
+      shouldStopAfterTurn = singleSubmissionStop;
+    }
     // The tool hooks are one ordered chain per point. Runtime-owned kernel
     // nodes (the source policy and the ownership fence) pin to KERNEL_RANK so
     // they always run first; adapter contributions pin to CONTRIBUTED_RANK and
@@ -1941,6 +2050,19 @@ export class SessionRuntime {
       maxTokens,
       maxTokensUserSet: opts.maxTokensSet,
       sandboxMgr: sandboxMgr === undefined ? undefined : sandboxMgr.getActive(),
+      runSandbox,
+      sandboxError,
+      bashApproval: sandboxBashApproval,
+      approvalReview: (parent, approvalId, callId, toolName, args, runCtx) =>
+        reviewApprovalImpl(
+          this,
+          parent,
+          approvalId,
+          callId,
+          toolName,
+          args,
+          runCtx?.signal,
+        ),
       settings,
       allow: opts.allow,
       session: manager,
@@ -1948,7 +2070,7 @@ export class SessionRuntime {
       ruleContent,
       expertIdentity,
       expertRoster,
-      compactionSettings: this.compactionSettings(settings),
+      compactionSettings,
       approvalHandler: opts.approvalHandler,
       approvalDecisionLookup: opts.approvalDecisionLookup,
       multiAgent: opts.multiAgent,
@@ -1966,7 +2088,9 @@ export class SessionRuntime {
       minimalTools: opts.minimalContext === true,
       toolExecutionMode,
       maxToolConcurrency,
-      maxIterations: opts.maxIterations,
+      maxIterations,
+      isolated,
+      shouldStopAfterTurn,
       contextPressureThreshold: opts.contextPressure,
       budgetPressureThreshold: opts.budgetPressure,
       iterationBudget: budgetPolicy,
@@ -2074,6 +2198,8 @@ export interface AgentBuildOptions {
    * is the complete role instruction.
    */
   minimalContext?: boolean;
+  /** Requires an isolated one-tool submission turn (review/checkpoint roles). */
+  submissionTool?: string;
   /**
    * Invoked after the Runtime persists an automatically generated session
    * title. The title is already durable when the hook runs; adapters use it

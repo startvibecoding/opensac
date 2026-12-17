@@ -1,7 +1,129 @@
 import { runtime } from "../platform/runtime.ts";
 import * as path from "../compat/path.ts";
+import { configDir } from "../platform/platform.ts";
 import { isGitDeniedPath } from "./git.ts";
-import { type Options } from "./sandbox.ts";
+import {
+  type CommandSpec,
+  type ExecOpts,
+  type Options,
+  Level,
+} from "./sandbox.ts";
+
+/**
+ * File-level policy enforced by tools even when the OS sandbox backend is
+ * unavailable or rejects a path. It mirrors the sandbox's protected roots and
+ * never grants an operation the OS backend would deny.
+ */
+export class FilePolicy {
+  readonly sandboxLevel: Level;
+  readonly projectDir: string;
+  readonly configDir: string;
+  readonly options: Options;
+  readonly error: Error | undefined;
+
+  constructor(projectDir: string, level: Level, options: Options = {}) {
+    let root = "";
+    let cfg = "";
+    let err: Error | undefined;
+    try {
+      root = canonicalSandboxPath(projectDir);
+    } catch (thrown) {
+      err = thrown instanceof Error ? thrown : new Error(String(thrown));
+    }
+    if (err === undefined) {
+      try {
+        cfg = canonicalSandboxPath(configDir());
+      } catch (thrown) {
+        err = thrown instanceof Error ? thrown : new Error(String(thrown));
+      }
+    }
+    this.sandboxLevel = level;
+    this.projectDir = root;
+    this.configDir = cfg;
+    this.options = options;
+    this.error = err;
+  }
+
+  level(): Level {
+    return this.sandboxLevel;
+  }
+
+  isAvailable(): boolean {
+    return false;
+  }
+
+  name(): string {
+    return "unavailable";
+  }
+
+  wrapCommand(
+    _signal: AbortSignal | undefined,
+    _shell: string,
+    _cmd: string,
+    _opts: ExecOpts,
+  ): CommandSpec {
+    return { program: "false", args: [] };
+  }
+
+  checkFileAccess(target: string, write: boolean): Error | undefined {
+    if (this.error !== undefined) return this.error;
+    const resolved = path.normalize(target);
+    const configRoot = this.configDir;
+    const worktrees = path.join(configRoot, "worktrees");
+    if (
+      pathContains(configRoot, resolved) &&
+      !(
+        pathContains(worktrees, this.projectDir) &&
+        pathContains(this.projectDir, resolved)
+      )
+    ) {
+      return new Error("sandbox protects OpenSAC configuration");
+    }
+    for (const denied of this.options.deniedPaths ?? []) {
+      if (pathContains(denied, resolved)) {
+        return new Error(
+          `sandbox denies access to ${JSON.stringify(resolved)}`,
+        );
+      }
+    }
+    if (write) {
+      if (this.sandboxLevel === Level.Strict || isGitDeniedPath(resolved)) {
+        return new Error(
+          `sandbox protects ${JSON.stringify(resolved)} from direct writes`,
+        );
+      }
+      const rel = path.relative(this.projectDir, resolved);
+      if (!escapes(rel)) {
+        for (const part of rel.replaceAll("\\", "/").split("/")) {
+          switch (part.toLowerCase()) {
+            case ".opensac":
+            case ".mcp.json":
+            case ".codex":
+            case ".agents":
+            case ".claude":
+              return new Error(
+                `sandbox protects project configuration ${JSON.stringify(resolved)}`,
+              );
+          }
+        }
+      }
+    }
+    return undefined;
+  }
+}
+
+/** Creates a file policy for one sandbox level and project directory. */
+export function createFilePolicy(
+  projectDir: string,
+  level: Level,
+  options: Options = {},
+): FilePolicy {
+  return new FilePolicy(projectDir, level, options);
+}
+
+function escapes(rel: string): boolean {
+  return rel === ".." || rel.startsWith(".." + path.SEPARATOR);
+}
 
 /**
  * Resolves sandbox path rules against `projectDir` and rejects ambiguous
@@ -44,8 +166,6 @@ export function normalizeOptions(projectDir: string, opts: Options): Options {
   if (runtime.build.os === "linux") {
     const filtered: string[] = [];
     for (const deny of result.deniedPaths) {
-      // Git metadata is part of the project and must remain visible.
-      if (isGitDeniedPath(deny)) continue;
       // Bubblewrap already replaces the real user home with an isolated tmpfs.
       if (deny === "/home" && pathContains(deny, base)) continue;
       filtered.push(deny);

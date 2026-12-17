@@ -99,7 +99,7 @@ export interface SettingsStoreOptions {
 }
 
 /** The execution modes the product offers, in the order the TUI lists them. */
-export const MODE_OPTIONS = ["plan", "agent", "yolo", "os"] as const;
+export const MODE_OPTIONS = ["agent", "yolo", "os"] as const;
 
 /** Owns the settings document, the model catalog, and the plugin projection. */
 export class SettingsStore {
@@ -387,6 +387,11 @@ export class SettingsStore {
   /** Enables/disables the built-in web tools + hosted web search. */
   async setWebSearchEnabled(enabled: boolean): Promise<void> {
     await this.patch({ webSearchEnabled: enabled });
+  }
+
+  /** Enables/disables Agent-mode AI approval review. */
+  async setAiAutoReview(enabled: boolean): Promise<void> {
+    await this.patch({ aiAutoReview: enabled });
   }
 
   /** Applies a patch and notifies subscribers. */

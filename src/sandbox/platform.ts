@@ -9,7 +9,7 @@ import { Level } from "./sandbox.ts";
 import { createBwrapSandbox } from "./bwrap.ts";
 import { createMacSandbox } from "./mac.ts";
 import { createWinSandbox } from "./windows.ts";
-import { createNoneSandbox } from "./none.ts";
+import { createFilePolicy } from "./policy.ts";
 
 /**
  * Creates the platform-specific sandbox for the current OS (default policy
@@ -26,9 +26,10 @@ export function createPlatformSandbox(
     case "darwin":
       return createMacSandbox(projectDir, level, opts);
     case "windows":
-      return createWinSandbox(projectDir, level);
+      return createWinSandbox(projectDir, level, opts);
     default:
-      // Platforms without a dedicated backend (e.g. FreeBSD) run unsandboxed.
-      return createNoneSandbox();
+      // Platforms without a dedicated backend still enforce the file-level
+      // policy and report themselves unavailable for OS isolation.
+      return createFilePolicy(projectDir, level, opts);
   }
 }

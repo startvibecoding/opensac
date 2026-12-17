@@ -30,37 +30,7 @@ function cfgAllow(
   return { mode, settings, allow };
 }
 
-test("needsApproval: autoEdit skips approval", () => {
-  const settings = approval({ confirmBeforeWrite: true });
-  const allow: AllowConfig = { autoEdit: true };
-  assert(
-    !needsApproval(cfgAllow("agent", settings, allow), "write", {
-      path: "any/file.go",
-    }),
-  );
-  assert(
-    !needsApproval(cfgAllow("agent", settings, allow), "edit", {
-      path: "any/file.go",
-    }),
-  );
-});
-
-test("needsApproval: edit-path whitelist", () => {
-  const settings = approval({ confirmBeforeWrite: true });
-  const allow: AllowConfig = { editPaths: ["internal/**"] };
-  assert(
-    !needsApproval(cfgAllow("agent", settings, allow), "edit", {
-      path: "internal/agent/agent.go",
-    }),
-  );
-  assert(
-    needsApproval(cfgAllow("agent", settings, allow), "edit", {
-      path: "cmd/main.go",
-    }),
-  );
-});
-
-test("needsApproval: edit-path plan mode unaffected", () => {
+test("needsApproval: plan mode read-only bash needs no approval", () => {
   const allow: AllowConfig = { autoEdit: true, editPaths: ["**"] };
   const c = cfgAllow("plan", approval({}), allow);
   assert(!needsApproval(c, "bash", { command: "ls" }));
@@ -139,6 +109,33 @@ test("needsApproval: os-mode allows unless blacklisted", () => {
   const c = cfg("os", approval({ bashBlacklist: ["rm -rf"] }));
   assert(!needsApproval(c, "bash", { command: "go test ./..." }));
   assert(needsApproval(c, "bash", { command: "rm -rf /" }));
+});
+
+test("needsApproval: stepwise decision controls agent bash", () => {
+  const allow: AllowConfig = { bashCommands: ["echo hi"] };
+  const c = cfgAllow("agent", approval({ bashWhitelist: ["go "] }), allow);
+  assert(
+    needsApproval(
+      c,
+      "bash",
+      { command: "echo hi" },
+      {
+        required: true,
+        decided: true,
+      },
+    ),
+  );
+  assert(
+    !needsApproval(
+      c,
+      "bash",
+      { command: "go test ./..." },
+      {
+        required: false,
+        decided: true,
+      },
+    ),
+  );
 });
 
 test("needsApproval: blacklist overrides whitelist", () => {

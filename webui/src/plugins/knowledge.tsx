@@ -515,7 +515,7 @@ function KnowledgePanel({ core }: WebuiPluginComponentProps): ReactNode {
                       updateDraft({ mode: event.currentTarget.value })
                     }
                   >
-                    {["yolo", "agent", "plan"].map((mode) => (
+                    {["agent", "yolo", "os"].map((mode) => (
                       <option key={mode} value={mode}>
                         {mode}
                       </option>
