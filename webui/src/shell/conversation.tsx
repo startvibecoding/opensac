@@ -161,6 +161,17 @@ const DIFF_LABELS: DiffBlockLabels = {
   expand: (hidden) => `Show ${String(hidden)} more lines`,
 };
 
+/** One open-session tab projected by the conversation hub. */
+export interface ConversationSessionTabView {
+  key: string;
+  sessionId: string;
+  label: string;
+  workDir: string;
+  running: boolean;
+  decisions: number;
+  active: boolean;
+}
+
 /** Props for the conversation screen. */
 export interface ConversationScreenProps {
   store: ConversationStore;
@@ -168,6 +179,12 @@ export interface ConversationScreenProps {
   workDir: string;
   /** DSH WebUI client plugin runtime for conversation views. */
   webuiPlugins?: DshPluginRuntime;
+  /** Open-session tabs; more than one renders the header tab strip. */
+  sessionTabs?: readonly ConversationSessionTabView[];
+  /** Activates one open-session tab. */
+  onSelectTab?: (key: string) => void;
+  /** Hides one open-session tab without stopping an in-flight run. */
+  onCloseTab?: (key: string) => void;
   /** Opens the Core host's native OS directory chooser. */
   pickWorkspace?: () => Promise<string | null>;
   /** Lists host directories for the in-app fallback picker. */
@@ -181,6 +198,9 @@ export function ConversationScreen({
   store,
   workDir,
   webuiPlugins,
+  sessionTabs = [],
+  onSelectTab,
+  onCloseTab,
   pickWorkspace,
   browseWorkspace,
   onChangeWorkDir,
@@ -249,7 +269,9 @@ export function ConversationScreen({
       data-phase={hero ? "hero" : "active"}
     >
       <header
-        className={`${convCss.header} ${hero ? convCss.headerBlank : ""}`}
+        className={`${convCss.header} ${
+          hero && sessionTabs.length <= 1 ? convCss.headerBlank : ""
+        }`}
       >
         <div
           className={convCss.headerLeading}
@@ -302,6 +324,50 @@ export function ConversationScreen({
             data-conversation-header-corner=""
           />
         </div>
+        {sessionTabs.length > 1 && (
+          <div
+            className={`${convCss.tabs} session-tabs`}
+            role="tablist"
+            aria-label="Open sessions"
+          >
+            {sessionTabs.map((tab) => (
+              <span className="session-tab-entry" key={tab.key}>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={tab.active}
+                  className={`${convCss.tab} ${
+                    tab.active ? convCss.tabActive : ""
+                  }`}
+                  title={tab.workDir}
+                  onClick={() => onSelectTab?.(tab.key)}
+                >
+                  {tab.running && (
+                    <span className="session-tab-dot" aria-hidden="true" />
+                  )}
+                  {tab.label}
+                  {tab.decisions > 0 && (
+                    <span
+                      className="session-tab-attention"
+                      aria-label="needs answer"
+                    >
+                      !
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  className="session-tab-close"
+                  aria-label={`Close tab ${tab.label}`}
+                  title="Close tab (runs keep going in background)"
+                  onClick={() => onCloseTab?.(tab.key)}
+                >
+                  ×
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
       </header>
 
       <div className={convCss.body} data-conversation-content="">

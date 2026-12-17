@@ -76,6 +76,8 @@ export interface SettingsTransport {
     }>
   >;
   plugins(): Promise<CorePluginEntry[]>;
+  /** Optional plugin enablement write (present on the real Core client). */
+  setPluginEnabled?(id: string, enabled: boolean): Promise<CorePluginEntry[]>;
   appearances(): Promise<CoreAppearanceSnapshot>;
   setAppearance(
     id: string | null,
@@ -289,6 +291,87 @@ export class SettingsStore {
   setWorkDir(workDir: string): void {
     const next = workDir.trim();
     if (next !== "") this.#workDir = next;
+  }
+
+  /** Enables/disables one installed plugin package through the Core. */
+  async setPluginEnabled(id: string, enabled: boolean): Promise<void> {
+    if (this.#transport.setPluginEnabled === undefined) {
+      this.#commit({
+        error: "plugin enablement is not available on this Core",
+      });
+      return;
+    }
+    this.#commit({ saving: true });
+    try {
+      const plugins = await this.#transport.setPluginEnabled(id, enabled);
+      this.#commit({
+        plugins: plugins.map(toPluginRow),
+        saving: false,
+        error: "",
+      });
+    } catch (error) {
+      if (isAuthError(error)) {
+        this.#commit({ saving: false, needsPassword: true, error: "" });
+        return;
+      }
+      this.#commit({
+        saving: false,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  /**
+   * Toggles a compiled-in Runtime capability that is backed by a settings
+   * field. Built-ins without a settings switch (always-installed core tools,
+   * session capabilities) return a visible reason instead of pretending.
+   */
+  async setBuiltinPluginEnabled(id: string, enabled: boolean): Promise<void> {
+    const document = this.#state.document;
+    const objectField = (field: string): Record<string, unknown> => {
+      const raw = document[field];
+      return raw !== null && typeof raw === "object" && !Array.isArray(raw)
+        ? { ...(raw as Record<string, unknown>) }
+        : {};
+    };
+    let updates: Record<string, unknown> | undefined;
+    switch (id) {
+      case "builtin:context-files":
+        updates = {
+          contextFiles: { ...objectField("contextFiles"), enabled },
+        };
+        break;
+      case "builtin:compaction":
+        updates = { compaction: { ...objectField("compaction"), enabled } };
+        break;
+      case "builtin:plan-tool":
+        updates = { enablePlanTool: enabled };
+        break;
+      case "builtin:web-tools":
+        updates = { webSearch: { ...objectField("webSearch"), enabled } };
+        break;
+      case "builtin:image-generation":
+        updates = {
+          imageGeneration: { ...objectField("imageGeneration"), enabled },
+        };
+        break;
+      case "builtin:artifact":
+        updates = { enableArtifact: enabled };
+        break;
+      default:
+        this.#commit({
+          error: `${id} is not switchable from the WebUI; use its own configuration or session capability controls`,
+        });
+        return;
+    }
+    await this.patch(updates);
+    if (this.#state.error !== "") return;
+    try {
+      const plugins = await this.#transport.plugins();
+      this.#commit({ plugins: plugins.map(toPluginRow) });
+    } catch {
+      // The settings patch already succeeded; the inventory can refresh later.
+    }
   }
 
   /** Sets the default provider and model in one sparse patch. */

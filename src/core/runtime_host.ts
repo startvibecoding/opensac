@@ -202,9 +202,12 @@ import {
 import {
   createProject,
   deleteProject,
+  getSessionMetadata,
   listProjects,
+  listSessionMetadata,
   projectSessionCounts,
   renameProject,
+  setSessionMetadata as persistSessionMetadata,
 } from "../session/projects.ts";
 import { listSessionAttachments } from "../session/artifacts.ts";
 import {
@@ -252,7 +255,6 @@ import {
 import {
   discoverPlugins,
   readPackage,
-  type PluginDiscoveryResult,
 } from "../agentruntime/plugin/discovery.ts";
 import {
   installPluginPackage,
@@ -5650,16 +5652,50 @@ export async function createCoreRuntimeHost(
     async listPersistedSessions(input) {
       await Promise.resolve();
       ensureOpen();
-      const workDir =
-        (input.workDir ?? "").trim() !== "" ? input.workDir! : options.workDir;
       const sessionDir = getSessionDir(options.settings);
-      const infos = listPersistedSessionInfos(workDir, sessionDir);
+      let infos: Array<{
+        id: string;
+        workDir: string;
+        modTime: Date;
+        messageCount: number;
+        preview: string;
+        title: string;
+      }>;
+      if (input.all === true) {
+        infos = listAllDetailed(sessionDir).map((detail) => ({
+          id: detail.id,
+          workDir: detail.cwd,
+          modTime: detail.modTime,
+          messageCount: detail.messageCount,
+          preview: detail.preview,
+          title: detail.name,
+        }));
+      } else {
+        const workDir =
+          (input.workDir ?? "").trim() !== ""
+            ? input.workDir!
+            : options.workDir;
+        infos = listPersistedSessionInfos(workDir, sessionDir).map((info) => ({
+          id: info.id,
+          workDir: info.workDir,
+          modTime: info.modTime,
+          messageCount: info.messageCount,
+          preview: info.preview,
+          title: info.title,
+        }));
+      }
+      const metadata = listSessionMetadata(
+        sessionDir,
+        infos.map((info) => info.id),
+      );
       const executions = inspectSessionExecutions(
         sessionDir,
         infos.map((info) => info.id),
       );
       return infos.map((info) => {
         const snapshot = executions.get(info.id);
+        const meta = metadata.get(info.id);
+        const projectId = meta?.projectId?.trim() ?? "";
         return {
           sessionId: info.id,
           workDir: info.workDir,
@@ -5667,6 +5703,8 @@ export async function createCoreRuntimeHost(
           messageCount: info.messageCount,
           preview: info.preview,
           title: info.title,
+          ...(projectId === "" ? {} : { projectId }),
+          ...(meta?.pinned === true ? { pinned: true } : {}),
           ...(snapshot === undefined
             ? {}
             : {
@@ -5679,6 +5717,39 @@ export async function createCoreRuntimeHost(
               }),
         };
       });
+    },
+
+    async setSessionMeta(input) {
+      await Promise.resolve();
+      ensureOpen();
+      const sessionDir = getSessionDir(options.settings);
+      const sessionId = input.sessionId.trim();
+      if (sessionId === "") throw new Error("sessionId is required");
+      // Ensure the identity exists before touching metadata.
+      openByIDExact(sessionDir, sessionId);
+      const existing = getSessionMetadata(sessionDir, sessionId);
+      const merged = {
+        projectId: existing.projectId,
+        pinned: existing.pinned,
+      };
+      if (input.pinned !== undefined) merged.pinned = input.pinned;
+      if (input.projectId !== undefined) {
+        merged.projectId =
+          input.projectId === null ? "" : input.projectId.trim();
+      }
+      persistSessionMetadata(sessionDir, sessionId, merged);
+      const stored = getSessionMetadata(sessionDir, sessionId);
+      const projectId =
+        (stored.projectId ?? "").trim() !== "" ? stored.projectId! : null;
+      return {
+        pinned: stored.pinned,
+        projectId,
+        updatedAt: (stored.updatedAt !== undefined &&
+        !Number.isNaN(stored.updatedAt.getTime())
+          ? stored.updatedAt
+          : new Date()
+        ).toISOString(),
+      };
     },
 
     async setSessionConfig(input) {

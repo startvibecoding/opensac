@@ -20,6 +20,7 @@ import { IconSearchOutlineRegular } from "../../vendored/primitives/icons/index.
 import inventoryCss from "../../vendored/screens/plugin-inventory/PluginInventorySettingsTab.module.css";
 import type { CorePluginWebuiClient } from "../core-client.ts";
 import type { DshPluginRuntime } from "../dsh-plugin-runtime.ts";
+import type { SettingsStore } from "../settings-store.ts";
 import {
   DshSlot,
   useDshPluginStatuses,
@@ -44,6 +45,7 @@ interface InventoryRow {
 export interface PluginsSectionProps {
   plugins: InventoryRow[];
   loading: boolean;
+  store?: SettingsStore;
   webuiPlugins?: DshPluginRuntime;
 }
 
@@ -58,10 +60,19 @@ export interface PluginsSectionProps {
 export function PluginsSection({
   plugins,
   loading,
+  store,
   webuiPlugins,
 }: PluginsSectionProps): React.ReactNode {
   const [query, setQuery] = useState("");
+  const [busyPlugin, setBusyPlugin] = useState("");
+  const [busyWebui, setBusyWebui] = useState("");
   const clientStatuses = useDshPluginStatuses(webuiPlugins);
+  const builtinWebuiStatuses = clientStatuses.filter(
+    (status) => status.source === "builtin",
+  );
+  const packageWebuiStatuses = clientStatuses.filter(
+    (status) => status.source !== "builtin",
+  );
   const pluginCards = useDshSlotEntries(webuiPlugins, "settings.plugin.item");
   const pluginTabs = useDshSlotEntries(webuiPlugins, "settings.plugins.tab");
   const [expanded, setExpanded] = useState<string | null>(null);
@@ -158,6 +169,18 @@ export function PluginsSection({
                     }
                     expanded={expanded}
                     onToggle={toggle}
+                    toggle={
+                      store !== undefined && isSwitchableBuiltin(row.id)
+                        ? (next) => {
+                            if (busyPlugin !== "") return;
+                            setBusyPlugin(row.id);
+                            void store
+                              .setBuiltinPluginEnabled(row.id, next)
+                              .finally(() => setBusyPlugin(""));
+                          }
+                        : undefined
+                    }
+                    busy={busyPlugin === row.id}
                   />
                 ))}
               </ul>
@@ -214,6 +237,19 @@ export function PluginsSection({
                     }
                     expanded={expanded}
                     onToggle={toggle}
+                    toggle={
+                      store !== undefined
+                        ? (next) => {
+                            if (busyPlugin !== "") return;
+                            setBusyPlugin(row.id);
+                            void store
+                              .setPluginEnabled(row.id, next)
+                              .then(() => webuiPlugins?.reloadPackages())
+                              .finally(() => setBusyPlugin(""));
+                          }
+                        : undefined
+                    }
+                    busy={busyPlugin === row.id}
                   />
                 ))}
               </ul>
@@ -225,7 +261,86 @@ export function PluginsSection({
             ))}
         </section>
 
-        {webuiPlugins !== undefined && clientStatuses.length > 0 && (
+        {webuiPlugins !== undefined && builtinWebuiStatuses.length > 0 && (
+          <section
+            className={inventoryCss.group}
+            data-plugin-scope="webui-builtin"
+          >
+            <div className={inventoryCss.groupTitleRow}>
+              <span className={inventoryCss.groupTitle}>
+                Built-in WebUI plugins
+              </span>
+            </div>
+            <p className={inventoryCss.groupSub}>
+              Compiled into this WebUI bundle · trusted by construction
+            </p>
+            <ul className={inventoryCss.cards}>
+              {builtinWebuiStatuses.map((status) => (
+                <li
+                  key={`webui-builtin:${status.id}`}
+                  className={inventoryCss.card}
+                  data-open="true"
+                >
+                  <div className={inventoryCss.cardContent}>
+                    <span className={inventoryCss.cardMainRow}>
+                      <strong
+                        className={inventoryCss.cardTitle}
+                        title={status.id}
+                      >
+                        {status.packageName || shortName(status.id)}
+                      </strong>
+                      <span className={inventoryCss.cardTrailing}>
+                        <Tag tone={statusTone(status.state)}>
+                          {status.state}
+                        </Tag>
+                        {webuiPlugins !== undefined && (
+                          <button
+                            type="button"
+                            className="plugin-button"
+                            aria-label={`${
+                              webuiPlugins.isBuiltinEnabled(status.id)
+                                ? "Disable"
+                                : "Enable"
+                            } ${status.packageName || shortName(status.id)}`}
+                            disabled={busyWebui !== ""}
+                            onClick={() => {
+                              if (busyWebui !== "") return;
+                              const next = !webuiPlugins.isBuiltinEnabled(
+                                status.id,
+                              );
+                              setBusyWebui(status.id);
+                              void webuiPlugins
+                                .setBuiltinEnabled(status.id, next)
+                                .finally(() => setBusyWebui(""));
+                            }}
+                          >
+                            {busyWebui === status.id
+                              ? "Saving…"
+                              : webuiPlugins.isBuiltinEnabled(status.id)
+                                ? "Disable"
+                                : "Enable"}
+                          </button>
+                        )}
+                      </span>
+                    </span>
+                    <span className={inventoryCss.cardDescription}>
+                      {status.reason !== ""
+                        ? status.reason
+                        : (status.description ?? "")}
+                    </span>
+                    <span className={inventoryCss.cardMeta}>
+                      <code className={inventoryCss.cardIdentity}>
+                        {status.id}
+                      </code>
+                    </span>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+
+        {webuiPlugins !== undefined && packageWebuiStatuses.length > 0 && (
           <section
             className={inventoryCss.group}
             data-plugin-scope="webui-client"
@@ -239,7 +354,7 @@ export function PluginsSection({
               DSH browser-half bundles loaded in this page
             </p>
             <ul className={inventoryCss.cards}>
-              {clientStatuses.map((status) => (
+              {packageWebuiStatuses.map((status) => (
                 <li
                   key={`webui-client:${status.id}`}
                   className={inventoryCss.card}
@@ -313,6 +428,8 @@ function PluginCard(props: {
   tag: React.ReactNode;
   expanded: string | null;
   onToggle: (key: string) => void;
+  toggle?: (next: boolean) => void;
+  busy?: boolean;
 }): React.ReactNode {
   const { row } = props;
   const open = props.expanded === props.rowKey;
@@ -332,12 +449,19 @@ function PluginCard(props: {
         row.source !== "builtin" && !row.enabled ? "true" : undefined
       }
     >
-      <button
-        type="button"
+      <div
         className={inventoryCss.cardContent}
+        role="button"
+        tabIndex={0}
         aria-expanded={open}
         aria-label={`${title}, ${row.id}, ${props.stateText}`}
         onClick={() => props.onToggle(props.rowKey)}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            props.onToggle(props.rowKey);
+          }
+        }}
       >
         <span className={inventoryCss.cardMainRow}>
           <strong className={inventoryCss.cardTitle} title={row.id}>
@@ -345,6 +469,24 @@ function PluginCard(props: {
           </strong>
           <span className={inventoryCss.cardTrailing}>
             {props.tag}
+            {props.toggle !== undefined && (
+              <button
+                type="button"
+                className="plugin-button"
+                disabled={props.busy === true}
+                aria-label={`${row.enabled ? "Disable" : "Enable"} ${title}`}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  props.toggle?.(!row.enabled);
+                }}
+              >
+                {props.busy === true
+                  ? "Saving…"
+                  : row.enabled
+                    ? "Disable"
+                    : "Enable"}
+              </button>
+            )}
             <IconChevronDownOutlineRegular
               className={inventoryCss.chevron}
               size={12}
@@ -364,7 +506,7 @@ function PluginCard(props: {
         <span className={inventoryCss.cardMeta}>
           <code className={inventoryCss.cardIdentity}>{row.id}</code>
         </span>
-      </button>
+      </div>
       {open && (
         <div className={inventoryCss.cardDetails}>
           <code className={inventoryCss.entryValue}>{row.id}</code>
@@ -429,6 +571,18 @@ function statusTone(
   if (state === "pending") return "warning";
   if (state === "failed") return "danger";
   return "neutral";
+}
+
+/** Compiled-in capabilities that are backed by a settings switch. */
+function isSwitchableBuiltin(id: string): boolean {
+  return (
+    id === "builtin:context-files" ||
+    id === "builtin:compaction" ||
+    id === "builtin:plan-tool" ||
+    id === "builtin:web-tools" ||
+    id === "builtin:image-generation" ||
+    id === "builtin:artifact"
+  );
 }
 
 /**
