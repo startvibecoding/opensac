@@ -11,6 +11,8 @@
 // no event number is written in this file.
 
 import {
+  EVENT_BUDGET_PRESSURE,
+  EVENT_COMPACTION_END,
   EVENT_QUESTION_REQUEST,
   EVENT_RUN_FINISHED,
   EVENT_TEXT_DELTA,
@@ -142,13 +144,20 @@ export function foldFrame(
   if (frame.eventType === "run_finished") {
     next.finished = true;
     next.terminalStatus = String(frame.payload["status"] ?? "");
+    const error = frame.payload["error"];
+    const errorMessage = errorText(error);
     next.rows.push({
       id: `terminal-${frame.sequence}`,
       role: "system",
       kind: "terminal",
-      text: next.terminalStatus === "" ? "run finished" : next.terminalStatus,
+      text:
+        next.terminalStatus === ""
+          ? errorMessage === ""
+            ? "run finished"
+            : errorMessage
+          : next.terminalStatus,
       streaming: false,
-      failed: next.terminalStatus !== "success",
+      failed: terminalFailed(next.terminalStatus, error),
     });
     return next;
   }
@@ -202,37 +211,35 @@ function applyAgentEvent(
         id: `retry-${sequence}`,
         role: "system",
         kind: "retry",
-        text: String(event.error ?? "retrying"),
-        streaming: false,
-        failed: false,
-        detail: { attempt: event.attempt ?? 0 },
-      });
-      return;
-    case "compaction":
-      transcript.rows.push({
-        id: `compaction-${sequence}`,
-        role: "system",
-        kind: "compaction",
-        text: "",
-        streaming: false,
-        failed: false,
-      });
-      return;
-    case "context_pressure":
-      transcript.rows.push({
-        id: `pressure-${sequence}`,
-        role: "system",
-        kind: "context_pressure",
-        text: "",
+        text:
+          stringValue(event.statusMessage) ||
+          stringValue(event.retryReason) ||
+          errorText(event.error) ||
+          "retrying",
         streaming: false,
         failed: false,
         detail: {
-          used: event.contextUsed ?? 0,
-          window: event.contextWindow ?? 0,
+          attempt: numberValue(event.retryAttempt, 1),
+          ...(event.retryMaxAttempts === undefined
+            ? {}
+            : { maxAttempts: numberValue(event.retryMaxAttempts, 0) }),
+          ...(event.retryAfterMs === undefined
+            ? {}
+            : { afterMs: numberValue(event.retryAfterMs, 0) }),
+          ...(stringValue(event.retryReason) === ""
+            ? {}
+            : { reason: stringValue(event.retryReason) }),
         },
       });
       return;
-    case "usage":
+    case "compaction":
+      applyCompactionEvent(transcript, event, sequence);
+      return;
+    case "context_pressure":
+      applyPressureEvent(transcript, event, sequence);
+      return;
+    case "usage": {
+      const usage = recordValue(event.usage);
       transcript.rows.push({
         id: `usage-${sequence}`,
         role: "system",
@@ -241,11 +248,12 @@ function applyAgentEvent(
         streaming: false,
         failed: false,
         detail: {
-          input: event.inputTokens ?? 0,
-          output: event.outputTokens ?? 0,
+          input: numberValue(usage?.["inputTokens"] ?? event.inputTokens, 0),
+          output: numberValue(usage?.["outputTokens"] ?? event.outputTokens, 0),
         },
       });
       return;
+    }
     case "terminal":
       // The terminal Agent event can arrive inside an `agent_event` frame as
       // well as through a `run_finished` frame; both end the run.
@@ -425,6 +433,88 @@ export function withoutDecision(
   };
 }
 
+/** Replaces the pending set with the Runtime's authoritative projection. */
+export function withPendingDecisions(
+  transcript: Transcript,
+  decisions: readonly PendingDecision[],
+): Transcript {
+  const pending = decisions.map((decision) => ({ ...decision }));
+  const byId = new Map(
+    pending.map((decision) => [decision.requestId, decision]),
+  );
+  const rows = transcript.rows.map((row) => {
+    if (row.kind !== "approval_request" && row.kind !== "question_request") {
+      return row;
+    }
+    const requestId = String(row.detail?.["requestId"] ?? "");
+    if (requestId === "") return row;
+    const pendingDecision = byId.get(requestId);
+    if (pendingDecision === undefined) {
+      return {
+        ...row,
+        streaming: false,
+        detail: { ...(row.detail ?? {}), resolved: true },
+      };
+    }
+    return {
+      ...row,
+      streaming: false,
+      detail: {
+        ...(row.detail ?? {}),
+        resolved: false,
+        ...(pendingDecision.expiresAt === undefined
+          ? {}
+          : { expiresAt: pendingDecision.expiresAt }),
+      },
+    };
+  });
+  for (const decision of pending) {
+    if (rows.some((row) => row.id === `decision-${decision.requestId}`)) {
+      continue;
+    }
+    rows.push({
+      id: `decision-${decision.requestId}`,
+      role: "system",
+      kind:
+        decision.kind === "approval" ? "approval_request" : "question_request",
+      text: decisionText(decision),
+      streaming: false,
+      failed: false,
+      detail: {
+        requestId: decision.requestId,
+        kind: decision.kind,
+        ...(decision.expiresAt === undefined
+          ? {}
+          : { expiresAt: decision.expiresAt }),
+      },
+    });
+  }
+  return { ...transcript, rows, pending };
+}
+
+/** Restores a pending decision after an optimistic drop failed to deliver. */
+export function restorePendingDecision(
+  transcript: Transcript,
+  decision: PendingDecision,
+): Transcript {
+  const exists = transcript.pending.some(
+    (entry) => entry.requestId === decision.requestId,
+  );
+  return {
+    ...transcript,
+    pending: exists ? transcript.pending : [...transcript.pending, decision],
+    rows: transcript.rows.map((row) =>
+      row.id === `decision-${decision.requestId}`
+        ? {
+            ...row,
+            streaming: false,
+            detail: { ...(row.detail ?? {}), resolved: false },
+          }
+        : row,
+    ),
+  };
+}
+
 /** Appends a text delta to the last streaming row of that kind, or starts one. */
 function appendText(
   transcript: Transcript,
@@ -459,38 +549,42 @@ function applyToolEvent(
   event: CoreAgentEvent,
   sequence: number,
 ): void {
-  const toolName = String(event.toolName ?? "");
-  const callId = String(event.toolCallId ?? "");
+  const call = recordValue(event.toolCall);
+  const toolName = stringValue(event.toolName) || stringValue(call?.["name"]);
+  const callId = stringValue(event.toolCallId) || stringValue(call?.["id"]);
   const key = callId === "" ? `tool-${sequence}` : `tool-${callId}`;
-  const existing = transcript.rows.find((row) => row.id === key);
-  if (existing === undefined) {
-    transcript.rows.push({
+  let row = transcript.rows.find((entry) => entry.id === key);
+  if (row === undefined) {
+    row = {
       id: key,
       role: "tool",
       kind: "tool_call",
       text: "",
       toolName,
       toolArgs: asArgs(event.toolArgs),
-      streaming: true,
+      streaming: event.type !== EVENT_TOOL_EXECUTION_END,
       failed: false,
-    });
-    return;
+    };
+    transcript.rows.push(row);
   }
-  if (toolName !== "") existing.toolName = toolName;
+  if (toolName !== "") row.toolName = toolName;
   if (event.toolArgs !== undefined) {
-    existing.toolArgs = asArgs(event.toolArgs);
+    row.toolArgs = asArgs(event.toolArgs);
   }
   if (
     event.type === EVENT_TOOL_EXECUTION_START ||
     event.type === EVENT_TOOL_EXECUTION_UPDATE
   ) {
-    existing.streaming = true;
+    row.streaming = true;
     return;
   }
   if (event.type === EVENT_TOOL_EXECUTION_END) {
-    existing.streaming = false;
-    existing.failed = String(event.toolExecutionState ?? "") !== "completed";
-    existing.detail = mergeToolDetail(existing.detail, event);
+    row.streaming = false;
+    row.failed = toolExecutionFailed(event);
+    if (typeof event.toolResult === "string") {
+      row.text = event.toolResult;
+    }
+    row.detail = mergeToolDetail(row.detail, event);
   }
 }
 
@@ -500,21 +594,21 @@ function applyToolResult(
   event: CoreAgentEvent,
   sequence: number,
 ): void {
-  const callId = String(event.toolCallId ?? "");
+  const callId = stringValue(event.toolCallId);
   const key = callId === "" ? "" : `tool-${callId}`;
   const existing =
     key === "" ? undefined : transcript.rows.find((row) => row.id === key);
   const text = String(event.toolResult ?? "");
-  const failed =
-    String(event.toolExecutionState ?? "") === "failed" ||
-    event.toolError !== undefined;
+  const failed = toolExecutionFailed(event);
   if (existing === undefined) {
     transcript.rows.push({
       id: `tool-result-${sequence}`,
       role: "tool",
       kind: "tool_result",
       text,
-      toolName: String(event.toolName ?? ""),
+      toolName:
+        stringValue(event.toolName) ||
+        stringValue(recordValue(event.toolCall)?.["name"]),
       streaming: false,
       failed,
       detail: mergeToolDetail(undefined, event),
@@ -548,15 +642,106 @@ function applyTerminal(
   sequence: number,
 ): void {
   const status = String(event.status ?? "");
+  const errorMessage = errorText(event.error);
   transcript.finished = true;
   transcript.terminalStatus = status;
   transcript.rows.push({
     id: `terminal-${sequence}`,
     role: "system",
     kind: "terminal",
-    text: status === "" ? "run finished" : status,
+    text:
+      status === ""
+        ? errorMessage === ""
+          ? "run finished"
+          : errorMessage
+        : status,
     streaming: false,
-    failed: status !== "success",
+    failed: terminalFailed(status, event.error),
+  });
+}
+
+/** Folds a compaction start/end pair into one status row. */
+function applyCompactionEvent(
+  transcript: Transcript,
+  event: CoreAgentEvent,
+  sequence: number,
+): void {
+  if (event.type !== EVENT_COMPACTION_END) {
+    transcript.rows.push({
+      id: `compaction-${sequence}`,
+      role: "system",
+      kind: "compaction",
+      text: "Context compaction started",
+      streaming: true,
+      failed: false,
+      detail: { phase: "start" },
+    });
+    return;
+  }
+  const stopReason = stringValue(event.stopReason);
+  const message =
+    stringValue(event.statusMessage) ||
+    errorText(event.error) ||
+    (stopReason === "canceled" || stopReason === "cancelled"
+      ? "Context compaction canceled"
+      : "Context compacted");
+  const failed = event.error !== undefined;
+  const detail: Record<string, unknown> = {
+    phase: "end",
+    ...(stopReason === "" ? {} : { stopReason }),
+  };
+  for (let index = transcript.rows.length - 1; index >= 0; index--) {
+    const row = transcript.rows[index]!;
+    if (row.kind !== "compaction") continue;
+    row.text = message;
+    row.streaming = false;
+    row.failed = failed;
+    row.detail = { ...(row.detail ?? {}), ...detail };
+    return;
+  }
+  transcript.rows.push({
+    id: `compaction-${sequence}`,
+    role: "system",
+    kind: "compaction",
+    text: message,
+    streaming: false,
+    failed,
+    detail,
+  });
+}
+
+/** Folds a context or iteration-budget pressure warning. */
+function applyPressureEvent(
+  transcript: Transcript,
+  event: CoreAgentEvent,
+  sequence: number,
+): void {
+  const contextUsage = recordValue(event.contextUsage);
+  const used = numberValue(
+    contextUsage?.["totalTokens"] ?? event.contextUsed,
+    0,
+  );
+  const window = numberValue(
+    contextUsage?.["contextWindow"] ?? event.contextWindow,
+    0,
+  );
+  const budget = event.type === EVENT_BUDGET_PRESSURE;
+  const percent = numberValue(event.pressurePercent, 0);
+  const message = stringValue(event.pressureMessage);
+  transcript.rows.push({
+    id: `pressure-${sequence}`,
+    role: "system",
+    kind: "context_pressure",
+    text: message,
+    streaming: false,
+    failed: false,
+    detail: {
+      type: budget ? "budget" : "context",
+      used,
+      window,
+      percent,
+      ...(message === "" ? {} : { message }),
+    },
   });
 }
 
@@ -578,6 +763,51 @@ function asArgs(value: unknown): Record<string, unknown> | undefined {
     return value as Record<string, unknown>;
   }
   return { value };
+}
+
+function recordValue(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+function stringValue(value: unknown): string {
+  return typeof value === "string" ? value : "";
+}
+
+function numberValue(value: unknown, fallback: number): number {
+  return typeof value === "number" && Number.isFinite(value) ? value : fallback;
+}
+
+/** Reads an Error that survived JSON serialization (tagged by the Core). */
+function errorText(value: unknown): string {
+  if (value === null || value === undefined) return "";
+  if (typeof value === "string") return value;
+  if (value instanceof Error) return value.message;
+  const record = recordValue(value);
+  if (record === undefined) return String(value);
+  const tagged = recordValue(record["__errorValue"]);
+  if (tagged !== undefined) {
+    return stringValue(tagged["message"]) || stringValue(tagged["name"]);
+  }
+  return stringValue(record["message"]) || stringValue(record["error"]);
+}
+
+/** Tool execution states that mean the tool row failed. */
+function toolExecutionFailed(event: CoreAgentEvent): boolean {
+  if (event.toolError !== undefined) return true;
+  const state = stringValue(event.toolExecutionState);
+  if (state === "") return false;
+  return state !== "completed" && state !== "reused";
+}
+
+/** Terminal statuses that must be shown as failures. */
+function terminalFailed(status: string, error: unknown): boolean {
+  if (error !== undefined && error !== null) return true;
+  if (status === "" || status === "success" || status === "completed") {
+    return false;
+  }
+  return true;
 }
 
 /** Folds a whole replayed frame list into a fresh transcript. */

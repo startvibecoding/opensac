@@ -624,11 +624,19 @@ export class LazyCjsModuleTable {
         `dsh client module ${JSON.stringify(specifier)} is not available in the OpenSAC WebUI module table`,
       );
     }
-    const exports = factory.factory((next) => this.require(next));
-    this.#cache.set(specifier, exports);
-    this.#cache.set(factory.id, exports);
-    this.#cache.set(`${factory.id}/client`, exports);
-    return exports;
+    // Cache a placeholder before running the factory so a cyclic require gets
+    // the partial module instead of recursing without bound.
+    const placeholder: Record<string, unknown> = {};
+    const keys = [specifier, factory.id, `${factory.id}/client`];
+    for (const key of keys) this.#cache.set(key, placeholder);
+    try {
+      const exports = factory.factory((next) => this.require(next));
+      for (const key of keys) this.#cache.set(key, exports);
+      return exports;
+    } catch (error) {
+      for (const key of keys) this.#cache.delete(key);
+      throw error;
+    }
   }
 
   /** Modules observed through `require` (diagnostics). */
@@ -872,6 +880,16 @@ export class DshPluginRuntime {
           modules: this.#modules.observedModules(),
         };
       }
+      if (state === "loading") {
+        return {
+          ...base,
+          packageName,
+          state: "pending",
+          reason: "client plugin is still loading",
+          missingServices: [],
+          modules: this.#modules.observedModules(),
+        };
+      }
       return {
         ...base,
         packageName,
@@ -910,6 +928,14 @@ export class DshPluginRuntime {
     return () => {
       this.#listeners.delete(listener);
     };
+  }
+
+  /** Subscribes to one slot's entries without coupling every slot together. */
+  subscribeSlot(name: string, listener: () => void): () => void {
+    return this.#slots.subscribe(name, () => {
+      this.#slotCache.delete(name);
+      listener();
+    });
   }
 
   /** Disposes every mounted client plugin fiber. */

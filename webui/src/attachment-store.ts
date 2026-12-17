@@ -99,6 +99,7 @@ export class AttachmentStore {
   readonly #listeners = new Set<() => void>();
   #state: AttachmentState;
   #snapshot: AttachmentState;
+  #openSeq = 0;
 
   constructor(options: AttachmentStoreOptions) {
     this.#transport = options.transport;
@@ -135,6 +136,7 @@ export class AttachmentStore {
    * showing the previous one's files over it would be a lie.
    */
   async open(sessionId: string): Promise<void> {
+    const seq = ++this.#openSeq;
     if (sessionId === "") {
       this.#commit({
         sessionId: "",
@@ -149,12 +151,14 @@ export class AttachmentStore {
     this.#commit({ sessionId, loading: true, error: "", notice: "" });
     try {
       const rows = await this.#transport.listAttachments(sessionId);
+      if (seq !== this.#openSeq || sessionId !== this.#state.sessionId) return;
       this.#commit({
         rows: rows.map(toRow),
         loading: false,
         needsPassword: false,
       });
     } catch (error) {
+      if (seq !== this.#openSeq || sessionId !== this.#state.sessionId) return;
       if (isAuthError(error)) {
         this.#commit({ loading: false, needsPassword: true, error: "" });
         return;
@@ -191,6 +195,7 @@ export class AttachmentStore {
         contentBase64: base64FromBytes(bytes),
       });
       const rows = await this.#transport.listAttachments(sessionId);
+      if (sessionId !== this.#state.sessionId) return;
       this.#commit({
         rows: rows.map(toRow),
         uploading: false,
@@ -198,6 +203,7 @@ export class AttachmentStore {
         notice: `attached ${stored.filename}`,
       });
     } catch (error) {
+      if (sessionId !== this.#state.sessionId) return;
       if (isAuthError(error)) {
         this.#commit({ uploading: false, needsPassword: true, error: "" });
         return;
@@ -223,6 +229,13 @@ export class AttachmentStore {
   /** Drops the last error or notice. */
   clearMessages(): void {
     this.#commit({ error: "", notice: "" });
+  }
+
+  /** Surfaces one failure that happened outside the store's own calls. */
+  reportError(error: unknown): void {
+    this.#commit({
+      error: error instanceof Error ? error.message : String(error),
+    });
   }
 
   #commit(patch: Partial<AttachmentState>): void {

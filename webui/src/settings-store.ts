@@ -1,7 +1,7 @@
 // The React-free settings store (W4).
 //
 // The settings screen reads and writes the Core's settings document
-// (`settings.get` / `settings.update`) and its provider catalog
+// (`manage.settings.get` / `manage.settings.patch`) and its provider catalog
 // (`model.catalog`); it never touches `settings.json` itself (proposal §12.2
 // point 6). The Core owns the file, the sparse-patch semantics, and the
 // effective-vs-global distinction, so this store holds exactly one mutable
@@ -85,6 +85,8 @@ export interface SettingsTransport {
     themeId: string,
     resource?: string,
   ): Promise<CoreAppearanceResource>;
+  /** Hands a freshly entered Core password to the transport, in memory only. */
+  setPassword?(password: string): void;
 }
 
 /** Options for {@link SettingsStore}. */
@@ -95,7 +97,7 @@ export interface SettingsStoreOptions {
 }
 
 /** The execution modes the product offers, in the order the TUI lists them. */
-export const MODE_OPTIONS = ["plan", "agent", "yolo"] as const;
+export const MODE_OPTIONS = ["plan", "agent", "yolo", "os"] as const;
 
 /** Owns the settings document, the model catalog, and the plugin projection. */
 export class SettingsStore {
@@ -104,6 +106,7 @@ export class SettingsStore {
   readonly #listeners = new Set<() => void>();
   #state: SettingsState;
   #snapshot: SettingsState;
+  #revision = 0;
 
   constructor(options: SettingsStoreOptions) {
     this.#transport = options.transport;
@@ -141,9 +144,11 @@ export class SettingsStore {
 
   /** Reads the settings document, the catalog, and the plugin projection. */
   async load(): Promise<void> {
+    const revision = ++this.#revision;
     this.#commit({ loading: true });
     try {
       const document = await this.#transport.settings(this.#workDir);
+      if (revision !== this.#revision) return;
       this.#commit({
         document,
         loading: false,
@@ -151,6 +156,7 @@ export class SettingsStore {
         needsPassword: false,
       });
     } catch (error) {
+      if (revision !== this.#revision) return;
       if (isAuthError(error)) {
         this.#commit({ loading: false, needsPassword: true, error: "" });
         return;
@@ -165,31 +171,38 @@ export class SettingsStore {
     // blank the settings the user came to read.
     try {
       const providers = await this.#transport.modelCatalog(this.#workDir);
+      if (revision !== this.#revision) return;
       this.#commit({ providers: providers.map(toProviderRow) });
     } catch {
+      if (revision !== this.#revision) return;
       this.#commit({ providers: [] });
     }
     try {
       const plugins = await this.#transport.plugins();
+      if (revision !== this.#revision) return;
       this.#commit({ plugins: plugins.map(toPluginRow) });
     } catch {
+      if (revision !== this.#revision) return;
       // A Core without the management method (or one that refuses it) simply has
       // no plugin panel; that is not an error the user must see.
       this.#commit({ plugins: [] });
     }
-    await this.#loadAppearance();
+    await this.#loadAppearance(revision);
   }
 
   /** Refreshes only the appearance projection (used by the shell at boot). */
   async loadAppearance(): Promise<void> {
-    await this.#loadAppearance();
+    this.#commit({ loading: false });
+    await this.#loadAppearance(++this.#revision);
   }
 
-  async #loadAppearance(): Promise<void> {
+  async #loadAppearance(revision: number): Promise<void> {
     try {
       const appearance = await this.#transport.appearances();
+      if (revision !== this.#revision) return;
       this.#commit({ appearance });
     } catch {
+      if (revision !== this.#revision) return;
       this.#commit({
         appearance: {
           available: false,
@@ -203,11 +216,14 @@ export class SettingsStore {
 
   /** Enables one theme or clears the selection (`null`). */
   async selectAppearance(id: string | null): Promise<void> {
-    this.#commit({ saving: true });
+    const revision = ++this.#revision;
+    this.#commit({ saving: true, loading: false });
     try {
       const appearance = await this.#transport.setAppearance(id);
+      if (revision !== this.#revision) return;
       this.#commit({ appearance, saving: false, error: "" });
     } catch (error) {
+      if (revision !== this.#revision) return;
       if (isAuthError(error)) {
         this.#commit({ saving: false, needsPassword: true, error: "" });
         return;
@@ -241,14 +257,17 @@ export class SettingsStore {
    * file can override a global patch.
    */
   async patch(updates: Record<string, unknown>): Promise<void> {
-    this.#commit({ saving: true });
+    const revision = ++this.#revision;
+    this.#commit({ saving: true, loading: false });
     try {
       const document = await this.#transport.updateSettings(
         updates,
         this.#workDir,
       );
+      if (revision !== this.#revision) return;
       this.#commit({ document, saving: false, error: "" });
     } catch (error) {
+      if (revision !== this.#revision) return;
       if (isAuthError(error)) {
         this.#commit({ saving: false, needsPassword: true, error: "" });
         return;
@@ -258,6 +277,12 @@ export class SettingsStore {
         error: error instanceof Error ? error.message : String(error),
       });
     }
+  }
+
+  /** Retries the settings read with a freshly entered password. */
+  async signIn(password: string): Promise<void> {
+    this.#transport.setPassword?.(password);
+    await this.load();
   }
 
   /** Switches the work directory used by the next settings read/patch. */
@@ -278,12 +303,7 @@ export class SettingsStore {
 
   /** Enables/disables the built-in web tools + hosted web search. */
   async setWebSearchEnabled(enabled: boolean): Promise<void> {
-    const raw = this.#state.document["webSearch"];
-    const current =
-      raw !== null && typeof raw === "object" && !Array.isArray(raw)
-        ? (raw as Record<string, unknown>)
-        : {};
-    await this.patch({ webSearch: { ...current, enabled } });
+    await this.patch({ webSearchEnabled: enabled });
   }
 
   /** Applies a patch and notifies subscribers. */

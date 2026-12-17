@@ -303,6 +303,8 @@ export interface CoreClientOptions {
 /** A live subscription handle. */
 export interface RunSubscription {
   close(): void;
+  /** Notified when the socket ends without an explicit close(). */
+  onClose?(listener: (reason: string) => void): () => void;
 }
 
 /** The canonical events of one run, in delivery order. */
@@ -452,22 +454,20 @@ export class CoreClient {
     });
   }
 
-  /** Reads the effective settings document for one working directory. */
+  /** Reads the secret-safe effective settings view for one working directory. */
   async settings(workDir?: string): Promise<Record<string, unknown>> {
-    return await this.call<Record<string, unknown>>("settings.get", {
-      scope: "effective",
+    return await this.call<Record<string, unknown>>("manage.settings.get", {
       ...(workDir === undefined ? {} : { workDir }),
     });
   }
 
-  /** Applies one sparse settings patch and returns the refreshed document. */
+  /** Applies one sparse settings patch and returns the refreshed view. */
   async updateSettings(
     updates: Record<string, unknown>,
     workDir?: string,
   ): Promise<Record<string, unknown>> {
-    return await this.call<Record<string, unknown>>("settings.update", {
-      scope: "global",
-      updates,
+    return await this.call<Record<string, unknown>>("manage.settings.patch", {
+      patch: updates,
       ...(workDir === undefined ? {} : { workDir }),
     });
   }
@@ -623,6 +623,20 @@ export class CoreClient {
     // it even while it is still connecting.
     this.#sockets.add(socket);
     let closed = false;
+    const closeListeners = new Set<(reason: string) => void>();
+    const notifyClose = (reason: string): void => {
+      if (closed) return;
+      closed = true;
+      this.#sockets.delete(socket);
+      for (const listener of [...closeListeners]) {
+        try {
+          listener(reason);
+        } catch {
+          // A close listener must not break socket teardown.
+        }
+      }
+      closeListeners.clear();
+    };
     socket.addEventListener("open", () => {
       // The subscription request carries the same client id as every RPC call,
       // so the Core attributes it to this client rather than to a second one.
@@ -634,6 +648,18 @@ export class CoreClient {
           params: { sessionId, runId, cursor },
         }),
       );
+    });
+    socket.addEventListener("close", (event: CloseEvent) => {
+      const detail =
+        event.reason !== ""
+          ? event.reason
+          : event.code !== 0
+            ? `WebSocket closed (${String(event.code)})`
+            : "event socket closed";
+      notifyClose(detail);
+    });
+    socket.addEventListener("error", () => {
+      notifyClose("event socket error");
     });
     socket.addEventListener("message", (raw: MessageEvent) => {
       if (closed) return;
@@ -652,8 +678,19 @@ export class CoreClient {
       close: () => {
         if (closed) return;
         closed = true;
+        closeListeners.clear();
         this.#sockets.delete(socket);
         socket.close();
+      },
+      onClose: (listener) => {
+        if (closed) {
+          listener("event socket closed");
+          return () => {};
+        }
+        closeListeners.add(listener);
+        return () => {
+          closeListeners.delete(listener);
+        };
       },
     };
   }
@@ -790,7 +827,8 @@ export class CoreClient {
         return endpoint;
       }
       return `${endpoint}?${CORE_TICKET_PARAM}=${encodeURIComponent(ticket.ticket)}`;
-    } catch {
+    } catch (error) {
+      if (error instanceof CoreClientAuthError) throw error;
       // A Core that predates the method (or one without authentication) still
       // answers the plain upgrade, so a failed exchange must not break the
       // subscription.

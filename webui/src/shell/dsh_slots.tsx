@@ -5,7 +5,12 @@
 // boundary so a broken plugin component cannot take down the conversation or
 // settings screen.
 
-import { Component, createElement, useSyncExternalStore } from "react";
+import {
+  Component,
+  createElement,
+  useCallback,
+  useSyncExternalStore,
+} from "react";
 import type { ElementType, ReactNode } from "react";
 
 import {
@@ -39,24 +44,32 @@ export function useDshSlotEntries(
   runtime: DshPluginRuntime | undefined,
   name: string,
 ): DshSlotEntry[] {
-  return useSyncExternalStore(
-    (listener) =>
-      runtime === undefined ? () => {} : runtime.subscribe(listener),
-    () => (runtime === undefined ? EMPTY_ENTRIES : runtime.slotEntries(name)),
-    () => (runtime === undefined ? EMPTY_ENTRIES : runtime.slotEntries(name)),
+  const subscribe = useCallback(
+    (listener: () => void) =>
+      runtime === undefined ? () => {} : runtime.subscribeSlot(name, listener),
+    [runtime, name],
   );
+  const getSnapshot = useCallback(
+    () => (runtime === undefined ? EMPTY_ENTRIES : runtime.slotEntries(name)),
+    [runtime, name],
+  );
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
 /** Subscribes to the dsh WebUI client-plugin status projection. */
 export function useDshPluginStatuses(
   runtime: DshPluginRuntime | undefined,
 ): DshClientPluginStatus[] {
-  return useSyncExternalStore(
-    (listener) =>
+  const subscribe = useCallback(
+    (listener: () => void) =>
       runtime === undefined ? () => {} : runtime.subscribe(listener),
-    () => (runtime === undefined ? EMPTY_STATUSES : runtime.statuses()),
-    () => (runtime === undefined ? EMPTY_STATUSES : runtime.statuses()),
+    [runtime],
   );
+  const getSnapshot = useCallback(
+    () => (runtime === undefined ? EMPTY_STATUSES : runtime.statuses()),
+    [runtime],
+  );
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
 /** Renders every entry registered into one slot. */

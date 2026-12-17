@@ -65,7 +65,7 @@ import { Composer } from "./composer.tsx";
 import { WorkspacePicker } from "./workspace_picker.tsx";
 import type { CoreWorkspaceListing } from "../core-client.ts";
 import { DshSlot, useDshSlotEntries } from "./dsh_slots.tsx";
-import type { DshPluginRuntime } from "../dsh-plugin-runtime.ts";
+import type { DshPluginRuntime, DshSlotEntry } from "../dsh-plugin-runtime.ts";
 import type { ConversationStore } from "../store.ts";
 import type { PendingDecision, TranscriptRow } from "../transcript.ts";
 import { toolSummary } from "../tool_display.ts";
@@ -215,6 +215,7 @@ export function ConversationScreen({
     }
   };
   const viewEntries = useDshSlotEntries(webuiPlugins, "conversation.view");
+  const toolViews = useDshSlotEntries(webuiPlugins, "tool.call.toolview");
   const [selectedView, setSelectedView] = useState("");
   const activeView =
     selectedView !== "" &&
@@ -330,6 +331,7 @@ export function ConversationScreen({
                             row={row}
                             workDir={workDir}
                             runtime={webuiPlugins}
+                            toolViews={toolViews}
                           />
                         </div>
                       ))}
@@ -538,10 +540,12 @@ function Row({
   row,
   workDir,
   runtime,
+  toolViews,
 }: {
   row: TranscriptRow;
   workDir: string;
   runtime?: DshPluginRuntime;
+  toolViews: DshSlotEntry[];
 }): React.ReactNode {
   switch (row.kind) {
     case "user_text":
@@ -568,7 +572,14 @@ function Row({
       return <ReasoningRow row={row} />;
     case "tool_call":
     case "tool_result":
-      return <ToolRow row={row} workDir={workDir} runtime={runtime} />;
+      return (
+        <ToolRow
+          row={row}
+          workDir={workDir}
+          runtime={runtime}
+          toolViews={toolViews}
+        />
+      );
     case "plan":
       return (
         <div className={assistantCss.root}>
@@ -584,6 +595,9 @@ function Row({
             <span className={messageCss.retryText} role="status">
               <TextShimmer>
                 retrying attempt {String(row.detail?.["attempt"] ?? 1)}
+                {row.detail?.["maxAttempts"] === undefined
+                  ? ""
+                  : `/${String(row.detail["maxAttempts"])}`}
               </TextShimmer>
             </span>
           </summary>
@@ -603,28 +617,41 @@ function Row({
               <IconCompactOutlineRegular size={14} />
             </span>
             <span className={messageCss.compactionTitle}>
-              Context compacted
+              {row.failed ? "Compaction failed" : "Context compacted"}
             </span>
             <span className={messageCss.compactionSep} aria-hidden="true" />
             <span className={messageCss.compactionSummary}>
-              the conversation was summarized
+              {row.text || "the conversation was summarized"}
             </span>
           </button>
         </div>
       );
-    case "context_pressure":
+    case "context_pressure": {
+      const budget = row.detail?.["type"] === "budget";
+      const used = Number(row.detail?.["used"] ?? 0);
+      const window = Number(row.detail?.["window"] ?? 0);
       return (
         <div className={messageCss.turnErrorRow} role="status">
           <StateDot state="warning" className={messageCss.turnErrorDot} />
           <div className={messageCss.turnErrorCopy}>
-            <span className={messageCss.maxTokensTitle}>Context pressure</span>
+            <span className={messageCss.maxTokensTitle}>
+              {budget ? "Budget pressure" : "Context pressure"}
+            </span>
             <span className={messageCss.turnErrorMessage}>
-              {String(row.detail?.["used"] ?? 0)} /{" "}
-              {String(row.detail?.["window"] ?? 0)} tokens
+              {row.text !== "" && !budget
+                ? row.text
+                : budget
+                  ? `${row.text === "" ? "iteration budget is running low" : row.text}${
+                      row.detail?.["percent"] === undefined
+                        ? ""
+                        : ` (${Math.round(Number(row.detail["percent"]))}%)`
+                    }`
+                  : `${used} / ${window} tokens`}
             </span>
           </div>
         </div>
       );
+    }
     case "usage":
       return (
         <div className={chatCss.hint}>
@@ -706,13 +733,14 @@ function ToolRow({
   row,
   workDir,
   runtime,
+  toolViews,
 }: {
   row: TranscriptRow;
   workDir: string;
   runtime?: DshPluginRuntime;
+  toolViews: DshSlotEntry[];
 }): React.ReactNode {
   const [open, setOpen] = useState(false);
-  const toolViews = useDshSlotEntries(runtime, "tool.call.toolview");
   const toolName = row.toolName ?? "";
   const pluginView =
     toolName !== "" && toolViews.some((entry) => entry.key === toolName);
@@ -931,9 +959,19 @@ function DecisionCard(props: {
 }): React.ReactNode {
   const { decision } = props;
   const [answer, setAnswer] = useState("");
+  const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     setAnswer("");
   }, [decision.requestId]);
+  useEffect(() => {
+    if (decision.expiresAt === undefined) return;
+    const deadline = Date.parse(decision.expiresAt);
+    if (Number.isNaN(deadline)) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [decision.expiresAt, decision.requestId]);
+  const deadlineText = deadlineLabel(decision.expiresAt, now);
   if (decision.kind === "approval") {
     return (
       <div className={approvalCss.root}>
@@ -941,6 +979,7 @@ function DecisionCard(props: {
           <div className={approvalCss.strip}>
             <StateDot state="warning" />
             Waiting for approval
+            {deadlineText === "" ? "" : ` · ${deadlineText}`}
           </div>
           <div
             className={approvalCss.body}
@@ -983,6 +1022,9 @@ function DecisionCard(props: {
           {decision.context !== undefined && decision.context !== "" && (
             <p className={askCss.answer}>{decision.context}</p>
           )}
+          {deadlineText !== "" && (
+            <p className={askCss.answer}>{deadlineText}</p>
+          )}
         </div>
         {decision.options !== undefined && decision.options.length > 0 && (
           <div className={approvalCss.actionRow}>
@@ -1018,6 +1060,19 @@ function DecisionCard(props: {
       </div>
     </div>
   );
+}
+
+/** Formats the Runtime-owned deadline as a short countdown. */
+function deadlineLabel(expiresAt: string | undefined, now: number): string {
+  if (expiresAt === undefined) return "";
+  const deadline = Date.parse(expiresAt);
+  if (Number.isNaN(deadline)) return "";
+  const remaining = deadline - now;
+  if (remaining <= 0) return "expired";
+  const seconds = Math.ceil(remaining / 1000);
+  if (seconds < 60) return `${String(seconds)}s left`;
+  const minutes = Math.floor(seconds / 60);
+  return `${String(minutes)}m ${String(seconds % 60)}s left`;
 }
 
 /**

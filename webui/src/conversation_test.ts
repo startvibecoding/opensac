@@ -8,7 +8,12 @@
 import { assertEquals, assert } from "../../src/compat/assert.ts";
 import { test } from "#testing";
 import {
+  EVENT_BUDGET_PRESSURE,
+  EVENT_COMPACTION_END,
+  EVENT_COMPACTION_START,
+  EVENT_CONTEXT_PRESSURE,
   EVENT_QUESTION_REQUEST,
+  EVENT_RETRY,
   EVENT_RUN_FINISHED,
   EVENT_TEXT_DELTA,
   EVENT_TOOL_APPROVAL_REQUEST,
@@ -18,6 +23,7 @@ import {
   EVENT_TOOL_EXECUTION_END,
   EVENT_TOOL_EXECUTION_START,
   EVENT_TOOL_RESULT,
+  EVENT_USAGE,
   TASK_SUCCESS,
   type CoreRuntimeEventFrame,
 } from "../../sdk/events/mod.ts";
@@ -182,6 +188,136 @@ test("a failed tool execution marks its row", () => {
   assertEquals(transcript.rows[0].failed, true);
 });
 
+test("the real EVENT_TOOL_CALL shape folds into one tool row", () => {
+  const transcript = foldFrames("run-1", [
+    frame("run-1", {
+      type: EVENT_TOOL_CALL,
+      toolCall: { id: "call-1", name: "bash" },
+      toolArgs: { command: "ls" },
+    }),
+    frame("run-1", {
+      type: EVENT_TOOL_EXECUTION_START,
+      toolCallId: "call-1",
+      toolName: "bash",
+      toolArgs: { command: "ls" },
+    }),
+    frame("run-1", {
+      type: EVENT_TOOL_EXECUTION_END,
+      toolCallId: "call-1",
+      toolName: "bash",
+      toolExecutionState: "completed",
+      toolResult: "file.txt",
+    }),
+    frame("run-1", {
+      type: EVENT_TOOL_RESULT,
+      toolCallId: "call-1",
+      toolName: "bash",
+      toolResult: "file.txt",
+      toolExecutionState: "completed",
+    }),
+  ]);
+  assertEquals(transcript.rows.length, 1);
+  const row = transcript.rows[0];
+  assertEquals(row.id, "tool-call-1");
+  assertEquals(row.toolName, "bash");
+  assertEquals(row.toolArgs, { command: "ls" });
+  assertEquals(row.text, "file.txt");
+  assertEquals(row.streaming, false);
+  assertEquals(row.failed, false);
+});
+
+test("an execution end without a prior call still records the failure and text", () => {
+  const transcript = foldFrames("run-1", [
+    frame("run-1", {
+      type: EVENT_TOOL_EXECUTION_END,
+      toolCallId: "call-2",
+      toolName: "bash",
+      toolResult: "tool is not registered",
+      toolError: {
+        __errorValue: { name: "Error", message: "tool is not registered" },
+      },
+      toolExecutionState: "failed",
+    }),
+  ]);
+  const row = transcript.rows[0];
+  assertEquals(row.streaming, false);
+  assertEquals(row.failed, true);
+  assertEquals(row.text, "tool is not registered");
+});
+
+test("a reused tool execution is not marked failed", () => {
+  const transcript = foldFrames("run-1", [
+    frame("run-1", {
+      type: EVENT_TOOL_CALL,
+      toolCallId: "call-1",
+      toolName: "read",
+      toolArgs: { path: "a.ts" },
+    }),
+    frame("run-1", {
+      type: EVENT_TOOL_EXECUTION_END,
+      toolCallId: "call-1",
+      toolName: "read",
+      toolExecutionState: "reused",
+    }),
+  ]);
+  assertEquals(transcript.rows[0].failed, false);
+});
+
+test("retry, pressure, usage, and compaction use the canonical event fields", () => {
+  const transcript = foldFrames("run-1", [
+    frame("run-1", {
+      type: EVENT_RETRY,
+      statusMessage: "provider timeout, retrying",
+      retryAttempt: 2,
+      retryMaxAttempts: 5,
+      retryAfterMs: 1000,
+      retryReason: "timeout",
+    }),
+    frame("run-1", {
+      type: EVENT_CONTEXT_PRESSURE,
+      pressureMessage: "context is filling up",
+      pressurePercent: 72,
+      contextUsage: { totalTokens: 9216, contextWindow: 128000 },
+    }),
+    frame("run-1", {
+      type: EVENT_BUDGET_PRESSURE,
+      pressureMessage: "budget is running low",
+      pressurePercent: 20,
+    }),
+    frame("run-1", {
+      type: EVENT_USAGE,
+      usage: { inputTokens: 120, outputTokens: 40 },
+    }),
+    frame("run-1", { type: EVENT_COMPACTION_START }),
+    frame("run-1", {
+      type: EVENT_COMPACTION_END,
+      statusMessage: "Context compaction failed",
+      error: { __errorValue: { name: "Error", message: "boom" } },
+    }),
+  ]);
+  const retry = transcript.rows.find((row) => row.kind === "retry");
+  assertEquals(retry?.text, "provider timeout, retrying");
+  assertEquals(retry?.detail?.["attempt"], 2);
+  assertEquals(retry?.detail?.["maxAttempts"], 5);
+  const pressures = transcript.rows.filter(
+    (row) => row.kind === "context_pressure",
+  );
+  assertEquals(pressures[0]?.detail?.["used"], 9216);
+  assertEquals(pressures[0]?.detail?.["window"], 128000);
+  assertEquals(pressures[0]?.detail?.["type"], "context");
+  assertEquals(pressures[1]?.detail?.["type"], "budget");
+  assertEquals(pressures[1]?.detail?.["percent"], 20);
+  const usage = transcript.rows.find((row) => row.kind === "usage");
+  assertEquals(usage?.detail?.["input"], 120);
+  assertEquals(usage?.detail?.["output"], 40);
+  const compactions = transcript.rows.filter(
+    (row) => row.kind === "compaction",
+  );
+  assertEquals(compactions.length, 1);
+  assertEquals(compactions[0]?.failed, true);
+  assertEquals(compactions[0]?.text, "Context compaction failed");
+});
+
 test("frames from another run or a stale sequence are ignored", () => {
   let transcript = foldFrames("run-1", [textFrame("run-1", "a")]);
   const before = transcript.rows.length;
@@ -258,7 +394,7 @@ class FakeTransport implements ConversationTransport {
     this.opened.push(sessionId);
   }
 
-  async transcript(): Promise<DurableTurn[]> {
+  async transcript(_sessionId?: string): Promise<DurableTurn[]> {
     return this.durable;
   }
 
@@ -953,3 +1089,258 @@ test("the Runtime's deadline reaches the front end on both paths", async () => {
   store.dispose();
   other.dispose();
 });
+
+test("a stale resume response cannot overwrite the newer selection", async () => {
+  class DeferredResumeTransport extends FakeTransport {
+    gates = new Map<string, () => void>();
+    override async openSession(sessionId: string): Promise<void> {
+      this.opened.push(sessionId);
+      await new Promise<void>((resolve) => this.gates.set(sessionId, resolve));
+    }
+    override async transcript(sessionId: string): Promise<DurableTurn[]> {
+      return [{ role: "user", text: `from ${sessionId}` }];
+    }
+  }
+  const transport = new DeferredResumeTransport();
+  const store = new ConversationStore({ transport, workDir: "/work" });
+  const first = store.resume("session-a");
+  const second = store.resume("session-b");
+  await tick();
+  transport.gates.get("session-b")?.();
+  await second;
+  transport.gates.get("session-a")?.();
+  await first;
+  assertEquals(store.getState().sessionId, "session-b");
+  assertEquals(store.getState().transcript.rows[0]?.text, "from session-b");
+});
+
+test("catch-up replay is merged with live frames by sequence", async () => {
+  class SlowReplayTransport extends FakeTransport {
+    release: (() => void) | undefined;
+    override async replay(
+      sessionId: string,
+      runId: string,
+    ): Promise<CoreRuntimeEventFrame[]> {
+      this.replayed.push(`${sessionId}:${runId}`);
+      await new Promise<void>((resolve) => {
+        this.release = resolve;
+      });
+      return [
+        {
+          sessionId,
+          runId,
+          sequence: 1,
+          eventType: "agent_event",
+          payload: {
+            agentEvent: { type: EVENT_TEXT_DELTA, textDelta: "old" },
+          },
+          terminal: false,
+        },
+        {
+          sessionId,
+          runId,
+          sequence: 2,
+          eventType: "agent_event",
+          payload: {
+            agentEvent: { type: EVENT_TEXT_DELTA, textDelta: "live" },
+          },
+          terminal: false,
+        },
+      ];
+    }
+  }
+  const transport = new SlowReplayTransport();
+  const store = new ConversationStore({ transport, workDir: "/work" });
+  await store.open();
+  const sending = store.send("hello");
+  await tick();
+  // The live frame arrives before the catch-up replay resolves.
+  transport.listener?.({
+    sessionId: "s",
+    runId: "run-real",
+    sequence: 2,
+    eventType: "agent_event",
+    payload: { agentEvent: { type: EVENT_TEXT_DELTA, textDelta: "live" } },
+    terminal: false,
+  });
+  transport.release?.();
+  await sending;
+  const text = store
+    .getState()
+    .transcript.rows.filter((row) => row.kind === "assistant_text")
+    .map((row) => row.text)
+    .join("");
+  assertEquals(text, "oldlive");
+  store.dispose();
+});
+
+test("send waits for the initial session creation instead of failing", async () => {
+  class SlowCreateTransport extends FakeTransport {
+    release: (() => void) | undefined;
+    override async createSession(workDir: string): Promise<string> {
+      this.created.push(workDir);
+      await new Promise<void>((resolve) => {
+        this.release = resolve;
+      });
+      return "session-1";
+    }
+  }
+  const transport = new SlowCreateTransport();
+  const store = new ConversationStore({ transport, workDir: "/work" });
+  const sending = store.send("hello");
+  await tick();
+  assertEquals(store.getState().error, "");
+  transport.release?.();
+  await sending;
+  assertEquals(store.getState().sessionId, "session-1");
+  assertEquals(transport.prompts.length, 1);
+  assertEquals(store.getState().error, "");
+  store.dispose();
+});
+
+test("a successful run clears the previous error row", async () => {
+  class FlakyPromptTransport extends FakeTransport {
+    failures = 1;
+    override async prompt(
+      sessionId: string,
+      text: string,
+      prepared?: CorePreparedInput[],
+    ): Promise<{ runId: string }> {
+      if (this.failures > 0) {
+        this.failures -= 1;
+        throw new Error("transient prompt failure");
+      }
+      return await super.prompt(sessionId, text, prepared);
+    }
+  }
+  const transport = new FlakyPromptTransport();
+  const store = new ConversationStore({ transport, workDir: "/work" });
+  await store.open();
+  await store.send("first");
+  assert(store.getState().error.includes("transient prompt failure"));
+  await store.send("second");
+  assertEquals(store.getState().error, "");
+  assertEquals(store.getState().phase, "running");
+  store.dispose();
+});
+
+test("a failed decision answer restores the dialog for retry", async () => {
+  class FailingResolveTransport extends DecisionTransport {
+    override async resolveApproval(): Promise<void> {
+      throw new Error("core unreachable");
+    }
+  }
+  const transport = new FailingResolveTransport();
+  transport.deliverOverSocket = false;
+  transport.decisions = [
+    {
+      requestId: "approval-1",
+      kind: "approval",
+      runId: "run-real",
+      sessionId: "session-1",
+      payload: { approvalTool: "bash" },
+    },
+  ];
+  const store = new ConversationStore({ transport, workDir: "/work" });
+  await store.open();
+  await store.send("hello");
+  transport.request({
+    id: 7,
+    method: "approval.request",
+    params: {
+      requestId: "approval-1",
+      kind: "approval",
+      runId: "run-real",
+      sessionId: "session-1",
+      payload: { approvalTool: "bash" },
+    },
+  });
+  await store.answerApproval("approval-1", true);
+  await tick();
+  assertEquals(store.getState().error, "core unreachable");
+  assertEquals(store.getState().decisions.length, 1);
+  assert(
+    store
+      .getState()
+      .transcript.pending.some(
+        (decision) => decision.requestId === "approval-1",
+      ),
+  );
+  store.dispose();
+});
+
+test("a decision resolved elsewhere is removed when the run continues", async () => {
+  const transport = new DecisionTransport();
+  const store = new ConversationStore({ transport, workDir: "/work" });
+  await store.open();
+  await store.send("hello");
+  transport.request({
+    id: 7,
+    method: "approval.request",
+    params: {
+      requestId: "approval-1",
+      kind: "approval",
+      runId: "run-real",
+      sessionId: "session-1",
+      payload: { approvalTool: "bash" },
+    },
+  });
+  assertEquals(store.getState().decisions.length, 1);
+  // Another tab answered; the Core continues the run and its projection has no
+  // pending decision left.
+  transport.decisions = [];
+  transport.listener?.(textFrame("run-real", "continued"));
+  await tick();
+  assertEquals(store.getState().decisions, []);
+  const row = store
+    .getState()
+    .transcript.rows.find((entry) => entry.kind === "approval_request");
+  assertEquals(row?.detail?.["resolved"], true);
+  store.dispose();
+});
+
+test("an event socket drop reconnects and catches up", async () => {
+  class ReconnectTransport extends FakeTransport {
+    subscriptions = 0;
+    closeListeners: Array<(reason: string) => void> = [];
+    override async subscribeRunEvents(
+      sessionId: string,
+      runId: string,
+      listener: (frame: CoreRuntimeEventFrame) => void,
+    ): Promise<{
+      close(): void;
+      onClose(listener: (reason: string) => void): () => void;
+    }> {
+      this.subscriptions += 1;
+      this.listener = listener;
+      this.closeListeners = [];
+      return {
+        close: () => {},
+        onClose: (callback) => {
+          this.closeListeners.push(callback);
+          return () => {};
+        },
+      };
+    }
+    drop(): void {
+      for (const listener of [...this.closeListeners]) listener("network lost");
+    }
+  }
+  const transport = new ReconnectTransport();
+  const store = new ConversationStore({ transport, workDir: "/work" });
+  await store.open();
+  await store.send("hello");
+  transport.drop();
+  const deadline = Date.now() + 2000;
+  while (transport.subscriptions < 2 && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  assertEquals(transport.subscriptions, 2);
+  assertEquals(store.getState().phase, "running");
+  store.dispose();
+});
+
+/** Flushes pending microtasks and one macrotask. */
+async function tick(): Promise<void> {
+  await new Promise<void>((resolve) => setTimeout(resolve, 0));
+}

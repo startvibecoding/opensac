@@ -177,7 +177,7 @@ export function Sidebar({
                     className={browserCss.searchButton}
                     aria-label="Search sessions"
                     aria-pressed={searchOpen}
-                    onClick={() => setSearchOpen(true)}
+                    onClick={() => setSearchOpen((open) => !open)}
                   >
                     <IconSearchOutlineRegular size={16} />
                   </button>
@@ -357,7 +357,9 @@ function SessionItem(props: {
           title="Delete session"
           onClick={(event) => {
             event.stopPropagation();
-            props.onDelete();
+            if (window.confirm(`Delete session ${row.sessionId}?`)) {
+              props.onDelete();
+            }
           }}
         >
           <IconTrashOutlineRegular size={16} />

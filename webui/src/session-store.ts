@@ -67,6 +67,7 @@ export class SessionListStore {
   readonly #listeners = new Set<() => void>();
   #state: SessionListState;
   #snapshot: SessionListState;
+  #refreshSeq = 0;
 
   constructor(options: SessionListStoreOptions) {
     this.#transport = options.transport;
@@ -119,9 +120,12 @@ export class SessionListStore {
 
   /** Re-reads the persisted sessions from the Core. */
   async refresh(): Promise<void> {
+    const seq = ++this.#refreshSeq;
+    const workDir = this.#workDir;
     this.#commit({ loading: true });
     try {
-      const entries = await this.#transport.listSessions(this.#workDir);
+      const entries = await this.#transport.listSessions(workDir);
+      if (seq !== this.#refreshSeq) return;
       this.#commit({
         rows: entries.map(toSessionRow),
         loading: false,
@@ -129,6 +133,7 @@ export class SessionListStore {
         needsPassword: false,
       });
     } catch (error) {
+      if (seq !== this.#refreshSeq) return;
       // A refused call means the Core wants a password; anything else is a
       // projection failure the sidebar reports without losing the list it has.
       if (isAuthError(error)) {
@@ -171,6 +176,7 @@ export class SessionListStore {
     }
     this.#commit({
       rows: this.#state.rows.filter((row) => row.sessionId !== sessionId),
+      error: "",
       // Deleting the selected session falls back to a new conversation rather
       // than leaving the screen pointed at an identity that no longer exists.
       ...(this.#state.activeSessionId === sessionId

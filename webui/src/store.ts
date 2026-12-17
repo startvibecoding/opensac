@@ -25,8 +25,10 @@ import {
   foldFrames,
   withDurableTurns,
   withLiveDecision,
+  withPendingDecisions,
   beginTurn,
   rekeyTurn,
+  restorePendingDecision,
   withoutDecision,
   type DurableTurn,
   type PendingDecision,
@@ -105,7 +107,7 @@ export interface ConversationTransport {
     runId: string,
     listener: (frame: CoreRuntimeEventFrame) => void,
     cursor?: number,
-  ): Promise<{ close(): void }>;
+  ): Promise<RunSubscription>;
   /** The Core's projection of the decisions still waiting on a human. */
   listDecisions(sessionId: string, runId: string): Promise<CoreDecision[]>;
   /**
@@ -156,8 +158,25 @@ export class ConversationStore {
   #subscription: RunSubscription | undefined;
   #state: ConversationState;
   #snapshot: ConversationState;
+  /** Incremented whenever the conversation changes identity or is disposed. */
+  #sessionEpoch = 0;
+  /** In-flight session creation for the current epoch. */
+  #openPromise: { epoch: number; promise: Promise<void> } | undefined;
+  /** In-flight resume for the current epoch; sends wait for it. */
+  #resumePromise: Promise<void> | undefined;
+  /** Live frames are buffered until the catch-up replay has been folded. */
+  #catchingUp = false;
+  #liveFrames: CoreRuntimeEventFrame[] = [];
+  #reconcilingDecisions = false;
+  #reconnecting = false;
+  #reconnectAttempts = 0;
+  #reconnectPending:
+    | { epoch: number; sessionId: string; runId: string; reason: string }
+    | undefined;
   /** The live reverse requests this tab has not answered yet. */
   readonly #liveRequests = new Map<string, CoreDecisionRequest>();
+  /** Decisions answered locally; a late projection must not revive them. */
+  readonly #answeredDecisions = new Set<string>();
   #stopDecisions: (() => void) | undefined;
 
   constructor(options: ConversationStoreOptions) {
@@ -189,11 +208,17 @@ export class ConversationStore {
 
   /** Releases the live decision listener; the store is unusable afterwards. */
   dispose(): void {
+    this.#sessionEpoch += 1;
     this.#stopDecisions?.();
     this.#stopDecisions = undefined;
     this.#subscription?.close();
     this.#subscription = undefined;
     this.#liveRequests.clear();
+    this.#answeredDecisions.clear();
+    this.#liveFrames = [];
+    this.#catchingUp = false;
+    this.#reconnectAttempts = 0;
+    this.#reconnectPending = undefined;
   }
 
   /** The current immutable snapshot. */
@@ -212,19 +237,53 @@ export class ConversationStore {
   /** Creates the Core session, loading any persisted history for it. */
   async open(): Promise<void> {
     if (this.#state.sessionId !== "") return;
+    const epoch = this.#sessionEpoch;
+    if (this.#openPromise?.epoch === epoch) {
+      await this.#openPromise.promise;
+      return;
+    }
+    const promise = this.#openSession(epoch);
+    this.#openPromise = { epoch, promise };
+    try {
+      await promise;
+    } finally {
+      if (this.#openPromise?.promise === promise) {
+        this.#openPromise = undefined;
+      }
+    }
+  }
+
+  async #openSession(epoch: number): Promise<void> {
     let sessionId: string;
     try {
       sessionId = await this.#transport.createSession(this.#state.workDir);
     } catch (error) {
+      if (epoch !== this.#sessionEpoch) return;
       // A refused call means the Core wants a password; the screen swaps the
       // composer for a prompt instead of showing a dead conversation.
       if (isAuthError(error)) {
         this.#commit({ needsPassword: true, error: "" });
         return;
       }
-      throw error;
+      this.#commit({
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return;
     }
+    if (epoch !== this.#sessionEpoch || this.#state.sessionId !== "") return;
     this.#commit({ sessionId, needsPassword: false, error: "" });
+  }
+
+  /** Waits for an in-flight resume, then ensures the store has a session. */
+  async #ensureSession(): Promise<boolean> {
+    if (this.#state.sessionId !== "") return true;
+    const pendingResume = this.#resumePromise;
+    if (pendingResume !== undefined) {
+      await pendingResume;
+      return this.#state.sessionId !== "";
+    }
+    await this.open();
+    return this.#state.sessionId !== "";
   }
 
   /**
@@ -236,9 +295,16 @@ export class ConversationStore {
    * identity when the first prompt of the new conversation is accepted.
    */
   async startNew(workDir?: string): Promise<void> {
+    this.#sessionEpoch += 1;
+    this.#openPromise = undefined;
     this.#subscription?.close();
     this.#subscription = undefined;
     this.#liveRequests.clear();
+    this.#answeredDecisions.clear();
+    this.#liveFrames = [];
+    this.#catchingUp = false;
+    this.#reconnectAttempts = 0;
+    this.#reconnectPending = undefined;
     const nextWorkDir = (workDir ?? "").trim();
     this.#commit({
       sessionId: "",
@@ -278,9 +344,17 @@ export class ConversationStore {
    * run belongs to its session, and this tab now shows another.
    */
   async resume(sessionId: string): Promise<void> {
+    const epoch = ++this.#sessionEpoch;
+    this.#openPromise = undefined;
     this.#subscription?.close();
     this.#subscription = undefined;
     this.#liveRequests.clear();
+    this.#answeredDecisions.clear();
+    this.#liveFrames = [];
+    this.#catchingUp = false;
+    this.#reconnectAttempts = 0;
+    this.#reconnectPending = undefined;
+    const workDir = this.#state.workDir;
     this.#commit({
       sessionId: "",
       runId: "",
@@ -293,9 +367,24 @@ export class ConversationStore {
       error: "",
       needsPassword: false,
     });
+    const task = this.#loadResumedSession(sessionId, workDir, epoch);
+    this.#resumePromise = task;
     try {
-      await this.#transport.openSession(sessionId, this.#state.workDir);
+      await task;
+    } finally {
+      if (this.#resumePromise === task) this.#resumePromise = undefined;
+    }
+  }
+
+  async #loadResumedSession(
+    sessionId: string,
+    workDir: string,
+    epoch: number,
+  ): Promise<void> {
+    try {
+      await this.#transport.openSession(sessionId, workDir);
     } catch (error) {
+      if (epoch !== this.#sessionEpoch) return;
       if (isAuthError(error)) {
         this.#commit({ needsPassword: true, error: "" });
         return;
@@ -305,6 +394,7 @@ export class ConversationStore {
       });
       return;
     }
+    if (epoch !== this.#sessionEpoch) return;
     this.#commit({ sessionId });
     let turns: DurableTurn[] = [];
     try {
@@ -314,6 +404,7 @@ export class ConversationStore {
       // next prompt starts a new turn on top of the persisted branch.
       turns = [];
     }
+    if (epoch !== this.#sessionEpoch) return;
     const transcript = withDurableTurns(emptyTranscript(""), turns);
     this.#commit({ transcript, phase: "finished" });
   }
@@ -337,20 +428,26 @@ export class ConversationStore {
     contentBase64: string;
   }): Promise<void> {
     if (this.#state.phase === "running") return;
-    if (this.#state.sessionId === "") {
-      await this.open();
-      if (this.#state.sessionId === "") return;
-    }
+    const epoch = this.#sessionEpoch;
+    if (!(await this.#ensureSession())) return;
+    if (epoch !== this.#sessionEpoch) return;
+    const sessionId = this.#state.sessionId;
     try {
       const prepared = await this.#transport.prepareInput({
-        sessionId: this.#state.sessionId,
+        sessionId,
         ...input,
       });
+      if (epoch !== this.#sessionEpoch || sessionId !== this.#state.sessionId) {
+        return;
+      }
       this.#commit({
         attachments: [...this.#state.attachments, prepared],
         error: "",
       });
     } catch (error) {
+      if (epoch !== this.#sessionEpoch || sessionId !== this.#state.sessionId) {
+        return;
+      }
       if (isAuthError(error)) {
         this.#commit({ needsPassword: true, error: "" });
         return;
@@ -381,6 +478,9 @@ export class ConversationStore {
       this.#commit({ queue: [...this.#state.queue, trimmed], draft: "" });
       return;
     }
+    const epoch = this.#sessionEpoch;
+    if (!(await this.#ensureSession())) return;
+    if (epoch !== this.#sessionEpoch) return;
     this.#commit({ draft: "" });
     await this.#startRun(trimmed, [...this.#state.attachments]);
   }
@@ -394,20 +494,23 @@ export class ConversationStore {
 
   /** Loads one run's persisted history into the transcript. */
   async loadRun(runId: string, cursor = 0): Promise<void> {
-    const frames = await this.#transport.replay(
-      this.#state.sessionId,
-      runId,
-      cursor,
-    );
+    const epoch = this.#sessionEpoch;
+    const sessionId = this.#state.sessionId;
+    if (sessionId === "" || runId === "") return;
+    const frames = await this.#transport.replay(sessionId, runId, cursor);
+    if (epoch !== this.#sessionEpoch || sessionId !== this.#state.sessionId) {
+      return;
+    }
     let transcript = foldFrames(runId, frames);
     // A decision is not a run event: the Core parks the run on it instead of
     // publishing it, so the pending set is restored from its own projection.
     // This is what makes a reloaded tab show the same dialog the run is still
     // waiting on — and a resolved one never comes back.
-    const restored = await this.#decisionsFromCore(runId);
-    for (const decision of restored) {
-      transcript = withLiveDecision(transcript, decision);
+    const restored = await this.#decisionsFromCore(sessionId, runId);
+    if (epoch !== this.#sessionEpoch || sessionId !== this.#state.sessionId) {
+      return;
     }
+    transcript = withPendingDecisions(transcript, restored);
     this.#commit({
       runId,
       transcript,
@@ -417,8 +520,10 @@ export class ConversationStore {
   }
 
   /** Reads the Core's decision projection for one run. */
-  async #decisionsFromCore(runId: string): Promise<PendingDecision[]> {
-    const { sessionId } = this.#state;
+  async #decisionsFromCore(
+    sessionId: string,
+    runId: string,
+  ): Promise<PendingDecision[]> {
     if (sessionId === "" || runId === "") return [];
     try {
       const decisions = await this.#transport.listDecisions(sessionId, runId);
@@ -435,6 +540,7 @@ export class ConversationStore {
     text: string,
     preparedInputs: CorePreparedInput[] = [],
   ): Promise<void> {
+    const epoch = this.#sessionEpoch;
     const { sessionId } = this.#state;
     if (sessionId === "") {
       this.#commit({ error: "session is not open" });
@@ -444,6 +550,7 @@ export class ConversationStore {
     this.#commit({
       runId,
       phase: "running",
+      error: "",
       // The turn starts on top of whatever is on screen, so a resumed session
       // keeps the history the user just reopened.
       transcript: beginTurn(
@@ -457,6 +564,9 @@ export class ConversationStore {
     try {
       accepted = await this.#transport.prompt(sessionId, text, preparedInputs);
     } catch (err) {
+      if (epoch !== this.#sessionEpoch || sessionId !== this.#state.sessionId) {
+        return;
+      }
       if (isAuthError(err)) {
         this.#commit({ needsPassword: true, phase: "idle", error: "" });
         return;
@@ -467,6 +577,9 @@ export class ConversationStore {
       });
       return;
     }
+    if (epoch !== this.#sessionEpoch || sessionId !== this.#state.sessionId) {
+      return;
+    }
     // The Core owns the real run id; the pending turn is re-keyed onto it. The
     // staged resources were accepted with this prompt, so they clear only now:
     // a failed prompt keeps them for a retry.
@@ -474,14 +587,161 @@ export class ConversationStore {
       runId: accepted.runId,
       transcript: rekeyTurn(this.#state.transcript, accepted.runId),
       attachments: [],
+      error: "",
     });
     this.#subscription?.close();
-    this.#subscription = await this.#transport.subscribeRunEvents(
-      sessionId,
-      accepted.runId,
-      (frame) => this.#onFrame(frame),
+    this.#subscription = undefined;
+    this.#catchingUp = true;
+    this.#liveFrames = [];
+    let subscription: RunSubscription;
+    try {
+      subscription = await this.#transport.subscribeRunEvents(
+        sessionId,
+        accepted.runId,
+        (frame) => this.#onLiveFrame(epoch, accepted.runId, frame),
+      );
+    } catch (err) {
+      if (
+        epoch !== this.#sessionEpoch ||
+        this.#state.runId !== accepted.runId
+      ) {
+        return;
+      }
+      this.#catchingUp = false;
+      this.#liveFrames = [];
+      this.#commit({
+        phase: "finished",
+        error: err instanceof Error ? err.message : String(err),
+      });
+      return;
+    }
+    if (epoch !== this.#sessionEpoch || this.#state.runId !== accepted.runId) {
+      subscription.close();
+      this.#catchingUp = false;
+      this.#liveFrames = [];
+      return;
+    }
+    this.#subscription = subscription;
+    this.#reconnectAttempts = 0;
+    subscription.onClose?.((reason) =>
+      this.#onSubscriptionClosed(epoch, sessionId, accepted.runId, reason),
     );
-    await this.#catchUp(sessionId, accepted.runId);
+    await this.#catchUp(epoch, sessionId, accepted.runId);
+  }
+
+  /** Reports whether a session/run is still the one this store displays. */
+  #isCurrentRun(epoch: number, runId: string): boolean {
+    return epoch === this.#sessionEpoch && this.#state.runId === runId;
+  }
+
+  /** Buffers a live frame until the catch-up replay has been folded. */
+  #onLiveFrame(
+    epoch: number,
+    runId: string,
+    frame: CoreRuntimeEventFrame,
+  ): void {
+    if (!this.#isCurrentRun(epoch, runId)) return;
+    if (this.#catchingUp) {
+      this.#liveFrames.push(frame);
+      return;
+    }
+    this.#onFrame(frame);
+  }
+
+  /** Reports whether the current conversation has finished its run. */
+  #isFinished(): boolean {
+    return this.#state.phase === "finished";
+  }
+
+  /** Reconnects the event socket after an unexpected close. */
+  #onSubscriptionClosed(
+    epoch: number,
+    sessionId: string,
+    runId: string,
+    reason: string,
+  ): void {
+    if (!this.#isCurrentRun(epoch, runId) || this.#state.phase === "finished") {
+      return;
+    }
+    if (this.#reconnecting) {
+      this.#reconnectPending = { epoch, sessionId, runId, reason };
+      return;
+    }
+    void this.#reconnectSubscription(epoch, sessionId, runId, reason);
+  }
+
+  async #reconnectSubscription(
+    epoch: number,
+    sessionId: string,
+    runId: string,
+    reason: string,
+  ): Promise<void> {
+    this.#reconnecting = true;
+    try {
+      for (;;) {
+        const attempt = ++this.#reconnectAttempts;
+        if (attempt > 3) {
+          if (this.#isCurrentRun(epoch, runId)) {
+            this.#catchingUp = false;
+            this.#liveFrames = [];
+            this.#commit({
+              phase: "finished",
+              error: `event stream lost: ${reason}`,
+            });
+          }
+          return;
+        }
+        await wait(300 * attempt);
+        if (!this.#isCurrentRun(epoch, runId)) return;
+        if (this.#state.phase === "finished") return;
+        this.#catchingUp = true;
+        this.#liveFrames = [];
+        let subscription: RunSubscription;
+        try {
+          subscription = await this.#transport.subscribeRunEvents(
+            sessionId,
+            runId,
+            (frame) => this.#onLiveFrame(epoch, runId, frame),
+          );
+        } catch {
+          this.#catchingUp = false;
+          this.#liveFrames = [];
+          continue;
+        }
+        if (!this.#isCurrentRun(epoch, runId)) {
+          subscription.close();
+          this.#catchingUp = false;
+          this.#liveFrames = [];
+          return;
+        }
+        const previous = this.#subscription;
+        this.#subscription = subscription;
+        previous?.close();
+        subscription.onClose?.((nextReason) =>
+          this.#onSubscriptionClosed(epoch, sessionId, runId, nextReason),
+        );
+        await this.#catchUp(epoch, sessionId, runId);
+        if (!this.#isFinished()) {
+          this.#reconnectAttempts = 0;
+        }
+        return;
+      }
+    } finally {
+      this.#reconnecting = false;
+      const pending = this.#reconnectPending;
+      this.#reconnectPending = undefined;
+      if (
+        pending !== undefined &&
+        this.#isCurrentRun(pending.epoch, pending.runId)
+      ) {
+        this.#onSubscriptionClosed(
+          pending.epoch,
+          pending.sessionId,
+          pending.runId,
+          pending.reason,
+        );
+      }
+    }
   }
 
   /**
@@ -489,36 +749,109 @@ export class ConversationStore {
    *
    * A run can reach its terminal frame between `session.prompt` returning and
    * this socket's first live frame; without the catch-up the phase would stay
-   * `running` and the send queue would never drain. Folding is idempotent
-   * (`foldFrame` ignores a sequence the transcript has already applied), so a
-   * frame that also arrives live is applied exactly once.
+   * `running` and the send queue would never drain. Live frames that arrive
+   * while the replay is in flight are buffered and merged by sequence so an
+   * earlier replay frame is never discarded by a later live frame.
    */
-  async #catchUp(sessionId: string, runId: string): Promise<void> {
-    if (this.#state.runId !== runId) return;
+  async #catchUp(
+    epoch: number,
+    sessionId: string,
+    runId: string,
+  ): Promise<void> {
     let frames: CoreRuntimeEventFrame[] = [];
-    try {
-      frames = await this.#transport.replay(sessionId, runId);
-    } catch {
-      // A projection failure must not break the live run: the socket still
-      // delivers every frame published from here on.
+    if (this.#isCurrentRun(epoch, runId)) {
+      try {
+        frames = await this.#transport.replay(sessionId, runId);
+      } catch {
+        // A projection failure must not break the live run: the socket still
+        // delivers every frame published from here on.
+        frames = [];
+      }
+    }
+    if (!this.#isCurrentRun(epoch, runId)) {
+      this.#catchingUp = false;
+      this.#liveFrames = [];
       return;
     }
-    for (const frame of frames) this.#onFrame(frame);
+    const buffered = this.#liveFrames;
+    this.#liveFrames = [];
+    this.#catchingUp = false;
+    const bySequence = new Map<number, CoreRuntimeEventFrame>();
+    for (const frame of [...frames, ...buffered]) {
+      if (frame.runId !== runId) continue;
+      if (!bySequence.has(frame.sequence))
+        bySequence.set(frame.sequence, frame);
+    }
+    const ordered = [...bySequence.values()].sort(
+      (left, right) => left.sequence - right.sequence,
+    );
+    for (const frame of ordered) {
+      if (!this.#isCurrentRun(epoch, runId)) break;
+      this.#onFrame(frame);
+      if (frame.terminal) break;
+    }
   }
 
   /** Folds one live frame and drains the queue on the terminal frame. */
   #onFrame(frame: CoreRuntimeEventFrame): void {
-    const transcript = foldFrame(this.#state.transcript, frame);
+    if (frame.runId !== this.#state.runId) return;
+    let transcript = foldFrame(this.#state.transcript, frame);
     const finished = frame.terminal || transcript.finished;
+    if (finished && transcript.pending.length > 0) {
+      // A run that reached its terminal event cannot still be parked on a
+      // decision; clear any dialog whose response never arrived as an event.
+      transcript = withPendingDecisions(transcript, []);
+    }
+    if (finished) this.#answeredDecisions.clear();
     this.#commit({
       transcript,
       decisions: transcript.pending,
       phase: finished ? "finished" : "running",
     });
-    if (!finished) return;
+    if (!finished) {
+      if (transcript.pending.length > 0) {
+        const epoch = this.#sessionEpoch;
+        const sessionId = this.#state.sessionId;
+        const runId = this.#state.runId;
+        void this.#reconcileDecisions(epoch, sessionId, runId);
+      }
+      return;
+    }
     this.#subscription?.close();
     this.#subscription = undefined;
     void this.#drainQueue();
+  }
+
+  /** Reconciles pending dialogs with the Runtime's own decision projection. */
+  async #reconcileDecisions(
+    epoch: number,
+    sessionId: string,
+    runId: string,
+  ): Promise<void> {
+    if (this.#reconcilingDecisions || sessionId === "" || runId === "") {
+      return;
+    }
+    this.#reconcilingDecisions = true;
+    try {
+      let decisions: CoreDecision[];
+      try {
+        decisions = await this.#transport.listDecisions(sessionId, runId);
+      } catch {
+        return;
+      }
+      if (!this.#isCurrentRun(epoch, runId)) return;
+      const transcript = withPendingDecisions(
+        this.#state.transcript,
+        decisions
+          .filter(
+            (decision) => !this.#answeredDecisions.has(decision.requestId),
+          )
+          .map(decisionFromCore),
+      );
+      this.#commit({ transcript, decisions: transcript.pending });
+    } finally {
+      this.#reconcilingDecisions = false;
+    }
   }
 
   /**
@@ -543,7 +876,7 @@ export class ConversationStore {
       return;
     }
     this.#liveRequests.set(decision.requestId, request);
-    const pending = decisionFromCore(decision);
+    const pending = { ...decisionFromCore(decision), live: true };
     this.#commit({
       transcript: withLiveDecision(this.#state.transcript, pending),
       decisions: [...this.#state.decisions, pending],
@@ -561,31 +894,37 @@ export class ConversationStore {
    * a rejection.
    */
   async answerApproval(requestId: string, approved: boolean): Promise<void> {
-    await this.#answer(requestId, { approved }, () =>
-      this.#transport.resolveApproval(
-        this.#state.sessionId,
-        requestId,
-        approved,
-      ),
+    const epoch = this.#sessionEpoch;
+    const sessionId = this.#state.sessionId;
+    await this.#answer(epoch, sessionId, requestId, { approved }, () =>
+      this.#transport.resolveApproval(sessionId, requestId, approved),
     );
   }
 
   /** Answers one pending question; the answer is delivered verbatim. */
   async answerQuestion(requestId: string, answer: string): Promise<void> {
-    await this.#answer(requestId, { answer }, () =>
-      this.#transport.resolveQuestion(this.#state.sessionId, requestId, answer),
+    const epoch = this.#sessionEpoch;
+    const sessionId = this.#state.sessionId;
+    await this.#answer(epoch, sessionId, requestId, { answer }, () =>
+      this.#transport.resolveQuestion(sessionId, requestId, answer),
     );
   }
 
   /** Delivers one answer and drops the decision from the visible set. */
   async #answer(
+    epoch: number,
+    sessionId: string,
     requestId: string,
     result: unknown,
     resolve: () => Promise<void>,
   ): Promise<void> {
     const live = this.#liveRequests.get(requestId);
+    const decision = this.#state.decisions.find(
+      (entry) => entry.requestId === requestId,
+    );
     // Optimistic: the dialog closes the moment the answer leaves, so a slow
     // round trip never leaves a stale dialog over a run that already moved on.
+    this.#answeredDecisions.add(requestId);
     this.#dropDecision(requestId);
     try {
       // The socket answer is fire-and-forget, so a connection that cannot take
@@ -595,11 +934,31 @@ export class ConversationStore {
       }
       await resolve();
     } catch (error) {
-      // A decision the Core no longer holds is already gone (another tab
-      // answered first, the run ended); a genuine transport failure is reported.
-      this.#commit({
-        error: error instanceof Error ? error.message : String(error),
-      });
+      if (epoch !== this.#sessionEpoch || sessionId !== this.#state.sessionId) {
+        return;
+      }
+      // The answer did not leave: restore the dialog so the user can retry,
+      // unless the run/decision already moved on.
+      this.#answeredDecisions.delete(requestId);
+      const message = error instanceof Error ? error.message : String(error);
+      if (
+        decision !== undefined &&
+        !this.#state.decisions.some((entry) => entry.requestId === requestId)
+      ) {
+        const transcript = restorePendingDecision(
+          this.#state.transcript,
+          decision,
+        );
+        this.#commit({
+          transcript,
+          decisions: transcript.pending,
+          error: message,
+        });
+        void this.#reconcileDecisions(epoch, sessionId, this.#state.runId);
+        return;
+      }
+      this.#commit({ error: message });
+      void this.#reconcileDecisions(epoch, sessionId, this.#state.runId);
     } finally {
       this.#liveRequests.delete(requestId);
     }
@@ -733,4 +1092,8 @@ export function frameEventType(
 
 function defaultId(): string {
   return Math.random().toString(36).slice(2, 10);
+}
+
+function wait(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }

@@ -37,6 +37,7 @@ export function WorkspacePicker({
   const sequence = useRef(0);
 
   const navigate = async (path?: string): Promise<void> => {
+    if (choosing) return;
     const ticket = ++sequence.current;
     setLoading(true);
     setError("");
@@ -64,7 +65,7 @@ export function WorkspacePicker({
 
   const choose = async (path: string): Promise<void> => {
     const target = path.trim();
-    if (target === "" || choosing) return;
+    if (target === "" || choosing || loading) return;
     setChoosing(true);
     setError("");
     try {

@@ -8,7 +8,7 @@
 //
 // Every value comes from the Core's own projections — the effective settings
 // document, the provider catalog, and the plugin door — and every write is a
-// sparse patch back through `settings.update`. The plugin panel is read-only:
+// sparse patch back through `manage.settings.patch`. The plugin panel is read-only:
 // trust is granted by the CLI only.
 
 import { useEffect, useState, useSyncExternalStore } from "react";
@@ -21,6 +21,7 @@ import {
 } from "../../vendored/primitives/icons/index.tsx";
 import appearanceCss from "../../vendored/screens/theme-client/AppearanceRow.module.css";
 import preferenceCss from "../../vendored/screens/chat/PreferenceRow.module.css";
+import heroCss from "../../vendored/screens/conversation/HeroShell.module.css";
 import sectionCss from "../../vendored/screens/settings/GeneralSection.module.css";
 import settingsCss from "../../vendored/screens/settings/SettingsRoot.module.css";
 import type { CoreAppearanceSnapshot } from "../core-client.ts";
@@ -66,6 +67,7 @@ export function SettingsScreen({
   );
   const dynamicSections = useDshSlotEntries(webuiPlugins, "settings.section");
   const sectionIcons = useDshSlotEntries(webuiPlugins, "settings.section.icon");
+  const [password, setPassword] = useState("");
   const [active, setActive] = useState<SectionId>(
     initialSection === undefined || initialSection === ""
       ? "general"
@@ -173,30 +175,67 @@ export function SettingsScreen({
                 {state.error}
               </p>
             )}
-            {active === "general" && (
-              <GeneralSection
-                store={store}
-                state={state}
-                webuiPlugins={webuiPlugins}
-              />
-            )}
-            {active === "models" && (
-              <ModelsSection store={store} state={state} />
-            )}
-            {active === "plugins" && (
-              <PluginsSection
-                plugins={state.plugins}
-                loading={state.loading}
-                webuiPlugins={webuiPlugins}
-              />
-            )}
-            {!SECTIONS.some((section) => section.id === active) && (
-              <DshSlot
-                runtime={webuiPlugins}
-                name="settings.section"
-                entryId={active}
-                ownerProps={{ close: onClose }}
-              />
+            {state.needsPassword ? (
+              <form
+                className={preferenceCss.row}
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  const value = password.trim();
+                  if (value === "") return;
+                  setPassword("");
+                  void store.signIn(value);
+                }}
+              >
+                <div className={preferenceCss.rowText}>
+                  <span className={preferenceCss.title}>Core password</span>
+                  <span className={preferenceCss.desc}>
+                    This Core requires a password before settings can be read.
+                  </span>
+                </div>
+                <input
+                  className={heroCss.modalInput}
+                  type="password"
+                  aria-label="Core password"
+                  placeholder="Core password…"
+                  value={password}
+                  onChange={(event) => setPassword(event.target.value)}
+                />
+                <button
+                  type="submit"
+                  className="appearanceButton"
+                  disabled={password.trim() === ""}
+                >
+                  Connect
+                </button>
+              </form>
+            ) : (
+              <>
+                {active === "general" && (
+                  <GeneralSection
+                    store={store}
+                    state={state}
+                    webuiPlugins={webuiPlugins}
+                  />
+                )}
+                {active === "models" && (
+                  <ModelsSection store={store} state={state} />
+                )}
+                {active === "plugins" && (
+                  <PluginsSection
+                    plugins={state.plugins}
+                    loading={state.loading}
+                    webuiPlugins={webuiPlugins}
+                  />
+                )}
+                {!SECTIONS.some((section) => section.id === active) && (
+                  <DshSlot
+                    runtime={webuiPlugins}
+                    name="settings.section"
+                    entryId={active}
+                    ownerProps={{ close: onClose }}
+                  />
+                )}
+              </>
             )}
           </div>
         </div>
@@ -305,7 +344,7 @@ function GeneralSection(props: {
           </span>
         </div>
         <Switch
-          checked={webSearchEnabled(props.state.document["webSearch"])}
+          checked={webSearchEnabled(props.state.document)}
           label="Enable web search and fetch"
           disabled={props.state.saving}
           onChange={(next) => void props.store.setWebSearchEnabled(next)}
@@ -394,8 +433,12 @@ function ModelsSection(props: {
   );
 }
 
-/** Reads one document field for a boolean switch in the settings screen. */
-function webSearchEnabled(value: unknown): boolean {
+/** Reads the secret-safe boolean switch field from the settings view. */
+function webSearchEnabled(document: Record<string, unknown>): boolean {
+  if (typeof document["webSearchEnabled"] === "boolean") {
+    return document["webSearchEnabled"];
+  }
+  const value = document["webSearch"];
   if (value !== null && typeof value === "object" && !Array.isArray(value)) {
     return (value as Record<string, unknown>)["enabled"] === true;
   }

@@ -133,11 +133,13 @@ export function AttachmentPanel({
                             const link = document.createElement("a");
                             link.href = url;
                             link.download = row.filename;
+                            document.body.appendChild(link);
                             link.click();
-                            URL.revokeObjectURL(url);
+                            link.remove();
+                            setTimeout(() => URL.revokeObjectURL(url), 1000);
                           })
-                          .catch(() => {
-                            store.clearMessages();
+                          .catch((error) => {
+                            store.reportError(error);
                           });
                       }}
                     >

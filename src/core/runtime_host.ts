@@ -1103,7 +1103,9 @@ export function createProductionCoreExtensionHandler(
       }
       case "attachment.store": {
         const sessionId = requiredString(input, "sessionId");
-        const runId = requiredString(input, "runId");
+        // Session-level browser uploads may happen outside a run; the
+        // attachment schema uses an empty run_id for exactly that case.
+        const runId = typeof input.runId === "string" ? input.runId.trim() : "";
         const filename = requiredString(input, "filename");
         const kind = input.kind === undefined ? "file" : input.kind;
         if (

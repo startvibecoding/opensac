@@ -518,6 +518,22 @@ test("a browser uploads, lists, and reads back an attachment", async () => {
           listed.map((row) => [row.attachmentId, row.filename]),
           [[rows[0].attachmentId, "notes.txt"]],
         );
+
+        // The attachment panel does not own a run identity; a session-level
+        // browser upload with an empty runId is valid for the Core.
+        const panelStore = new AttachmentStore({ transport: core.client });
+        await panelStore.open(sessionId);
+        await panelStore.upload({
+          name: "panel.txt",
+          type: "text/plain",
+          size: 5,
+          arrayBuffer: async () => new TextEncoder().encode("panel").buffer,
+        });
+        const panelRow = panelStore
+          .getState()
+          .rows.find((row) => row.filename === "panel.txt");
+        assertEquals(panelRow?.runId, "");
+        assertEquals(panelStore.getState().error, "");
       } finally {
         await core.stop();
       }

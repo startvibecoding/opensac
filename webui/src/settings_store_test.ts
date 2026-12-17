@@ -317,27 +317,17 @@ test("an unavailable appearance projection leaves the document readable", async 
   assertEquals(store.getState().error, "");
 });
 
-test("enabling web search preserves the existing webSearch block", async () => {
+test("enabling web search patches only the boolean field", async () => {
   const transport = new FakeSettingsTransport();
   transport.document = {
-    webSearch: { enabled: false, provider: "deepseek-openai", model: "x" },
+    webSearchEnabled: false,
+    defaultProvider: "deepseek-openai",
   };
   const store = new SettingsStore({ transport, workDir: "/work" });
   await store.load();
   await store.setWebSearchEnabled(true);
-  assertEquals(transport.patches, [
-    {
-      webSearch: {
-        enabled: true,
-        provider: "deepseek-openai",
-        model: "x",
-      },
-    },
-  ]);
-  assertEquals(
-    (store.getState().document["webSearch"] as Record<string, unknown>)[
-      "enabled"
-    ],
-    true,
-  );
+  assertEquals(transport.patches, [{ webSearchEnabled: true }]);
+  assertEquals(store.getState().document["webSearchEnabled"], true);
+  // The secret-safe view never carries raw provider/webSearch credentials.
+  assertEquals("webSearch" in store.getState().document, false);
 });
