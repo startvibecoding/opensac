@@ -161,6 +161,8 @@ export class CdpClient {
       const onAbort = () => {
         if (settled) return;
         settled = true;
+        const index = this.#eventWaiters.indexOf(waiter);
+        if (index >= 0) this.#eventWaiters.splice(index, 1);
         signal?.removeEventListener("abort", onAbort);
         reject(new DOMException("Aborted", "AbortError"));
       };

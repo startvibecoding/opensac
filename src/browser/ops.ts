@@ -9,6 +9,15 @@
 // `log/slog` logging is dropped.
 
 import { CdpClient, CdpError, type CdpMessage } from "./cdp.ts";
+import {
+  formatRoleLocator,
+  lookupExpression,
+  parseElementTarget,
+  targetNeedsObject,
+  validRoleLocatorRole,
+  type ElementTarget,
+  type SnapshotRef,
+} from "./target.ts";
 import { extractHostPort, listTargets } from "./chrome.ts";
 import {
   type ClickOptions,
@@ -129,6 +138,7 @@ export class Browser {
   #pageCdp: CdpClient | undefined;
   #pageTarget: Target | undefined;
   #processKiller: (() => void) | undefined;
+  #snapshotRefs = new Map<number, SnapshotRef>();
 
   private constructor(browserUrl: string) {
     this.#browserUrl = browserUrl;
@@ -226,18 +236,63 @@ export class Browser {
     opts?: NavigationOptions,
     signal?: AbortSignal,
   ): Promise<void> {
+    this.#clearSnapshotRefs();
     const client = this.#getClient();
     await client.send("Page.enable", undefined, signal);
-    const params: Record<string, unknown> = { url };
-    if (opts) {
-      if (opts.waitUntil) params.waitUntil = opts.waitUntil;
-      if (opts.timeout && opts.timeout > 0) params.timeout = opts.timeout;
+    const eventName =
+      opts?.waitUntil === "load"
+        ? "load"
+        : opts?.waitUntil === "domcontentloaded"
+          ? "DOMContentLoaded"
+          : opts?.waitUntil === "networkidle"
+            ? "networkIdle"
+            : "";
+    if (eventName !== "") {
+      const wait = withTimeout(signal, opts?.timeout || 30000);
+      try {
+        await client.send(
+          "Page.setLifecycleEventsEnabled",
+          { enabled: true },
+          wait.signal,
+        );
+      } finally {
+        wait.cancel();
+      }
     }
-    const msg = await client.send("Page.navigate", params, signal);
-    const result = (msg.result ?? {}) as { errorText?: string };
+    const msg = await client.send("Page.navigate", { url }, signal);
+    const result = (msg.result ?? {}) as {
+      errorText?: string;
+      frameId?: string;
+      loaderId?: string;
+    };
     if (result.errorText) throw new Error(`navigate: ${result.errorText}`);
-    if (opts && opts.waitUntil) {
-      await this.waitForLoad(opts.waitUntil, opts.timeout ?? 0, signal);
+    if (eventName !== "" && result.loaderId) {
+      const wait = withTimeout(signal, opts?.timeout || 30000);
+      try {
+        await this.#waitForEvent(
+          "Page.lifecycleEvent",
+          wait.signal,
+          () => false,
+          (params) => {
+            const event = params as {
+              name?: string;
+              frameId?: string;
+              loaderId?: string;
+            };
+            return (
+              event.name === eventName &&
+              event.frameId === result.frameId &&
+              event.loaderId === result.loaderId
+            );
+          },
+        );
+      } catch (err) {
+        if (wait.timedOut())
+          throw new Error(`navigate: timeout waiting for ${opts?.waitUntil}`);
+        throw err;
+      } finally {
+        wait.cancel();
+      }
     }
   }
 
@@ -278,12 +333,13 @@ export class Browser {
     method: string,
     signal: AbortSignal,
     timedOut: () => boolean,
+    matches?: (params: unknown) => boolean,
   ): Promise<void> {
     const client = this.#getClient();
     for (;;) {
       const evt = await client.nextEvent(signal);
       if (evt === null) throw new Error("cdp: connection closed");
-      if (evt.method === method) return;
+      if (evt.method === method && (!matches || matches(evt.params))) return;
       if (timedOut()) {
         throw new Error(`waitForLoad: timeout waiting for ${method}`);
       }
@@ -325,15 +381,40 @@ export class Browser {
   }
 
   async reload(signal?: AbortSignal): Promise<void> {
+    this.#clearSnapshotRefs();
     await this.#getClient().send("Page.reload", undefined, signal);
   }
 
   async goBack(signal?: AbortSignal): Promise<void> {
-    await this.#getClient().send("Page.goBack", undefined, signal);
+    await this.#navigateHistory(-1, signal);
   }
 
   async goForward(signal?: AbortSignal): Promise<void> {
-    await this.#getClient().send("Page.goForward", undefined, signal);
+    await this.#navigateHistory(1, signal);
+  }
+
+  async #navigateHistory(offset: number, signal?: AbortSignal): Promise<void> {
+    const client = this.#getClient();
+    const msg = await client.send(
+      "Page.getNavigationHistory",
+      undefined,
+      signal,
+    );
+    const history = (msg.result ?? {}) as {
+      currentIndex?: number;
+      entries?: Array<{ id: number }>;
+    };
+    const entries = history.entries ?? [];
+    const index = (history.currentIndex ?? 0) + offset;
+    if (index < 0 || index >= entries.length) {
+      throw new Error("no history entry in requested direction");
+    }
+    this.#clearSnapshotRefs();
+    await client.send(
+      "Page.navigateToHistoryEntry",
+      { entryId: entries[index].id },
+      signal,
+    );
   }
 
   async getUrl(signal?: AbortSignal): Promise<string> {
@@ -394,7 +475,11 @@ export class Browser {
     value: string,
     signal?: AbortSignal,
   ): Promise<void> {
-    await this.#eval(focusExpression(selector), signal);
+    await this.#executeOnTarget(
+      parseElementTarget(selector),
+      "this.focus(); return true;",
+      signal,
+    );
     const client = this.#getClient();
     await client.send(
       "Input.dispatchKeyEvent",
@@ -410,7 +495,11 @@ export class Browser {
     delayMs = 50,
     signal?: AbortSignal,
   ): Promise<void> {
-    await this.#eval(focusExpression(selector), signal);
+    await this.#executeOnTarget(
+      parseElementTarget(selector),
+      "this.focus(); return true;",
+      signal,
+    );
     const client = this.#getClient();
     const wait = delayMs === 0 ? 50 : delayMs;
     for (const ch of Array.from(text)) {
@@ -522,29 +611,25 @@ export class Browser {
   }
 
   async focus(selector: string, signal?: AbortSignal): Promise<void> {
-    await this.#eval(focusExpression(selector), signal);
+    await this.#executeOnTarget(
+      parseElementTarget(selector),
+      "this.focus(); return true;",
+      signal,
+    );
   }
 
   async check(selector: string, signal?: AbortSignal): Promise<void> {
-    await this.#eval(
-      `(function() {
-        var el = document.querySelector(${JSON.stringify(selector)});
-        if (!el) throw new Error('Element not found: ${selector}');
-        if (!el.checked) el.click();
-        return true;
-      })()`,
+    await this.#executeOnTarget(
+      parseElementTarget(selector),
+      "if (!this.checked) this.click(); return true;",
       signal,
     );
   }
 
   async uncheck(selector: string, signal?: AbortSignal): Promise<void> {
-    await this.#eval(
-      `(function() {
-        var el = document.querySelector(${JSON.stringify(selector)});
-        if (!el) throw new Error('Element not found: ${selector}');
-        if (el.checked) el.click();
-        return true;
-      })()`,
+    await this.#executeOnTarget(
+      parseElementTarget(selector),
+      "if (this.checked) this.click(); return true;",
       signal,
     );
   }
@@ -554,14 +639,9 @@ export class Browser {
     value: string,
     signal?: AbortSignal,
   ): Promise<void> {
-    await this.#eval(
-      `(function() {
-        var el = document.querySelector(${JSON.stringify(selector)});
-        if (!el) throw new Error('Element not found: ${selector}');
-        el.value = ${JSON.stringify(value)};
-        el.dispatchEvent(new Event('change', { bubbles: true }));
-        return true;
-      })()`,
+    await this.#executeOnTarget(
+      parseElementTarget(selector),
+      `this.value = ${JSON.stringify(value)}; this.dispatchEvent(new Event('change', { bubbles: true })); return true;`,
       signal,
     );
   }
@@ -572,12 +652,9 @@ export class Browser {
   }
 
   async getText(selector: string, signal?: AbortSignal): Promise<string> {
-    const result = await this.#eval(
-      `(function() {
-        var el = document.querySelector(${JSON.stringify(selector)});
-        if (!el) throw new Error('Element not found: ${selector}');
-        return el.innerText || el.textContent || '';
-      })()`,
+    const result = await this.#executeOnTarget(
+      parseElementTarget(selector),
+      "return this.innerText || this.textContent || '';",
       signal,
     );
     return resultString(result);
@@ -592,25 +669,21 @@ export class Browser {
     opts?: HTMLOptions,
     signal?: AbortSignal,
   ): Promise<string> {
-    let expr = "document.documentElement.outerHTML";
-    if (selector !== "") {
-      expr = `(function() {
-        var el = document.querySelector(${JSON.stringify(selector)});
-        if (!el) throw new Error('Element not found: ${selector}');
-        return el.outerHTML;
-      })()`;
-    }
-    const result = await this.#eval(expr, signal);
+    const result =
+      selector === ""
+        ? await this.#eval("document.documentElement.outerHTML", signal)
+        : await this.#executeOnTarget(
+            parseElementTarget(selector),
+            "return this.outerHTML;",
+            signal,
+          );
     return truncateHtml(resultString(result), opts);
   }
 
   async getValue(selector: string, signal?: AbortSignal): Promise<string> {
-    const result = await this.#eval(
-      `(function() {
-        var el = document.querySelector(${JSON.stringify(selector)});
-        if (!el) throw new Error('Element not found: ${selector}');
-        return el.value || '';
-      })()`,
+    const result = await this.#executeOnTarget(
+      parseElementTarget(selector),
+      "return this.value || '';",
       signal,
     );
     return resultString(result);
@@ -621,52 +694,40 @@ export class Browser {
     attr: string,
     signal?: AbortSignal,
   ): Promise<string> {
-    const result = await this.#eval(
-      `(function() {
-        var el = document.querySelector(${JSON.stringify(selector)});
-        if (!el) throw new Error('Element not found: ${selector}');
-        return el.getAttribute(${JSON.stringify(attr)}) || '';
-      })()`,
+    const result = await this.#executeOnTarget(
+      parseElementTarget(selector),
+      `return this.getAttribute(${JSON.stringify(attr)}) || '';`,
       signal,
     );
     return resultString(result);
   }
 
   async isVisible(selector: string, signal?: AbortSignal): Promise<boolean> {
-    const result = await this.#eval(
-      `(function() {
-        var el = document.querySelector(${JSON.stringify(selector)});
-        if (!el) return false;
-        var rect = el.getBoundingClientRect();
-        var style = window.getComputedStyle(el);
-        return rect.width > 0 && rect.height > 0 &&
-               style.visibility !== 'hidden' && style.display !== 'none';
-      })()`,
+    const result = await this.#executeOnTarget(
+      parseElementTarget(selector),
+      "var rect = this.getBoundingClientRect(); var style = window.getComputedStyle(this); return rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && style.display !== 'none';",
       signal,
+      true,
     );
     return resultBool(result);
   }
 
   async isEnabled(selector: string, signal?: AbortSignal): Promise<boolean> {
-    const result = await this.#eval(
-      `(function() {
-        var el = document.querySelector(${JSON.stringify(selector)});
-        if (!el) return false;
-        return !el.disabled;
-      })()`,
+    const result = await this.#executeOnTarget(
+      parseElementTarget(selector),
+      "return !this.disabled;",
       signal,
+      true,
     );
     return resultBool(result);
   }
 
   async isChecked(selector: string, signal?: AbortSignal): Promise<boolean> {
-    const result = await this.#eval(
-      `(function() {
-        var el = document.querySelector(${JSON.stringify(selector)});
-        if (!el) return false;
-        return !!el.checked;
-      })()`,
+    const result = await this.#executeOnTarget(
+      parseElementTarget(selector),
+      "return !!this.checked;",
       signal,
+      true,
     );
     return resultBool(result);
   }
@@ -682,7 +743,7 @@ export class Browser {
       if (opts.quality && opts.quality > 0) params.quality = opts.quality;
       if (opts.fullPage) params.captureBeyondViewport = true;
       if (opts.selector) {
-        const [x, y, width, height] = await this.resolveElementBox(
+        const [x, y, width, height] = await this.resolveElementPageBox(
           opts.selector,
           signal,
         );
@@ -722,8 +783,24 @@ export class Browser {
       undefined,
       signal,
     );
-    const result = (msg.result ?? {}) as { nodes?: AxNode[] };
-    return formatAxTree(result.nodes ?? [], opts);
+    let nodes = ((msg.result ?? {}) as { nodes?: AxNode[] }).nodes ?? [];
+    if (opts?.selector) {
+      const backendNodeId = await this.#resolveBackendNodeId(
+        parseElementTarget(opts.selector),
+        signal,
+      );
+      const root = nodes.find(
+        (node) => node.backendDOMNodeId === backendNodeId,
+      );
+      if (!root)
+        throw new Error(
+          `snapshot selector "${opts.selector}" has no accessibility node`,
+        );
+      nodes = axSubtree(nodes, root.nodeId);
+    }
+    const formatted = formatAxTreeWithRefs(nodes, opts);
+    this.#snapshotRefs = formatted.refs;
+    return formatted.text;
   }
 
   async resolveElementCenter(
@@ -741,18 +818,9 @@ export class Browser {
     selector: string,
     signal?: AbortSignal,
   ): Promise<[number, number, number, number]> {
-    const result = await this.#eval(
-      `(function() {
-        var el = document.querySelector(${JSON.stringify(selector)});
-        if (!el) throw new Error('Element not found: ${selector}');
-        var rect = el.getBoundingClientRect();
-        return {
-          x: rect.x + window.scrollX,
-          y: rect.y + window.scrollY,
-          width: rect.width,
-          height: rect.height
-        };
-      })()`,
+    const result = await this.#executeOnTarget(
+      parseElementTarget(selector),
+      "var rect = this.getBoundingClientRect(); return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };",
       signal,
     );
     const value = (result.result?.value ?? {}) as {
@@ -769,6 +837,67 @@ export class Browser {
       throw new Error(`element has empty bounding box: ${selector}`);
     }
     return [x, y, width, height];
+  }
+
+  /** Resolves a screenshot element box in page (document) coordinates. */
+  async resolveElementPageBox(
+    selector: string,
+    signal?: AbortSignal,
+  ): Promise<[number, number, number, number]> {
+    const result = await this.#executeOnTarget(
+      parseElementTarget(selector),
+      "var rect = this.getBoundingClientRect(); return { x: rect.x + window.scrollX, y: rect.y + window.scrollY, width: rect.width, height: rect.height };",
+      signal,
+    );
+    const value = (result.result?.value ?? {}) as {
+      x?: number;
+      y?: number;
+      width?: number;
+      height?: number;
+    };
+    const x = value.x ?? 0;
+    const y = value.y ?? 0;
+    const width = value.width ?? 0;
+    const height = value.height ?? 0;
+    if (width <= 0 || height <= 0) {
+      throw new Error(`element has empty bounding box: ${selector}`);
+    }
+    return [x, y, width, height];
+  }
+
+  async #resolveBackendNodeId(
+    target: ElementTarget,
+    signal?: AbortSignal,
+  ): Promise<number> {
+    if (targetNeedsObject(target))
+      return await this.#backendNodeId(target, signal);
+    const client = this.#getClient();
+    const expression = lookupExpression(target);
+    const msg = await client.send(
+      "Runtime.evaluate",
+      { expression, returnByValue: false },
+      signal,
+    );
+    const objectId = ((msg.result ?? {}) as { result?: { objectId?: string } })
+      .result?.objectId;
+    if (objectId) {
+      try {
+        const described = await client.send(
+          "DOM.describeNode",
+          { objectId },
+          signal,
+        );
+        const node = (described.result ?? {}) as {
+          node?: { backendNodeId?: number };
+        };
+        if (node.node?.backendNodeId) return node.node.backendNodeId;
+      } finally {
+        await client
+          .send("Runtime.releaseObject", { objectId }, signal)
+          .catch(() => undefined);
+      }
+    }
+    throw new Error(`snapshot selector "${target.raw}" has no DOM node`);
   }
 
   async resolveNodeId(selector: string, signal?: AbortSignal): Promise<number> {
@@ -875,20 +1004,8 @@ export class Browser {
     await this.#poll(
       timeout,
       signal,
-      async () => {
-        const msg = await this.#getClient().send(
-          "Runtime.evaluate",
-          {
-            expression: `document.querySelector(${JSON.stringify(
-              selector,
-            )}) !== null`,
-            returnByValue: true,
-          },
-          signal,
-        );
-        const result = (msg.result ?? {}) as { result?: { value?: boolean } };
-        return result.result?.value === true;
-      },
+      async () =>
+        await this.#targetExists(parseElementTarget(selector), signal),
       () => `waitForSelector: timeout waiting for ${selector}`,
     );
   }
@@ -970,19 +1087,160 @@ export class Browser {
     await this.#getClient().send("Target.closeTarget", { targetId }, signal);
   }
 
+  #clearSnapshotRefs(): void {
+    this.#snapshotRefs.clear();
+  }
+
+  #backendNodeId(target: ElementTarget, signal?: AbortSignal): Promise<number> {
+    if (target.kind === "ref") {
+      const ref = this.#snapshotRefs.get(target.ref);
+      if (!ref) {
+        return Promise.reject(
+          new Error(`unknown snapshot ref ${target.raw}; run snapshot again`),
+        );
+      }
+      return Promise.resolve(ref.backendNodeId);
+    }
+    if (target.kind === "role") {
+      const matches = [...this.#snapshotRefs.values()].filter(
+        (ref) => ref.role === target.role && ref.name === target.name,
+      );
+      if (matches.length === 1)
+        return Promise.resolve(matches[0].backendNodeId);
+      if (matches.length > 1) {
+        return Promise.reject(
+          new Error(
+            `role locator ${formatRoleLocator(target.role, target.name)} is ambiguous (${matches.length} matches); use a CSS selector or re-snapshot`,
+          ),
+        );
+      }
+      return this.#roleFromAxTree(target, signal);
+    }
+    return Promise.reject(
+      new Error(`selector "${target.raw}" does not resolve to a snapshot node`),
+    );
+  }
+
+  async #roleFromAxTree(
+    target: ElementTarget,
+    signal?: AbortSignal,
+  ): Promise<number> {
+    const client = this.#getClient();
+    await client.send("Accessibility.enable", undefined, signal);
+    const msg = await client.send(
+      "Accessibility.getFullAXTree",
+      undefined,
+      signal,
+    );
+    const nodes = ((msg.result ?? {}) as { nodes?: AxNode[] }).nodes ?? [];
+    const matches = nodes.filter((node) => {
+      if (node.ignored || !node.backendDOMNodeId) return false;
+      const role = node.role ? String(node.role.value ?? "") : "";
+      const editable = editableState(node);
+      const displayRole =
+        editable !== "" && !interactiveRoles.has(role) ? "editor" : role;
+      const name = node.name ? String(node.name.value ?? "") : "";
+      return displayRole === target.role && name === target.name;
+    });
+    if (matches.length === 0) {
+      throw new Error(
+        `role locator ${formatRoleLocator(target.role, target.name)} not found; run snapshot again or use a CSS selector`,
+      );
+    }
+    if (matches.length > 1) {
+      throw new Error(
+        `role locator ${formatRoleLocator(target.role, target.name)} is ambiguous (${matches.length} matches); use a CSS selector`,
+      );
+    }
+    return matches[0].backendDOMNodeId as number;
+  }
+
+  async #executeOnTarget(
+    target: ElementTarget,
+    fn: string,
+    signal?: AbortSignal,
+    ifFound = false,
+  ): Promise<RuntimeEvalResult> {
+    if (!targetNeedsObject(target)) {
+      const lookup = lookupExpression(target);
+      const missing = ifFound
+        ? "return false;"
+        : `throw new Error(${JSON.stringify(`Element not found: ${target.raw}`)});`;
+      return await this.#eval(
+        `(function(){var el=${lookup};if(!el){${missing}}return (function(){${fn}}).call(el);})()`,
+        signal,
+      );
+    }
+    const backendNodeId = await this.#backendNodeId(target, signal);
+    if (backendNodeId <= 0) {
+      throw new Error(
+        "snapshot ref has no backend node id; run snapshot again",
+      );
+    }
+    const client = this.#getClient();
+    await client.send("DOM.enable", undefined, signal);
+    const resolved = await client.send(
+      "DOM.resolveNode",
+      { backendNodeId },
+      signal,
+    );
+    const objectId = (
+      (resolved.result ?? {}) as { object?: { objectId?: string } }
+    ).object?.objectId;
+    if (!objectId)
+      throw new Error("node is no longer attached; run snapshot again");
+    try {
+      const msg = await client.send(
+        "Runtime.callFunctionOn",
+        {
+          objectId,
+          functionDeclaration: `function(){${fn}}`,
+          returnByValue: true,
+          awaitPromise: true,
+        },
+        signal,
+      );
+      const result = (msg.result ?? {}) as RuntimeEvalResult;
+      if (result.exceptionDetails) {
+        const text =
+          result.exceptionDetails.exception?.description ||
+          result.exceptionDetails.text ||
+          "runtime exception";
+        throw new Error(`runtime exception: ${text}`);
+      }
+      return result;
+    } finally {
+      await client
+        .send("Runtime.releaseObject", { objectId }, signal)
+        .catch(() => undefined);
+    }
+  }
+
+  async #targetExists(
+    target: ElementTarget,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    if (targetNeedsObject(target)) {
+      try {
+        await this.#executeOnTarget(target, "return true;", signal);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    try {
+      return resultBool(
+        await this.#eval(`!!(${lookupExpression(target)})`, signal),
+      );
+    } catch {
+      return false;
+    }
+  }
+
   /** Returns the underlying CDP client for advanced usage. */
   cdpClient(): CdpClient {
     return this.#getClient();
   }
-}
-
-function focusExpression(selector: string): string {
-  return `(function() {
-    var el = document.querySelector(${JSON.stringify(selector)});
-    if (!el) throw new Error('Element not found: ${selector}');
-    el.focus();
-    return true;
-  })()`;
 }
 
 function resultString(result: RuntimeEvalResult | undefined): string {
@@ -1079,62 +1337,90 @@ function isInteractiveNode(node: AxNode, role: string): boolean {
 
 /** Formats the accessibility tree into a readable string. */
 export function formatAxTree(nodes: AxNode[], opts?: SnapshotOptions): string {
-  if (nodes.length === 0) return "(empty page)";
-  const nodeMap = new Map<string, AxNode>();
-  for (const n of nodes) nodeMap.set(n.nodeId, n);
+  return formatAxTreeWithRefs(nodes, opts).text;
+}
+
+/** Formats the AX tree and returns the backend-node map behind each [N] ref. */
+export function formatAxTreeWithRefs(
+  nodes: AxNode[],
+  opts?: SnapshotOptions,
+): { text: string; refs: Map<number, SnapshotRef> } {
+  const refs = new Map<number, SnapshotRef>();
+  if (nodes.length === 0) return { text: "(empty page)", refs };
+  const nodeMap = new Map(nodes.map((node) => [node.nodeId, node]));
   const interactive = opts?.interactive === true;
+  const compact = opts?.compact === true;
+  const maxDepth = opts?.depth ?? 0;
+  const locatorCounts = new Map<string, number>();
+  if (opts?.locators) {
+    for (const node of nodes) {
+      if (node.ignored) continue;
+      const role = axRoleValue(node);
+      if (!isInteractiveNode(node, role)) continue;
+      const name = axNameValue(node);
+      const displayRole = axDisplayRole(node, role);
+      if (!name || /[\r\n]/.test(name) || !validRoleLocatorRole(displayRole))
+        continue;
+      const key = `${displayRole}\0${name}`;
+      locatorCounts.set(key, (locatorCounts.get(key) ?? 0) + 1);
+    }
+  }
 
   const lines: string[] = [];
   let refCounter = 0;
-
+  const visited = new Set<string>();
   const walk = (nodeId: string, depth: number): void => {
+    if (visited.has(nodeId) || (maxDepth > 0 && depth > maxDepth)) return;
+    visited.add(nodeId);
     const node = nodeMap.get(nodeId);
-    if (!node || node.ignored) return;
-    const role = node.role ? String(node.role.value ?? "") : "";
-    const name = node.name ? String(node.name.value ?? "") : "";
+    if (!node) return;
+    const role = axRoleValue(node);
+    const name = axNameValue(node);
     const interactiveNode = isInteractiveNode(node, role);
-
-    if (interactive && !interactiveNode) {
+    // Ignored containers may still contain actionable descendants.
+    if (node.ignored || (interactive && !interactiveNode)) {
       for (const childId of node.childIds ?? []) walk(childId, depth);
       return;
     }
 
-    const indent = "  ".repeat(depth);
+    const displayRole = axDisplayRole(node, role);
+    const editable = editableState(node);
     let refId = "";
     if (interactiveNode) {
       refCounter++;
       refId = `[${refCounter}]`;
+      refs.set(refCounter, {
+        backendNodeId: node.backendDOMNodeId ?? 0,
+        role: displayRole,
+        name,
+      });
     }
-
-    let displayRole = role;
-    const editable = editableState(node);
-    if (editable !== "" && !interactiveRoles.has(role)) displayRole = "editor";
-
-    let line = indent;
-    if (refId !== "") line += refId + " ";
+    let line = compact ? "" : "  ".repeat(depth);
+    if (refId) line += `${refId} `;
     line += displayRole;
-    if (name !== "") line += " " + name;
-
+    if (name) line += ` ${name}`;
     for (const prop of node.properties ?? []) {
-      switch (prop.name) {
-        case "checked": {
-          const v = String(prop.value.value ?? "");
-          if (v !== "") line += ` [${v}]`;
-          break;
-        }
-        case "expanded": {
-          const v = String(prop.value.value ?? "");
-          if (v !== "") line += ` [expanded:${v}]`;
-          break;
-        }
-        case "disabled": {
-          if (String(prop.value.value ?? "") === "true") line += " [disabled]";
-          break;
-        }
+      const value = String(prop.value.value ?? "");
+      if (prop.name === "checked" && value) line += ` [${value}]`;
+      else if (prop.name === "expanded" && value)
+        line += ` [expanded:${value}]`;
+      else if (prop.name === "disabled" && value === "true")
+        line += " [disabled]";
+      else if (prop.name === "url" && opts?.urls && prop.value.value != null) {
+        line += ` [url:${value}]`;
       }
     }
-    if (editable !== "") line += ` [editable:${editable}]`;
-
+    if (editable) line += ` [editable:${editable}]`;
+    if (
+      refId &&
+      opts?.locators &&
+      name &&
+      !/[\r\n]/.test(name) &&
+      validRoleLocatorRole(displayRole) &&
+      locatorCounts.get(`${displayRole}\0${name}`) === 1
+    ) {
+      line += ` ${formatRoleLocator(displayRole, name)}`;
+    }
     lines.push(line);
     for (const childId of node.childIds ?? []) walk(childId, depth + 1);
   };
@@ -1143,17 +1429,47 @@ export function formatAxTree(nodes: AxNode[], opts?: SnapshotOptions): string {
   for (const node of nodes) {
     for (const childId of node.childIds ?? []) childSet.add(childId);
   }
-  const roots: string[] = [];
-  for (const node of nodes) {
-    if (!childSet.has(node.nodeId)) roots.push(node.nodeId);
-  }
+  const roots = nodes
+    .filter((node) => !childSet.has(node.nodeId))
+    .map((node) => node.nodeId);
   for (const rootId of roots) walk(rootId, 0);
-
   if (interactive && lines.length === 0) {
     const rootCount = roots.length === 0 ? nodes.length : roots.length;
-    return `(no interactive elements found; page has ${rootCount} top-level nodes, retry without interactive=true)`;
+    return {
+      text: `(no interactive elements found; page has ${rootCount} top-level nodes, retry without interactive=true)`,
+      refs,
+    };
   }
-  return lines.join("\n") + (lines.length > 0 ? "\n" : "");
+  return { text: lines.length > 0 ? lines.join("\n") + "\n" : "", refs };
+}
+
+function axRoleValue(node: AxNode): string {
+  return node.role ? String(node.role.value ?? "") : "";
+}
+
+function axNameValue(node: AxNode): string {
+  return node.name ? String(node.name.value ?? "") : "";
+}
+
+function axDisplayRole(node: AxNode, role: string): string {
+  const editable = editableState(node);
+  return editable !== "" && !interactiveRoles.has(role) ? "editor" : role;
+}
+
+function axSubtree(nodes: AxNode[], rootId: string): AxNode[] {
+  const nodeMap = new Map(nodes.map((node) => [node.nodeId, node]));
+  const out: AxNode[] = [];
+  const seen = new Set<string>();
+  const walk = (id: string): void => {
+    if (seen.has(id)) return;
+    seen.add(id);
+    const node = nodeMap.get(id);
+    if (!node) return;
+    out.push(node);
+    for (const childId of node.childIds ?? []) walk(childId);
+  };
+  walk(rootId);
+  return out;
 }
 
 async function createTarget(host: string, port: number): Promise<Target> {

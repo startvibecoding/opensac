@@ -68,6 +68,8 @@ export interface SnapshotOptions {
   compact?: boolean;
   depth?: number;
   urls?: boolean;
+  /** Append stable role/name locators to ref-bearing snapshot lines. */
+  locators?: boolean;
 }
 
 /**

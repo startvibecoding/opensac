@@ -71,7 +71,7 @@ export class BrowserTool implements Tool {
   }
 
   description(): string {
-    return "Control a Chromium-family browser through the vibe-browser SDK. Use action=open/navigate/snapshot/click/fill/type/press/screenshot/etc.";
+    return "Control a Chromium-family browser through the vibe-browser SDK. Use action=open/navigate/snapshot/click/fill/type/press/screenshot/etc. Selectors accept snapshot refs (@N), CSS, XPath, href, and role locators.";
   }
 
   promptSnippet(): string {
@@ -80,7 +80,8 @@ export class BrowserTool implements Tool {
 
   promptGuidelines(): string[] {
     return [
-      "Use browser snapshot before interacting so selectors/refs are grounded in the current page",
+      "Use browser snapshot with interactive=true before interacting so @N refs and optional loc=role locators are grounded in the current page",
+      'Use @N or stable loc=role:button[name="Save"] locators from a fresh snapshot; navigation/reload invalidate snapshot refs',
       "After click/fill/press/navigation, wait for a selector/text/url or take another snapshot before reporting success",
       "Use screenshot with outputPath for visual verification artifacts",
     ];
@@ -146,6 +147,7 @@ export class BrowserTool implements Tool {
             compact: boolParam(params, "compact"),
             depth: intParam(params, "depth"),
             urls: boolParam(params, "urls"),
+            locators: boolParam(params, "locators"),
           },
           signal,
         );
@@ -252,7 +254,7 @@ export class BrowserTool implements Tool {
           await c.getText(requireString(params, "selector"), signal),
         );
       case "get_html": {
-        const selector = requireString(params, "selector");
+        const selector = stringParam(params, "selector");
         const opts = htmlOptionsFromParams(params);
         return valueResult(
           await c.getHtml(selector, opts ?? undefined, signal),
@@ -664,7 +666,7 @@ const PARAMETERS_JSON = `{
   "properties": {
     "action": {"type": "string", "description": "Browser action: open, navigate, back, forward, reload, snapshot, click, dblclick, hover, focus, fill, type, press, scroll, click_at, dblclick_at, move_mouse, drag, check, uncheck, select, get_text, get_html, get_value, get_attr, get_url, get_title, is_visible, is_enabled, is_checked, eval, wait_ms, wait_for_selector, wait_for_text, wait_for_url, screenshot, set_viewport, set_geolocation, set_offline, set_headers, cookies_get, cookies_clear, set_cookie, tab_new, tab_close, close"},
     "url": {"type": "string"},
-    "selector": {"type": "string", "description": "CSS selector or ref from snapshot"},
+    "selector": {"type": "string", "description": "@N/ref=N snapshot ref, CSS, xpath=..., href=..., role=role[name=\"...\"], or loc=css:/xpath:/href:/role: locator. loc=css: requires a unique match."},
     "value": {"type": "string"},
     "text": {"type": "string"},
     "key": {"type": "string"},
@@ -682,6 +684,7 @@ const PARAMETERS_JSON = `{
     "compact": {"type": "boolean"},
     "depth": {"type": "integer"},
     "urls": {"type": "boolean"},
+    "locators": {"type": "boolean", "description": "Append stable role/name locators to ref-bearing snapshot lines (snapshot)."},
     "width": {"type": "integer"},
     "height": {"type": "integer"},
     "viewportWidth": {"type": "integer", "description": "Initial browser viewport width. Defaults to 1920."},

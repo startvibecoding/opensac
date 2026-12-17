@@ -15,7 +15,12 @@ import {
   removeTool,
   SKILL_NAME,
 } from "./mod.ts";
-import { formatAxTree, runeAlignedPrefix, truncateHtml } from "./ops.ts";
+import {
+  formatAxTree,
+  formatAxTreeWithRefs,
+  runeAlignedPrefix,
+  truncateHtml,
+} from "./ops.ts";
 import { test } from "#testing";
 
 async function testPng(width: number, height: number): Promise<Uint8Array> {
@@ -172,6 +177,63 @@ test("runeAlignedPrefix never splits multibyte runes", () => {
   assertEquals(runeAlignedPrefix(s, 3), "a");
   assertEquals(runeAlignedPrefix(s, 4), "a本");
   assertEquals(runeAlignedPrefix(s, 100), s);
+});
+
+test("snapshot refs resolve to backend nodes and stable locators are unique", () => {
+  const nodes = [
+    {
+      nodeId: "1",
+      role: { value: "RootWebArea" },
+      name: { value: "Doc" },
+      childIds: ["2", "3", "4"],
+    },
+    {
+      nodeId: "2",
+      backendDOMNodeId: 42,
+      role: { value: "button" },
+      name: { value: "Save" },
+      properties: [{ name: "url", value: { value: "/save" } }],
+    },
+    {
+      nodeId: "3",
+      backendDOMNodeId: 43,
+      role: { value: "button" },
+      name: { value: "Save" },
+    },
+    {
+      nodeId: "4",
+      backendDOMNodeId: 44,
+      role: { value: "generic" },
+      name: { value: "Editor" },
+      properties: [{ name: "editable", value: { value: "richtext" } }],
+    },
+  ];
+  const result = formatAxTreeWithRefs(nodes, {
+    interactive: true,
+    locators: true,
+    urls: true,
+  });
+  assert(result.text.includes("[1] button Save [url:/save]"));
+  // Duplicate role/name pairs must not advertise an ambiguous stable locator.
+  assertEquals(result.text.includes("loc=role:button"), false);
+  assert(result.text.includes('loc=role:editor[name="Editor"]'));
+  assertEquals(result.refs.get(1)?.backendNodeId, 42);
+  assertEquals(result.refs.get(2)?.backendNodeId, 43);
+  assertEquals(result.refs.get(3)?.role, "editor");
+});
+
+test("formatAxTree honors compact/depth and traverses ignored descendants", () => {
+  const nodes = [
+    { nodeId: "1", ignored: true, childIds: ["2"] },
+    {
+      nodeId: "2",
+      role: { value: "button" },
+      name: { value: "Deep" },
+      childIds: [],
+    },
+  ];
+  assertEquals(formatAxTree(nodes, { compact: true }), "[1] button Deep\n");
+  assertEquals(formatAxTree(nodes, { depth: 0 }), "[1] button Deep\n");
 });
 
 test("formatAxTree renders roles, refs, and interactive filter", () => {

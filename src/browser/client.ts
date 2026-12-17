@@ -431,6 +431,7 @@ export class Client {
         extra.selector = opts.selector ?? "";
         extra.depth = opts.depth ?? 0;
         extra.urls = opts.urls ?? false;
+        extra.locators = opts.locators ?? false;
       }
       return await this.#daemonValue<string>("snapshot", extra, signal);
     }
