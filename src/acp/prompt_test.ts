@@ -18,10 +18,13 @@ import { type ACPRPCRequest } from "./mod.ts";
 import { type Settings } from "../config/settings.ts";
 import { type Model } from "../provider/types.ts";
 import {
+  type ChatParams,
+  createUserMessage,
   streamDone,
   type StreamEvent,
   streamStart,
   streamTextDelta,
+  streamToolCall,
 } from "../provider/types.ts";
 import { createMockProvider } from "../provider/mock.ts";
 import { type Provider } from "../provider/provider.ts";
@@ -114,6 +117,122 @@ function bindMockProvider(
   server.providers = { mock: provider };
   server.mode = "yolo";
   return { provider, model };
+}
+
+/** Mock provider for one background review turn. */
+class ReviewProvider implements Provider {
+  #calls = 0;
+  readonly modelList: Model[];
+  readonly #verdict: {
+    verdict: "allow" | "deny";
+    reasonCode: string;
+    summary: string;
+  } | null;
+  readonly #warmup: boolean;
+
+  constructor(
+    model: Model,
+    verdict: {
+      verdict: "allow" | "deny";
+      reasonCode: string;
+      summary: string;
+    } | null,
+    warmup = false,
+  ) {
+    this.modelList = [model];
+    this.#verdict = verdict;
+    this.#warmup = warmup;
+  }
+
+  async *chat(params: ChatParams): AsyncIterable<StreamEvent> {
+    this.#calls++;
+    if (this.#warmup && this.#calls === 1) {
+      yield { type: streamStart };
+      yield { type: streamTextDelta, textDelta: "ok" };
+      yield { type: streamDone, stopReason: "stop" };
+      return;
+    }
+    const reviewCall = this.#warmup ? 2 : 1;
+    if (this.#calls === reviewCall && this.#verdict !== null) {
+      yield { type: streamStart };
+      if (params.abort?.aborted) return;
+      yield {
+        type: streamToolCall,
+        toolCall: {
+          id: "review-call",
+          name: "submit_approval_review",
+          arguments: JSON.stringify(this.#verdict),
+        },
+      };
+      yield { type: streamDone, stopReason: "toolUse" };
+      return;
+    }
+    yield { type: streamStart };
+    yield { type: streamTextDelta, textDelta: "ok" };
+    yield { type: streamDone, stopReason: "stop" };
+  }
+
+  name(): string {
+    return "mock";
+  }
+
+  api(): string {
+    return "mock";
+  }
+
+  models(): Model[] {
+    return this.modelList;
+  }
+
+  getModel(_id: string): Model | undefined {
+    return this.modelList[0];
+  }
+}
+
+/** Provider that leaves a review running until its signal aborts. */
+class HangingReviewProvider implements Provider {
+  readonly modelList: Model[];
+  #calls = 0;
+  readonly #warmup: boolean;
+
+  constructor(model: Model, warmup = false) {
+    this.modelList = [model];
+    this.#warmup = warmup;
+  }
+
+  async *chat(params: ChatParams): AsyncIterable<StreamEvent> {
+    this.#calls++;
+    if (this.#warmup && this.#calls === 1) {
+      yield { type: streamStart };
+      yield { type: streamTextDelta, textDelta: "ok" };
+      yield { type: streamDone, stopReason: "stop" };
+      return;
+    }
+    yield { type: streamStart };
+    await new Promise<void>((resolve) => {
+      if (params.abort?.aborted) {
+        resolve();
+        return;
+      }
+      params.abort?.addEventListener("abort", () => resolve(), { once: true });
+    });
+  }
+
+  name(): string {
+    return "mock";
+  }
+
+  api(): string {
+    return "mock";
+  }
+
+  models(): Model[] {
+    return this.modelList;
+  }
+
+  getModel(_id: string): Model | undefined {
+    return this.modelList[0];
+  }
 }
 
 /** Opens one bound session and returns its id. */
@@ -345,6 +464,215 @@ test("requestPermission denies a rejection or timeout", async () => {
   );
 });
 
+test("direct ACP background AI review approves without manual prompt", async () => {
+  const { server, sink, workDir } = createFixture();
+  const aiSettings = {
+    ...(server.settings as Settings),
+    approval: { aiAutoReview: true },
+  } as Settings;
+  server.settings = aiSettings;
+  bindMockProvider(server, [
+    { type: streamStart },
+    { type: streamDone, stopReason: "stop" },
+  ]);
+  const sessionId = await openSession(server, sink, workDir);
+  const rt = server.sessionRuntime(sessionId)!;
+  rt.runID = "run-test";
+  const model = testModel("review-model", "Review", "mock");
+  const provider = new ReviewProvider(
+    model,
+    {
+      verdict: "allow",
+      reasonCode: "within_intent",
+      summary: "safe scope",
+    },
+    true,
+  );
+  const parent = rt.runtime!.buildAgent({
+    provider,
+    providerName: "mock",
+    model,
+    settings: aiSettings,
+    mode: "agent",
+  });
+  for await (const _event of parent.runWithMessages([
+    createUserMessage("list files"),
+  ])) {
+    // Warm the parent with a user intent before asking for approval.
+  }
+  sink.reset();
+  assertStrictEquals(
+    await server.requestPermissionContext(
+      undefined,
+      sessionId,
+      "call-1",
+      "bash",
+      { command: "ls" },
+      parent,
+    ),
+    true,
+  );
+  const events = notificationsOf(sink.toString(), "_opensac/session_event").map(
+    (message) => message.params as Record<string, unknown>,
+  );
+  assert(
+    events.some(
+      (event) =>
+        event.event === "approval_review" && event.status === "reviewing",
+    ),
+  );
+  assert(
+    events.some(
+      (event) =>
+        event.event === "approval_review" && event.status === "approved",
+    ),
+  );
+  assertEquals(
+    notificationsOf(sink.toString(), "session/request_permission").length,
+    0,
+  );
+});
+
+test("direct ACP background AI review denies an invalid review", async () => {
+  const { server, sink, workDir } = createFixture();
+  const aiSettings = {
+    ...(server.settings as Settings),
+    approval: { aiAutoReview: true },
+  } as Settings;
+  server.settings = aiSettings;
+  bindMockProvider(server, [
+    { type: streamStart },
+    { type: streamDone, stopReason: "stop" },
+  ]);
+  const sessionId = await openSession(server, sink, workDir);
+  const rt = server.sessionRuntime(sessionId)!;
+  rt.runID = "run-test";
+  const model = testModel("review-model", "Review", "mock");
+  const parent = rt.runtime!.buildAgent({
+    provider: new ReviewProvider(model, null, true),
+    providerName: "mock",
+    model,
+    settings: aiSettings,
+    mode: "agent",
+  });
+  for await (const _event of parent.runWithMessages([
+    createUserMessage("list files"),
+  ])) {
+    // Warm the parent with a user intent before asking for approval.
+  }
+  sink.reset();
+  assertStrictEquals(
+    await server.requestPermissionContext(
+      undefined,
+      sessionId,
+      "call-1",
+      "bash",
+      { command: "ls" },
+      parent,
+    ),
+    false,
+  );
+  assert(
+    notificationsOf(sink.toString(), "_opensac/session_event").some(
+      (message) => {
+        const event = message.params as Record<string, unknown>;
+        return event.event === "approval_review" && event.status === "denied";
+      },
+    ),
+  );
+  assertEquals(
+    notificationsOf(sink.toString(), "session/request_permission").length,
+    0,
+  );
+});
+
+test("direct ACP approval review take-over opens manual permission", async () => {
+  const { server, sink, workDir } = createFixture();
+  const aiSettings = {
+    ...(server.settings as Settings),
+    approval: { aiAutoReview: true },
+  } as Settings;
+  server.settings = aiSettings;
+  bindMockProvider(server, [
+    { type: streamStart },
+    { type: streamDone, stopReason: "stop" },
+  ]);
+  const sessionId = await openSession(server, sink, workDir);
+  const rt = server.sessionRuntime(sessionId)!;
+  rt.runID = "run-test";
+  const model = testModel("review-model", "Review", "mock");
+  const parent = rt.runtime!.buildAgent({
+    provider: new HangingReviewProvider(model, true),
+    providerName: "mock",
+    model,
+    settings: aiSettings,
+    mode: "agent",
+  });
+  for await (const _event of parent.runWithMessages([
+    createUserMessage("list files"),
+  ])) {
+    // Warm the parent with a user intent before asking for approval.
+  }
+  sink.reset();
+  const pending = server.requestPermissionContext(
+    undefined,
+    sessionId,
+    "call-1",
+    "bash",
+    { command: "ls" },
+    parent,
+  );
+  await waitUntil(
+    () =>
+      notificationsOf(sink.toString(), "_opensac/session_event").some(
+        (message) => {
+          const event = message.params as Record<string, unknown>;
+          return (
+            event.event === "approval_review" && event.status === "reviewing"
+          );
+        },
+      ),
+    "reviewing state",
+  );
+  const reviewing = notificationsOf(
+    sink.toString(),
+    "_opensac/session_event",
+  ).find((message) => {
+    const event = message.params as Record<string, unknown>;
+    return event.event === "approval_review" && event.status === "reviewing";
+  })!;
+  const requestId = (reviewing.params as Record<string, unknown>)
+    .requestId as string;
+  server.handleApprovalTakeover(
+    rpc(7, "opensac/approval/takeover", { sessionId, requestId }),
+  );
+  await waitUntil(
+    () =>
+      notificationsOf(sink.toString(), "session/request_permission").length > 0,
+    "manual permission request",
+  );
+  const manual = notificationsOf(
+    sink.toString(),
+    "session/request_permission",
+  )[0];
+  const manualParams = manual.params as Record<string, unknown>;
+  assert(manualParams.reviewAttempt !== undefined);
+  server.deliverResponse(
+    JSON.stringify(manual.id),
+    { outcome: { outcome: "selected", optionId: "allow-once" } },
+    undefined,
+  );
+  assertStrictEquals(await pending, true);
+  const events = notificationsOf(sink.toString(), "_opensac/session_event").map(
+    (message) => message.params as Record<string, unknown>,
+  );
+  assert(
+    events.some(
+      (event) => event.event === "approval_review" && event.status === "manual",
+    ),
+  );
+});
+
 test("handlePrompt rejects malformed params and unknown sessions", async () => {
   const { server, sink } = createFixture();
   await server.handlePrompt(rpc(1, "session/prompt", "not-an-object"));
@@ -383,6 +711,33 @@ test("handlePrompt rejects an empty prompt", async () => {
     (response.error as Record<string, unknown>).message,
     "empty prompt",
   );
+});
+
+test("ACP prompt rejects /systeminit in a read-only session", async () => {
+  const { server, sink, workDir } = createFixture();
+  bindMockProvider(server, [
+    { type: streamStart },
+    { type: streamTextDelta, textDelta: "hello" },
+    { type: streamDone, stopReason: "stop" },
+  ]);
+  server.mode = "plan";
+  const sessionId = await openSession(server, sink, workDir);
+  sink.reset();
+  await server.handlePrompt(
+    rpc(2, "session/prompt", {
+      sessionId,
+      prompt: [{ type: "text", text: "/systeminit" }],
+    }),
+  );
+  const response = responseOf(sink.toString());
+  assert(response !== undefined, "no /systeminit error response");
+  const error = response.error as Record<string, unknown>;
+  assertEquals(error.code, -32602);
+  assertEquals(
+    error.message,
+    "select a writable mode before running /systeminit",
+  );
+  assertEquals(server.sessionRuntime(sessionId)!.promptID, "");
 });
 
 test("handlePrompt streams a completed turn and cleans up", async () => {

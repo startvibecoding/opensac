@@ -53,4 +53,4 @@
 | `webui-workspace-picker.md` | WebUI 功能 | 新建会话 workspace picker：Core `manage.workspace.browse` 目录投影、hero 工作区按钮、切换 workspace 的会话/侧栏/设置联动 |
 | `webui-builtin-plugins.md` | WebUI 内置插件 | 参考 MothX WebUI 把 Cron/Experts/Skills/SkillHub/Knowledge/Stats/Providers/MCP/Env/Memory 拆成 `builtin:webui-*` 内置 Cordis 插件；含插件启停、多项目分组与同页并发会话（ConversationHub） |
 | `compaction-subsystem.md` | 压缩子系统 | mothx 新压缩子系统移植：规划器/阈值目标比、场景模板、有界读取器、隔离子循环与 `builtin:compaction` 默认可关闭插件 |
-| `approval-review-mode-convergence.md` | 审批审查 | mothx 执行模式收敛与 AI 审批审查移植进度：设置/Strict 守卫与布尔语义、grep 回退、沙盒 Git 收紧、审查生命周期、yolo/os 后续与 OS+Expert Team 校验；后台 AI 审批与 Core/TUI/ACP/print/WebUI 投影、只读 `/plan`（版本/确认/只读面/页脚/replay 防重授权）已完成；仅保留旧 `plan` 兼容与 legacy `AcpServer` 人工回调为已知待办 |
+| `approval-review-mode-convergence.md` | 审批审查 | mothx 执行模式收敛与 AI 审批审查移植进度：设置/Strict 守卫与布尔语义、grep 回退、沙盒 Git 收紧、审查生命周期、yolo/os 后续与 OS+Expert Team 校验；后台 AI 审批与 Core/TUI/ACP/print/WebUI 投影、直接 AcpServer 后台审查/接管、只读 `/plan`（版本/确认/只读面/页脚/replay 防重授权）已完成；仅保留旧 `plan` 兼容为已知待办 |

@@ -124,6 +124,15 @@ import {
 import { rawIDKey, RPCError } from "../mcp/rpc.ts";
 import { AttachmentService } from "../agentruntime/input.ts";
 import { defaultAttachmentPolicy } from "../agentruntime/attachment.ts";
+import {
+  withApprovalTarget,
+  prepareApprovalReview,
+} from "../agentruntime/approval_review.ts";
+import {
+  type ApprovalReview,
+  type ApprovalReviewAudit,
+  approvalReviewDecision,
+} from "../agent/agent_approval.ts";
 import { normalizeAdditionalDirectories } from "../agentruntime/session_directories.ts";
 import { getActiveDurableRun } from "../agentruntime/run_queries.ts";
 import type { SessionRuntime } from "../agentruntime/session_runtime.ts";
@@ -194,6 +203,8 @@ import {
 import { SessionRunEventSink } from "../agentruntime/run_event.ts";
 import { deleteSessionWithMutation } from "../agentruntime/session_lifecycle.ts";
 import {
+  canInitializeProject,
+  MODE_AGENT,
   MODE_YOLO,
   resolveSourceFromSession,
   SOURCE_ACP,
@@ -796,6 +807,11 @@ export class AcpServer {
   pluginIssues: Array<{ id: string; reason: string }> = [];
   sessions = new Map<string, ACPSessionRuntime>();
   pending = new Map<string, (payload: unknown) => void>();
+  /** Active background AI approval review take-over hooks by request id. */
+  approvalTakeovers = new Map<
+    string,
+    { sessionID: string; takeOver: () => boolean }
+  >();
   /** Per-session tool-call title cache (Go's `server.toolTitles`). */
   toolTitles = new ToolTitleRegistry();
   mcpNotify = new Map<string, boolean>();
@@ -909,6 +925,22 @@ export class AcpServer {
   /** Writes a standard ACP reverse request with a string id. */
   notifyRequest(id: string, method: string, params: unknown): void {
     this.writeMessage({ jsonrpc: "2.0", id, method, params });
+  }
+
+  /** Broadcasts one background AI approval review state. */
+  notifyApprovalReview(
+    sessionID: string,
+    id: string,
+    status: string,
+    extra: Record<string, unknown> = {},
+  ): void {
+    this.notifyExtension("_opensac/session_event", {
+      sessionId: sessionID,
+      event: "approval_review",
+      requestId: id,
+      status,
+      ...extra,
+    });
   }
 
   /** Returns the next process-local ACP reverse-request id (`acp-N`). */
@@ -3116,6 +3148,11 @@ export class AcpServer {
           break;
         }
         case DECISION_APPROVAL:
+          if (jsonRecord(record.payload)?.reviewAttempt !== undefined) {
+            this.notifyApprovalReview(sessionID, id, "manual", {
+              reasonCode: "manual_takeover",
+            });
+          }
           this.notifyRequest(id, "session/request_permission", record.payload);
           break;
       }
@@ -3176,7 +3213,12 @@ export class AcpServer {
   }
 
   /** Registers one pending decision against its session run. */
-  registerDecision(sessionID: string, id: string, kind: DecisionKind): void {
+  registerDecision(
+    sessionID: string,
+    id: string,
+    kind: DecisionKind,
+    target?: DecisionRequest["target"],
+  ): void {
     if (id === "") return;
     const rt = this.sessionRuntime(sessionID);
     if (rt === null) return;
@@ -3187,6 +3229,7 @@ export class AcpServer {
         runId: this.sessionRunID(sessionID),
         sessionId: sessionID,
         kind,
+        ...(target === undefined ? {} : { target }),
       });
     } catch {
       // A duplicate registration is tolerated; the durable ledger is canonical.
@@ -3200,16 +3243,27 @@ export class AcpServer {
     kind: DecisionKind,
     value: string,
     status: string,
+    review?: ApprovalReviewAudit,
   ): void {
     if (id === "") return;
     const rt = this.sessionRuntime(sessionID);
     if (rt === null || rt.decisions === null) return;
     const runID = this.sessionRunID(sessionID);
-    rt.decisions.resolveWith({ id, kind, status, value }, () => {
-      this.persistDecisionRecord(sessionID, runID, id, kind, status, value, {
+    rt.decisions.resolveWith(
+      {
+        id,
+        kind,
+        status,
         value,
-      });
-    });
+        ...(review === undefined ? {} : { review }),
+      },
+      () => {
+        this.persistDecisionRecord(sessionID, runID, id, kind, status, value, {
+          value,
+          ...(review === undefined ? {} : { review }),
+        });
+      },
+    );
   }
 
   /** Clears pending decisions for one open session. */
@@ -3452,6 +3506,7 @@ export class AcpServer {
     toolCallID: string,
     toolName: string,
     args: Record<string, unknown>,
+    parent?: Agent,
   ): Promise<boolean> {
     const id = this.nextRequestID();
     let resolvePending: (payload: unknown) => void = () => {};
@@ -3459,54 +3514,128 @@ export class AcpServer {
       resolvePending = resolve;
     });
     this.pending.set(id, resolvePending);
-    this.registerDecision(sessionID, id, DECISION_APPROVAL);
     const resolvedDeadline = this.decisionDeadlineMs(DECISION_APPROVAL);
     const timeout = resolvedDeadline.timeoutMs;
     const deadline = resolvedDeadline.expiresAt ?? new Date(Date.now());
+    const runID = this.sessionRunID(sessionID);
+    const request = withApprovalTarget(
+      {
+        id,
+        runId: runID,
+        sessionId: sessionID,
+        kind: DECISION_APPROVAL,
+      },
+      toolCallID,
+      toolName,
+      args,
+      deadline,
+    );
+    this.registerDecision(sessionID, id, DECISION_APPROVAL, request.target);
     const rawInput = toolRawInput(args);
-    try {
+    const pendingPayload: Record<string, unknown> = {
+      sessionId: sessionID,
+      toolCall: {
+        toolCallId: toolCallID,
+        title: toolName,
+        status: "pending",
+        rawInput,
+      },
+    };
+    const persistPending = (payload: unknown): void => {
       this.persistDecisionRecordWithDeadline(
         sessionID,
-        this.sessionRunID(sessionID),
+        runID,
         id,
         DECISION_APPROVAL,
         "pending",
         "",
-        {
-          sessionId: sessionID,
-          toolCall: {
-            toolCallId: toolCallID,
-            title: toolName,
-            status: "pending",
-            rawInput,
-          },
-        },
+        payload,
         deadline,
       );
-    } catch {
-      this.deletePending(id);
-      return false;
-    }
+    };
     try {
-      this.notifyRequest(id, "session/request_permission", {
-        sessionId: sessionID,
-        toolCall: {
-          toolCallId: toolCallID,
-          title: toolName,
-          kind: acpToolKind(toolName),
-          status: "pending",
-          rawInput,
-        },
-        options: [
-          { optionId: "allow-once", name: "Allow once", kind: "allow_once" },
-          { optionId: "reject-once", name: "Reject", kind: "reject_once" },
-        ],
-      });
+      persistPending(pendingPayload);
     } catch {
       this.deletePending(id);
-      this.resolveDecision(sessionID, id, DECISION_APPROVAL, "", "cancelled");
       return false;
     }
+    const permissionPayload = (): Record<string, unknown> => ({
+      sessionId: sessionID,
+      toolCall: {
+        toolCallId: toolCallID,
+        title: toolName,
+        kind: acpToolKind(toolName),
+        status: "pending",
+        rawInput,
+      },
+      options: [
+        { optionId: "allow-once", name: "Allow once", kind: "allow_once" },
+        { optionId: "reject-once", name: "Reject", kind: "reject_once" },
+      ],
+      ...(pendingPayload.reviewAttempt === undefined
+        ? {}
+        : { reviewAttempt: pendingPayload.reviewAttempt }),
+    });
+    const sendManualRequest = (): void => {
+      this.notifyRequest(id, "session/request_permission", permissionPayload());
+    };
+    const rt = this.sessionRuntime(sessionID);
+    const aiReview =
+      parent !== undefined &&
+      rt !== null &&
+      rt.runtime !== null &&
+      parent.aiReviewEnabled();
+    let review: ((signal?: AbortSignal) => Promise<ApprovalReview>) | null =
+      null;
+    if (aiReview) {
+      review = prepareApprovalReview(
+        rt!.runtime!,
+        parent!,
+        id,
+        toolCallID,
+        toolName,
+        args,
+      );
+      if (review === null) {
+        this.notifyApprovalReview(sessionID, id, "unavailable");
+        this.deletePending(id);
+        this.resolveDecision(
+          sessionID,
+          id,
+          DECISION_APPROVAL,
+          "reject-once",
+          "resolved",
+        );
+        return false;
+      }
+    }
+    let manualRequested = false;
+    let releaseManual: (() => void) | undefined;
+    const manualPromise = new Promise<void>((resolve) => {
+      releaseManual = resolve;
+    });
+    const takeOver = (): boolean => {
+      if (!aiReview || manualRequested) return false;
+      const decisions = rt?.decisions;
+      if (decisions === null || decisions === undefined) return false;
+      if (!decisions.takeOverApprovalReview(id)) return false;
+      manualRequested = true;
+      this.notifyApprovalReview(sessionID, id, "manual", {
+        reasonCode: "manual_takeover",
+      });
+      const attempt = decisions.reviewAttempt(id);
+      if (attempt !== undefined) {
+        pendingPayload.reviewAttempt = attempt;
+        try {
+          persistPending(pendingPayload);
+        } catch {
+          // The durable ledger already carries the pending request.
+        }
+      }
+      releaseManual?.();
+      return true;
+    };
+    if (aiReview) this.approvalTakeovers.set(id, { sessionID, takeOver });
     const stopDeadlineReminders = this.scheduleDecisionDeadline(
       sessionID,
       id,
@@ -3515,7 +3644,155 @@ export class AcpServer {
       deadline,
     );
     try {
-      const outcome = await racePendingRequest(pending, ctx, timeout);
+      if (aiReview && review !== null) {
+        this.notifyApprovalReview(sessionID, id, "reviewing", {
+          toolName,
+          ...(runID === "" ? {} : { runId: runID }),
+          expiresAt: deadline.toISOString(),
+        });
+        const reviewController = new AbortController();
+        const reviewSignal =
+          ctx === undefined
+            ? reviewController.signal
+            : AbortSignal.any([ctx, reviewController.signal]);
+        const reviewResult = await new Promise<{
+          kind: "review" | "manual" | "aborted" | "timed_out";
+          result?: ApprovalReview;
+        }>((resolve) => {
+          let settled = false;
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          const finish = (outcome: {
+            kind: "review" | "manual" | "aborted" | "timed_out";
+            result?: ApprovalReview;
+          }): void => {
+            if (settled) return;
+            settled = true;
+            if (timer !== undefined) clearTimeout(timer);
+            ctx?.removeEventListener("abort", onAbort);
+            resolve(outcome);
+          };
+          const onAbort = () => finish({ kind: "aborted" });
+          if (ctx !== undefined) {
+            if (ctx.aborted) {
+              finish({ kind: "aborted" });
+              return;
+            }
+            ctx.addEventListener("abort", onAbort, { once: true });
+          }
+          if (timeout > 0) {
+            timer = setTimeout(() => {
+              reviewController.abort();
+              finish({ kind: "timed_out" });
+            }, timeout);
+          }
+          void manualPromise.then(() => finish({ kind: "manual" }));
+          void review!(reviewSignal)
+            .catch((): ApprovalReview => ({
+              verdict: "",
+              reasonCode: "",
+              summary: "",
+            }))
+            .then((result) => finish({ kind: "review", result }));
+        });
+        if (reviewResult.kind === "aborted") {
+          this.deletePending(id);
+          this.resolveDecision(
+            sessionID,
+            id,
+            DECISION_APPROVAL,
+            "",
+            "cancelled",
+          );
+          return false;
+        }
+        if (reviewResult.kind === "timed_out") {
+          this.deletePending(id);
+          this.resolveDecision(
+            sessionID,
+            id,
+            DECISION_APPROVAL,
+            "",
+            "timed_out",
+          );
+          return false;
+        }
+        if (reviewResult.kind === "review") {
+          const result = reviewResult.result ?? {
+            verdict: "",
+            reasonCode: "",
+            summary: "",
+          };
+          const decision = approvalReviewDecision(result);
+          if (
+            result.verdict !== "" &&
+            decision.decided &&
+            result.audit !== undefined
+          ) {
+            const approved = decision.approved;
+            try {
+              this.resolveDecision(
+                sessionID,
+                id,
+                DECISION_APPROVAL,
+                approved ? "allow-once" : "reject-once",
+                "resolved",
+                result.audit,
+              );
+            } catch {
+              // First response wins; a concurrent manual resolution is kept.
+            }
+            this.deletePending(id);
+            this.notifyApprovalReview(
+              sessionID,
+              id,
+              approved ? "approved" : "denied",
+              {
+                reasonCode: result.reasonCode,
+                ...(result.summary === "" ? {} : { summary: result.summary }),
+              },
+            );
+            return approved;
+          }
+          if (rt?.decisions?.wasTakenOverApprovalReview(id) !== true) {
+            this.deletePending(id);
+            this.notifyApprovalReview(sessionID, id, "denied", {
+              reasonCode: "review_failed",
+            });
+            try {
+              this.resolveDecision(
+                sessionID,
+                id,
+                DECISION_APPROVAL,
+                "reject-once",
+                "resolved",
+              );
+            } catch {
+              // First response wins.
+            }
+            return false;
+          }
+        }
+      }
+      if (!aiReview || manualRequested) {
+        try {
+          sendManualRequest();
+        } catch {
+          this.deletePending(id);
+          this.resolveDecision(
+            sessionID,
+            id,
+            DECISION_APPROVAL,
+            "",
+            "cancelled",
+          );
+          return false;
+        }
+      }
+      const manualTimeout =
+        aiReview && timeout > 0
+          ? Math.max(1, deadline.getTime() - Date.now())
+          : timeout;
+      const outcome = await racePendingRequest(pending, ctx, manualTimeout);
       if (outcome.kind !== "value") {
         this.deletePending(id);
         this.resolveDecision(
@@ -3534,13 +3811,22 @@ export class AcpServer {
       if (selected !== undefined) {
         value = typeof selected.optionId === "string" ? selected.optionId : "";
       }
-      this.resolveDecision(sessionID, id, DECISION_APPROVAL, value, "resolved");
-      return (
+      const approved =
         selected !== undefined &&
         selected.outcome === "selected" &&
-        selected.optionId === "allow-once"
-      );
+        selected.optionId === "allow-once";
+      this.resolveDecision(sessionID, id, DECISION_APPROVAL, value, "resolved");
+      if (aiReview) {
+        this.notifyApprovalReview(
+          sessionID,
+          id,
+          approved ? "approved" : "denied",
+          { reasonCode: "manual" },
+        );
+      }
+      return approved;
     } finally {
+      this.approvalTakeovers.delete(id);
       stopDeadlineReminders();
     }
   }
@@ -4950,19 +5236,28 @@ export class AcpServer {
       );
       return;
     }
-    // Expand the /systeminit slash command into the full instruction prompt. In
-    // ACP the question tool is available, so use the interactive variant.
-    // /systeminit must also be able to write AGENTS.md, so upgrade plan mode to
-    // agent for this prompt only.
+    // Expand the /systeminit slash command into the full instruction prompt.
+    // The question tool is available only in Agent mode, and read-only legacy
+    // plan sessions cannot initialize a project.
     {
       const fields = userText
         .trim()
         .split(/\s+/)
         .filter((part) => part !== "");
       if (fields.length > 0 && fields[0] === systeminitCommand) {
+        if (!canInitializeProject(effectiveMode)) {
+          this.writeResponse(
+            req.idRaw,
+            null,
+            new RPCError(
+              -32602,
+              "select a writable mode before running /systeminit",
+            ),
+          );
+          return;
+        }
         const extra = userText.trim().slice(systeminitCommand.length).trim();
-        userText = systeminitPrompt(true, extra);
-        if (effectiveMode === "plan") effectiveMode = "agent";
+        userText = systeminitPrompt(effectiveMode === MODE_AGENT, extra);
       }
     }
     // ACP SDK request IDs restart at 0 for every connection, so a bare request
@@ -5292,6 +5587,7 @@ export class AcpServer {
                 toolCallId,
                 toolName,
                 args,
+                a,
               );
             } finally {
               try {
@@ -5625,6 +5921,47 @@ export class AcpServer {
     } else if (cancel !== null) {
       cancel();
     }
+  }
+
+  /**
+   * Takes over one in-flight background AI approval review so the same request
+   * ID falls back to a manual `session/request_permission` prompt.
+   */
+  handleApprovalTakeover(req: ACPRPCRequest): void {
+    const params = jsonRecord(req.params);
+    const sessionID =
+      params !== undefined && typeof params.sessionId === "string"
+        ? params.sessionId
+        : "";
+    const requestId =
+      params !== undefined && typeof params.requestId === "string"
+        ? params.requestId
+        : "";
+    if (sessionID === "" || requestId === "") {
+      this.writeResponse(
+        req.idRaw,
+        null,
+        new RPCError(-32602, "invalid params"),
+      );
+      return;
+    }
+    const entry = this.approvalTakeovers.get(requestId);
+    if (
+      entry === undefined ||
+      entry.sessionID !== sessionID ||
+      !entry.takeOver()
+    ) {
+      this.writeResponse(
+        req.idRaw,
+        null,
+        new RPCError(
+          -32000,
+          `approval review is no longer active: ${requestId}`,
+        ),
+      );
+      return;
+    }
+    this.writeResponse(req.idRaw, null, null);
   }
 
   /**

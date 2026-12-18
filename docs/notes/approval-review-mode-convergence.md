@@ -46,10 +46,10 @@
 - **Core/TUI 接入**：`SessionRuntime.BuildAgent` 与 `AgentManager` 注入共享规划解析器；Core 在 hydration 前同步 reload manager，保证确认绑定看到已提交历史；TUI `/plan` 加入命令提示与中英文文案，提交路径将规划请求作为 prompt 而不是 slash command；`/systeminit` 对只读旧 `plan` 会话返回只读拒绝而不是隐式切换模式。
 - **OS + Expert Team 边角**：TUI 在 `/expert bind` 与 `/expert switch` fork 前本地校验目标专家类型，OS 模式拒绝 team 且不调用 Core形成空分叉；新增对应测试。
 - **WebUI 审查投影**：WebUI `core-client.ts` 解析 `approval.review` 通知并提供 `onApprovalReview` / `takeOverApprovalReview`；`store.ts` 维护非模态审查状态并对人工接管发出 RPC，收到人工 decision 时清除；`conversation.tsx` 渲染审查中状态与 Take over 按钮；Core 接管时额外广播 `manual` 状态。
+- **直接 AcpServer 旧路径补齐**：`src/acp/server.ts` 的 `requestPermissionContext` 在传入父 Agent 且启用 AI 审查时，通过 `withApprovalTarget` / `prepareApprovalReview` 启动后台审查，广播 `_opensac/session_event` 的 `approval_review` 状态；审查失败/不可用直接拒绝，不退回人工等待；新增 `handleApprovalTakeover` 与 `approvalTakeovers` 接管钩子，接管时持久化 `reviewAttempt` 并发送同一 requestId 的 `session/request_permission`，`replayPendingDecisionRequests` 对带 `reviewAttempt` 的待决审批补发 `manual` 状态；`handlePrompt` 将当前父 Agent 传入审批路径；`/systeminit` 改为只读会话直接返回 -32602（提示选择可写模式），并按 effectiveMode 是否为 Agent 选择交互/自动提示词，不再把旧 plan 模式隐式升级为 agent；`prompt_test.ts` 新增审查允许、无效审查拒绝、接管转人工与只读 `/systeminit` 拒绝测试。
 
 ## 待继续
 
 - 旧 `plan` 模式的兼容残留：`src/agentruntime/source.ts` / 持久化会话恢复测试以及 `src/acp/server.ts` 仍接受旧 `plan` 值作为兼容输入；未做破坏性删除，避免破坏既有持久化会话。
-- 直接 `AcpServer` 旧路径仍以人工审批回调为主；生产 `opensac acp`（`runACPCore` → ACPBridge → Core）已由 Core 后台审查与通知覆盖。
 - 已知测试观察：`production Core compact runs as an event-only run` 在本次改动前即因 mock provider 未输出 `submit_checkpoint` 而失败，与本切片无关。
 
