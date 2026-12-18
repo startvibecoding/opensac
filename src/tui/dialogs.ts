@@ -792,6 +792,11 @@ export class SettingsDialog implements DialogController {
               tr.text("settings.field.default_mode"),
               this.#value(s.defaultMode ?? "yolo"),
             ),
+            this.#item(
+              "approval.aiAutoReview",
+              tr.text("settings.field.ai_review"),
+              this.#yesNo(s.approval?.aiAutoReview === true),
+            ),
             this.#doneItem(),
           ],
           hint: tr.text("dialog.settings.hint"),
@@ -1256,7 +1261,7 @@ export class SettingsDialog implements DialogController {
           label: tr.text("settings.category.approval"),
           description: tr.text(
             "settings.summary.approval",
-            this.#yesNo(s.approval?.aiAutoReview !== false),
+            this.#yesNo(s.approval?.aiAutoReview === true),
             this.#boolPtrSummary(s.approval?.confirmBeforeWrite, false),
             (s.approval?.bashWhitelist ?? []).length,
             (s.approval?.bashBlacklist ?? []).length,
@@ -1530,7 +1535,7 @@ export class SettingsDialog implements DialogController {
       this.#save({
         approval: {
           ...(s.approval ?? {}),
-          aiAutoReview: s.approval?.aiAutoReview === false,
+          aiAutoReview: s.approval?.aiAutoReview !== true,
         },
       });
       return;

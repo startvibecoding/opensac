@@ -53,3 +53,4 @@
 | `webui-workspace-picker.md` | WebUI 功能 | 新建会话 workspace picker：Core `manage.workspace.browse` 目录投影、hero 工作区按钮、切换 workspace 的会话/侧栏/设置联动 |
 | `webui-builtin-plugins.md` | WebUI 内置插件 | 参考 MothX WebUI 把 Cron/Experts/Skills/SkillHub/Knowledge/Stats/Providers/MCP/Env/Memory 拆成 `builtin:webui-*` 内置 Cordis 插件；含插件启停、多项目分组与同页并发会话（ConversationHub） |
 | `compaction-subsystem.md` | 压缩子系统 | mothx 新压缩子系统移植：规划器/阈值目标比、场景模板、有界读取器、隔离子循环与 `builtin:compaction` 默认可关闭插件 |
+| `approval-review-mode-convergence.md` | 审批审查 | mothx 执行模式收敛与 AI 审批审查移植进度：旧配置保留人工审批、稀疏种子、Strict 迁移守卫、TUI 默认页开关；后台接管与 `/plan` 待续 |

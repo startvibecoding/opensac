@@ -926,3 +926,13 @@ test("dshMarket settings round-trip sparsely", () => {
     });
   });
 });
+
+test("legacy global settings without aiAutoReview keep manual approval", () => {
+  withConfigDir((tmp) => {
+    const p = path.join(tmp, "config", "settings.json");
+    nodeRuntime.mkdirSync(path.dirname(p), { recursive: true });
+    nodeRuntime.writeTextFileSync(p, JSON.stringify({ approval: {} }));
+    assertEquals(loadSettingsFor(".").approval?.aiAutoReview, false);
+    assertEquals(loadGlobalSettingsOrDefault().approval?.aiAutoReview, false);
+  });
+});

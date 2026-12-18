@@ -1305,6 +1305,21 @@ export function loadSettings(): Settings {
  * from `cwd` instead of the process working directory. It is intentionally
  * side-effect free.
  */
+/**
+ * Parses an existing global settings file over defaults. A global file that
+ * omits `approval.aiAutoReview` predates the preference, so it keeps manual
+ * approval instead of silently adopting the new-install default.
+ */
+function parseExistingGlobalSettings(base: Settings, data: string): Settings {
+  return parseSettings(
+    {
+      ...base,
+      approval: { ...(base.approval ?? {}), aiAutoReview: false },
+    },
+    data,
+  );
+}
+
 export function loadSettingsFor(cwd: string): Settings {
   if (cwd === "") cwd = ".";
   let s = defaultSettings();
@@ -1312,7 +1327,7 @@ export function loadSettingsFor(cwd: string): Settings {
   const globalData = readTextFileIfExists(globalPath);
   if (globalData !== undefined) {
     try {
-      s = parseSettings(s, globalData);
+      s = parseExistingGlobalSettings(s, globalData);
     } catch (err) {
       throw new Error(
         `parse global settings ${globalPath}: ${(err as Error).message}`,
@@ -1376,7 +1391,7 @@ export function loadSettingsWithMeta(): {
   const globalData = readTextFileIfExists(globalPath);
   if (globalData !== undefined) {
     try {
-      s = parseSettings(s, globalData);
+      s = parseExistingGlobalSettings(s, globalData);
     } catch (err) {
       backupCorruptSettings(globalPath);
       nodeRuntime.stderr.writeSync(
@@ -1477,7 +1492,7 @@ export function loadGlobalSettingsOrDefault(): Settings {
   const data = readTextFileIfExists(globalPath);
   if (data !== undefined) {
     try {
-      s = parseSettings(s, data);
+      s = parseExistingGlobalSettings(s, data);
     } catch (err) {
       throw new Error(`parse global settings: ${(err as Error).message}`);
     }
@@ -1551,6 +1566,11 @@ export function saveGlobalSettingsPatch(
     } catch (err) {
       throw new Error(`parse global settings: ${(err as Error).message}`);
     }
+  } else {
+    // A sparse file first written by a settings edit is still a fresh
+    // installation: record the new-install reviewer preference explicitly so
+    // the legacy missing-field rule (manual approval) does not apply to it.
+    existing["approval"] = { aiAutoReview: true };
   }
   delete existing["maxOutputTokens"];
   for (const [key, value] of Object.entries(updates)) {
@@ -2375,6 +2395,21 @@ export function sandboxLevelFromSettings(
 /** Reports whether Agent-mode AI review is enabled for these settings. */
 export function aiAutoReviewEnabled(settings: Settings | undefined): boolean {
   return settings?.approval?.aiAutoReview === true;
+}
+
+/**
+ * Rejects creating a new legacy Strict sandbox configuration while still
+ * allowing existing Strict settings to be preserved.
+ */
+export function validateSandboxLevelChange(
+  settings: Settings | undefined,
+  level: string,
+): void {
+  if (level === "strict" && (settings?.sandbox?.level ?? "") !== "strict") {
+    throw new Error(
+      "strict is a legacy read-only setting; select standard or follow mode",
+    );
+  }
 }
 
 /** Returns the configured disabled skill names, or undefined. */

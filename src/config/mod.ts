@@ -68,6 +68,7 @@ export {
   type SandboxSettings,
   sandboxSettingsOptions,
   saveGlobalSettings,
+  validateSandboxLevelChange,
   saveGlobalSettingsPatch,
   saveProjectSettings,
   saveProjectSettingsPatch,
