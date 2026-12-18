@@ -114,6 +114,7 @@ function mount(busy = false, spin?: number): Harness {
     answerApproval: () => {},
     answerQuestion: () => {},
     cancelRun: () => {},
+    takeOverApprovalReview: () => void actions.push("take-over"),
     handleEscape: () => void actions.push("escape"),
     cycleMode: () => void actions.push("cycle-mode"),
     openToolModal: () => void actions.push("tool-details"),
@@ -191,6 +192,35 @@ test({
     h.stdin.push("\t"); // tab → cycle mode (empty input)
     await sleep(30);
     assert(h.actions.includes("cycle-mode"));
+    h.unmount();
+  },
+});
+
+test({
+  name: "shell routes F2 take-over only for a background review and keeps the draft",
+  sanitizeOps: false,
+  sanitizeResources: false,
+  async fn() {
+    const h = mount();
+    await sleep(60);
+    h.input.insertText("draft");
+    // No background review: F2 is not a take-over.
+    h.stdin.push("\x1bOQ");
+    await sleep(30);
+    assertEquals(h.actions, []);
+    assertEquals(h.input.value, "draft");
+
+    h.controller.noteApprovalReview({
+      requestId: "ap-review",
+      sessionId: "session-1",
+      runId: "run-1",
+      toolName: "bash",
+      state: "reviewing",
+    });
+    h.stdin.push("\x1b[12~");
+    await sleep(30);
+    assertEquals(h.actions, ["take-over"]);
+    assertEquals(h.input.value, "draft");
     h.unmount();
   },
 });

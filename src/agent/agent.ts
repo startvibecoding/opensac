@@ -265,6 +265,11 @@ import {
 import { boundedParallel } from "./parallel.ts";
 import { createToolLaunchOrder, type ToolLaunchHandle } from "./tool_launch.ts";
 import { EventChannel } from "./event_channel.ts";
+import {
+  planningPrompt,
+  planningSurface,
+  planningTool,
+} from "./planning_surface.ts";
 
 // --- Run-scoped context helpers -------------------------------------------
 
@@ -434,6 +439,8 @@ export interface Config {
     backend: Sandbox | undefined,
     blacklist: string[],
   ) => BashDecision;
+  /** Runtime-owned read-only planning turn resolver. */
+  planningRequest?: PlanningResolver;
   /** Runtime-owned independent reviewer for Agent-mode approvals. */
   approvalReview?: (
     parent: Agent,
@@ -561,6 +568,23 @@ export interface ApprovalReviewOutcome {
   /** True when the user took over and the approval falls back to manual. */
   takenOver?: boolean;
 }
+
+/** One resolved planning turn for a model request. */
+export interface PlanningTurn {
+  readOnly: boolean;
+  confirmed: boolean;
+  prompt: string;
+  version: string;
+  policy: string;
+  footer: string;
+}
+
+/** Resolves the planning turn from conversation history and current config. */
+export type PlanningResolver = (
+  messages: Message[],
+  config: Config,
+  background: boolean,
+) => PlanningTurn;
 
 /** Passed to BeforeToolCall. */
 export interface BeforeToolCallContext {
@@ -734,6 +758,8 @@ export class Agent {
   #approvalCounter = 0;
   /** Bounded, sanitized user intent used as approval-review material. */
   #reviewIntent = "";
+  /** Cached read-only planning flag for the current background Responses run. */
+  #backgroundPlanning: boolean | undefined;
   /** Pending question-answer resolvers keyed by question ID. */
   #pendingQuestions = new Map<string, (answer: string) => void>();
   #questionCounter = 0;
@@ -1489,6 +1515,29 @@ export class Agent {
     return aiReviewEnabled(this.config.mode ?? "", this.config.settings);
   }
 
+  /** Resolves the planning turn for one request (empty when unconfigured). */
+  planning(messages: Message[], background: boolean): PlanningTurn {
+    if (this.config.planningRequest === undefined) {
+      return {
+        readOnly: false,
+        confirmed: false,
+        prompt: "",
+        version: "",
+        policy: "",
+        footer: "",
+      };
+    }
+    return this.config.planningRequest(messages, this.config, background);
+  }
+
+  /** Reports whether the active background Responses request is read-only. */
+  backgroundPlan(messages: Message[]): boolean {
+    if (this.#backgroundPlanning !== undefined) {
+      return this.#backgroundPlanning;
+    }
+    return this.planning(messages, true).readOnly;
+  }
+
   /** Returns the sandbox backend this run's tools should use. */
   approvalSandbox(): Sandbox | undefined {
     if (this.config.runSandbox !== undefined) return this.config.runSandbox;
@@ -1499,6 +1548,15 @@ export class Agent {
   sandboxed(): boolean {
     const backend = this.approvalSandbox();
     return backend !== undefined && backend.level() !== Level.None;
+  }
+
+  /** Reports whether the effective settings blacklist this bash command. */
+  #bashBlacklisted(args: Record<string, unknown>): boolean {
+    const command = bashCommandArg(args) ?? "";
+    if (command === "") return false;
+    return (this.config.settings?.approval?.bashBlacklist ?? []).some(
+      (prefix) => command.startsWith(prefix),
+    );
   }
 
   /** Evaluates one bash call through the Runtime step-wise classifier. */
@@ -1602,7 +1660,7 @@ export class Agent {
     args: Record<string, unknown>,
   ): Promise<boolean> {
     this.#approvalCounter += 1;
-    const approvalId = `approval-${this.#id}-${this.#approvalCounter}`;
+    const approvalId = `approval-${this.#id}-${this.#approvalCounter}-${generateID()}`;
     const decision = new Promise<boolean>((resolve) => {
       this.#pendingApprovals.set(approvalId, resolve);
     });
@@ -1972,7 +2030,11 @@ export class Agent {
           }
           this.setMessageId(msgIndex, msgId);
         }
-        await this.loop(ctx, sink);
+        await this.loop(
+          ctx,
+          sink,
+          normalized.role === "user" && normalized.systemInjected !== true,
+        );
         this.logDroppedEvents();
       } finally {
         this.setRunContext(undefined);
@@ -2338,8 +2400,8 @@ export class Agent {
       throw new Error("agent provider and model are required");
     }
     let messages = [...this.#messages];
-    const systemPrompt = this.#frozenSystemPrompt;
-    const tools = [...this.#frozenToolDefs];
+    let systemPrompt = this.#frozenSystemPrompt;
+    let tools = [...this.#frozenToolDefs];
     if (newMessage !== undefined) {
       const msg: Message = { ...newMessage };
       if (msg.role === "") msg.role = "user";
@@ -2347,6 +2409,21 @@ export class Agent {
         msg.timestamp = new Date();
       }
       messages = [...messages, msg];
+      if (this.aiReviewEnabled()) {
+        this.#reviewIntent = reviewUserIntent(messages.slice(-1));
+      }
+      const plan = this.planning(messages, true);
+      this.#backgroundPlanning = plan.readOnly;
+      systemPrompt += plan.prompt;
+    } else if (this.aiReviewEnabled() && this.#reviewIntent === "") {
+      // A recovery continuation has no new user message in this process;
+      // recover the trusted intent from the already-loaded transcript so an
+      // approval requested by the resumed background run can still be reviewed.
+      this.#reviewIntent = reviewUserIntent(messages);
+    }
+    if (this.backgroundPlan(messages)) {
+      tools = planningSurface(tools);
+      systemPrompt += planningPrompt;
     }
     messages = [...messages, this.buildSessionContextMessage()];
     messages = applyCacheMarkers(messages, selectCacheMarkers(messages));
@@ -2441,7 +2518,10 @@ export class Agent {
   ): AsyncIterable<Event> {
     const channel = new EventChannel();
     const sink: EventSink = (ev) => channel.push(ev);
-    const runCtx = contextWithEventChan(ctx, sink);
+    let runCtx = contextWithEventChan(ctx, sink);
+    if (this.backgroundPlan(this.getMessages())) {
+      runCtx = { ...runCtx, planning: true };
+    }
     void (async () => {
       try {
         await this.executeSingleToolCallWithRecovery(
@@ -3488,7 +3568,10 @@ export class Agent {
         params = argsRaw as Record<string, unknown>;
       }
       // Tool registration is the execution authorization boundary.
-      if (!this.isToolRegisteredForRun(tc.name)) {
+      if (
+        !this.isToolRegisteredForRun(tc.name) ||
+        (ctx.planning === true && !planningTool(tc.name))
+      ) {
         const errMsg = `tool ${JSON.stringify(
           tc.name,
         )} is not registered for this run`;
@@ -3688,7 +3771,10 @@ export class Agent {
           }
         }
       }
-      if (!gitAccessApproved && this.needsApproval(tc.name, params, approval)) {
+      if (
+        this.needsApproval(tc.name, params, approval) &&
+        (!gitAccessApproved || this.#bashBlacklisted(params))
+      ) {
         const approved = await this.resolveToolApproval(
           ctx,
           ch,
@@ -3962,10 +4048,9 @@ export class Agent {
       );
       if (found) return approved;
     }
-    if (this.aiReviewEnabled()) {
-      if (this.config.approvalReview === undefined) return false;
+    if (this.aiReviewEnabled() && this.config.approvalReview !== undefined) {
       this.#approvalCounter += 1;
-      const approvalId = `approval-${this.#id}-${this.#approvalCounter}`;
+      const approvalId = `approval-${this.#id}-${this.#approvalCounter}-${generateID()}`;
       let outcome: ApprovalReviewOutcome | undefined;
       try {
         outcome = await this.config.approvalReview(
@@ -4125,10 +4210,27 @@ export class Agent {
 
   // --- Core loop -----------------------------------------------------------
 
-  async loop(ctx: RunContext, ch: EventSink): Promise<void> {
+  async loop(ctx: RunContext, ch: EventSink, submitted = false): Promise<void> {
     const provider = this.config.provider;
     if (provider === undefined) throw new Error("agent has no provider");
     ch({ type: EVENT_AGENT_START });
+
+    // Resolve the planning turn once for this run. A replay can never confirm
+    // execution: without a submitted user turn the confirmation is downgraded
+    // to a read-only instruction asking for fresh confirmation.
+    let plan = this.planning(this.getMessages(), false);
+    if (plan.confirmed && !submitted) {
+      plan = {
+        readOnly: true,
+        confirmed: false,
+        prompt:
+          "\n\nA replay cannot confirm execution. Ask for fresh confirmation.",
+        version: "",
+        policy: "",
+        footer: "",
+      };
+    }
+    const planning = plan.readOnly;
 
     const runAbort = new AbortController();
     const signals: AbortSignal[] = [this.#abortController.signal];
@@ -4145,6 +4247,7 @@ export class Agent {
     };
 
     let runCtx: RunContext = contextWithSignal(ctx, runAbort.signal);
+    if (planning) runCtx = { ...runCtx, planning: true };
     let budget: IterationBudget | undefined;
     let wallClock = 0;
     const policy = this.config.iterationBudget;
@@ -4277,6 +4380,15 @@ export class Agent {
         await this.compactIfNeeded(runCtx, ch);
 
         const turn = this.prepareTurn(i, limit);
+        let systemPrompt = this.#frozenSystemPrompt + plan.prompt;
+        if (planning) {
+          turn.tools = planningSurface(turn.tools);
+          if (plan.version !== "" || plan.prompt === "") {
+            systemPrompt += planningPrompt;
+          } else {
+            turn.tools = [];
+          }
+        }
         let allMessages: Message[];
         try {
           allMessages = this.prepareRequestMessages(turn.sessionContext, ch);
@@ -4309,7 +4421,7 @@ export class Agent {
         const params: ChatParams = {
           messages: messagesWithMarkers,
           tools: turn.tools,
-          systemPrompt: this.#frozenSystemPrompt,
+          systemPrompt,
           ...(baseOptions === undefined
             ? {}
             : { responseOptions: baseOptions }),
@@ -4842,6 +4954,18 @@ export class Agent {
         }
         emptyResponseRetries = 0;
 
+        const issuePlan =
+          plan.version !== "" &&
+          toolCalls.length === 0 &&
+          !truncated &&
+          textContent.trim() !== "";
+        if (issuePlan) {
+          textContent += plan.footer;
+          this.sendEvent(ch, {
+            type: EVENT_TEXT_DELTA,
+            textDelta: plan.footer,
+          });
+        }
         const contents: ContentBlock[] = [...replayBlocks];
         if (replayBlocks.length === 0 && thinkContent !== "") {
           contents.push({
@@ -4857,6 +4981,11 @@ export class Agent {
           contents.push({ type: "toolCall", toolCall: tc });
         }
         const assistantMsg = createAssistantMessage(contents);
+        if (issuePlan) {
+          assistantMsg.planVersion = plan.version;
+          assistantMsg.planPolicy = plan.policy;
+          assistantMsg.planMode = this.config.mode ?? "";
+        }
         let persistedAssistantMsg = assistantMsg;
         if (state.recoveryAssistantContents.length > 0) {
           persistedAssistantMsg = {

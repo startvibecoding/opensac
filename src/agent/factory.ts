@@ -54,6 +54,7 @@ import {
   type ApprovalReviewOutcome,
   type Config,
   createAgentWithLoopConfig,
+  type PlanningResolver,
 } from "./agent.ts";
 import type { BashDecision } from "./agent_approval.ts";
 import { type Sandbox } from "../sandbox/sandbox.ts";
@@ -123,6 +124,8 @@ export interface AgentFactoryOptions {
     args: Record<string, unknown>,
     ctx: import("./run_context.ts").RunContext | undefined,
   ) => Promise<ApprovalReviewOutcome | undefined>;
+  /** Runtime-owned read-only planning turn resolver. */
+  planningRequest?: PlanningResolver;
 }
 
 /** Specifies per-agent overrides. */
@@ -211,6 +214,7 @@ export class AgentFactory {
   resolveSandbox?: AgentFactoryOptions["resolveSandbox"];
   bashApproval?: AgentFactoryOptions["bashApproval"];
   approvalReview?: AgentFactoryOptions["approvalReview"];
+  planningRequest?: AgentFactoryOptions["planningRequest"];
   parentSandbox?: Sandbox;
   /**
    * Installed by AgentManager during shared Runtime assembly. Used only for
@@ -308,6 +312,7 @@ export function createAgentFactory(
   f.resolveSandbox = opts.resolveSandbox;
   f.bashApproval = opts.bashApproval;
   f.approvalReview = opts.approvalReview;
+  f.planningRequest = opts.planningRequest;
   return f;
 }
 
@@ -471,6 +476,7 @@ function createAgentFromFactory(
     sandboxError,
     bashApproval: f.bashApproval,
     approvalReview: f.approvalReview,
+    planningRequest: f.planningRequest,
     settings: f.settings,
     allow: f.allow,
     session: sess,
@@ -544,6 +550,7 @@ export function withParentRuntimeConfig(
   clone.approvalHandler = cfg.approvalHandler;
   clone.bashApproval = cfg.bashApproval;
   clone.approvalReview = cfg.approvalReview;
+  clone.planningRequest = cfg.planningRequest;
   clone.parentSandbox = cfg.runSandbox;
   clone.beforeToolCall = cfg.beforeToolCall;
   clone.beforeToolExecute = cfg.beforeToolExecute;

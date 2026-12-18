@@ -53,6 +53,7 @@ import {
   buildManagerBeforeToolCallChain,
   isBlockingToolResult,
 } from "./tool_hook_chains.ts";
+import { agentPlanningResolver } from "./planning.ts";
 import type { HookNode } from "./hook_chain.ts";
 
 /**
@@ -232,17 +233,7 @@ export function createAgentManager(opts: AgentManagerOptions): AgentManager {
       );
     },
     bashApproval: sandboxBashApproval,
-    approvalReview: (parent, approvalId, callId, toolName, args, ctx) =>
-      runtime.reviewApproval !== undefined
-        ? runtime.reviewApproval(
-            parent,
-            approvalId,
-            callId,
-            toolName,
-            args,
-            ctx,
-          )
-        : Promise.resolve(undefined),
+    planningRequest: agentPlanningResolver,
     resolveMode: (
       manager: SessionManager | undefined,
       requestedMode: string,

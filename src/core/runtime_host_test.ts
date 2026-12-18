@@ -49,9 +49,14 @@ import {
   type Model,
   streamDone,
   streamError,
+  streamStart,
   type StreamEvent,
   streamTextDelta,
+  streamToolCall,
 } from "../provider/types.ts";
+import { approvalReviewToolName } from "../agentruntime/approval_review.ts";
+import { coreEventToAgentEvent } from "../tui/run_event_projection.ts";
+import { EVENT_TEXT_DELTA } from "../agent/events.ts";
 import { SOURCE_ACP, SOURCE_TUI } from "../agentruntime/source.ts";
 import type { Service as SkillHubService } from "../skillhub/mod.ts";
 import { AttachmentService } from "../agentruntime/input.ts";
@@ -79,9 +84,14 @@ class FakeSessionRuntime implements CoreSessionRuntime {
   readonly events: string[] = [];
   cancelled: string[] = [];
   closed = false;
+  readonly sources: string[] = [];
 
   constructor(sessionId: string) {
     this.sessionId = sessionId;
+  }
+
+  rebindSource(source: string): void {
+    this.sources.push(source);
   }
 
   async prompt(input: { text: string }): Promise<{ runId: string }> {
@@ -797,6 +807,79 @@ test("production Core settings patch persists allowed defaults", async () => {
     else nodeRuntime.env.set("OPENSAC_DIR", previous);
     await nodeRuntime.remove(workDir, { recursive: true });
   }
+});
+
+test("production Core settings patch rejects creating a new strict sandbox", async () => {
+  const workDir = await nodeRuntime.makeTempDir({
+    prefix: "opensac-core-settings-strict-",
+  });
+  const previous = nodeRuntime.env.get("OPENSAC_DIR");
+  nodeRuntime.env.set("OPENSAC_DIR", workDir);
+  try {
+    const settings = defaultSettings();
+    settings.sessionDir = join(workDir, "sessions");
+    const handler = createProductionCoreExtensionHandler(settings);
+    await assertRejects(
+      () =>
+        handler(
+          "manage.settings.patch",
+          { patch: { sandboxLevel: "strict" } },
+          new AbortController().signal,
+        ),
+      /legacy read-only/,
+    );
+    await assertRejects(
+      () =>
+        handler(
+          "manage.application.patch",
+          { patch: { sandbox: { level: "strict" } } },
+          new AbortController().signal,
+        ),
+      /legacy read-only/,
+    );
+    settings.sandbox = { enabled: true, level: "strict", allowNetwork: false };
+    const preserved = await handler(
+      "manage.settings.patch",
+      { patch: { sandboxLevel: "strict" } },
+      new AbortController().signal,
+    );
+    assertEquals(
+      (preserved as { sandboxLevel: string }).sandboxLevel,
+      "strict",
+    );
+    const appPreserved = await handler(
+      "manage.application.patch",
+      { patch: { sandbox: { level: "strict" } } },
+      new AbortController().signal,
+    );
+    assertEquals(
+      (appPreserved as { sandbox: { level: string } }).sandbox.level,
+      "strict",
+    );
+  } finally {
+    if (previous === undefined) nodeRuntime.env.delete("OPENSAC_DIR");
+    else nodeRuntime.env.set("OPENSAC_DIR", previous);
+    await nodeRuntime.remove(workDir, { recursive: true });
+  }
+});
+
+test("production Core settings view reports the legacy manual AI review default", async () => {
+  const settings = defaultSettings();
+  settings.approval = {};
+  const handler = createProductionCoreExtensionHandler(settings);
+  const view = await handler(
+    "manage.settings.get",
+    {},
+    new AbortController().signal,
+  );
+  assertEquals((view as { aiAutoReview: boolean }).aiAutoReview, false);
+  settings.approval = { aiAutoReview: true };
+  const enabled = await handler(
+    "manage.settings.get",
+    {},
+    new AbortController().signal,
+  );
+  assertEquals((enabled as { aiAutoReview: boolean }).aiAutoReview, true);
 });
 
 test("production Core stats summary returns an empty aggregate without stats DB", async () => {
@@ -2085,6 +2168,16 @@ test("Core Runtime Host reuses the runtime for a session opened again", async ()
     assertEquals(opened.sessionId, session.sessionId);
     assertEquals(created.length, 1);
 
+    // Reopening a resident session under another front end rebinds the entry
+    // source instead of keeping the first opener's policy source.
+    const rebound = await host.openSession({
+      sessionId: session.sessionId,
+      source: "web",
+    });
+    assertEquals(rebound.source, "web");
+    assertEquals(created[0].sources, ["web"]);
+    assertEquals(created.length, 1);
+
     await host.close();
   } finally {
     await nodeRuntime.remove(workDir, { recursive: true });
@@ -2481,6 +2574,86 @@ test("production Core expert binding and fork stay Core-owned", async () => {
   });
 });
 
+test("production Core session mode rejects pairing OS with an expert team", async () => {
+  await withIsolatedConfig(async () => {
+    const workDir = await nodeRuntime.makeTempDir({
+      prefix: "opensac-core-os-team-",
+    });
+    const model: Model = {
+      id: "mock-model",
+      name: "Mock Model",
+      provider: "mock",
+      reasoning: false,
+      input: ["text"],
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      contextWindow: 8192,
+      maxTokens: 1024,
+    };
+    const provider = new MockProvider("mock", [model], []);
+    try {
+      const settings = defaultSettings();
+      settings.sessionDir = join(workDir, "sessions");
+      const host = await createCoreRuntimeHost({
+        source: SOURCE_ACP,
+        workDir,
+        settings,
+        providerName: "mock",
+        modelID: model.id,
+        dependencies: createProductionCoreRuntimeDependencies(settings, () => ({
+          provider,
+          model,
+        })),
+      });
+      try {
+        const session = await host.createSession({ workDir });
+        await host.setExpert({
+          sessionId: session.sessionId,
+          expertId: "software-company",
+        });
+        await assertRejects(
+          () =>
+            host.setSessionConfig({
+              sessionId: session.sessionId,
+              mode: "os",
+            }),
+          /cannot run an expert team/,
+        );
+        const unchanged = await host.openSession({
+          sessionId: session.sessionId,
+        });
+        assert(unchanged.mode !== "os");
+
+        // The reverse order is rejected too: bind the team after OS is active.
+        await host.setExpert({
+          sessionId: session.sessionId,
+          expertId: "",
+        });
+        const osView = await host.setSessionConfig({
+          sessionId: session.sessionId,
+          mode: "os",
+        });
+        assertEquals(osView.mode, "os");
+        await assertRejects(
+          () =>
+            host.setExpert({
+              sessionId: session.sessionId,
+              expertId: "software-company",
+            }),
+          /cannot run an expert team/,
+        );
+        assertEquals(
+          (await host.expertState({ sessionId: session.sessionId })).expertId,
+          "",
+        );
+      } finally {
+        await host.close();
+      }
+    } finally {
+      await nodeRuntime.remove(workDir, { recursive: true });
+    }
+  });
+});
+
 /** Records the tool surface of the latest chat request. */
 class RecordingProvider extends MockProvider {
   lastToolNames: string[] = [];
@@ -2546,6 +2719,105 @@ class SlowAbortProvider extends MockProvider {
   }
 }
 
+test("production Core plan turns persist a version and bind confirmation", () =>
+  withIsolatedConfig(async () => {
+    const workDir = await nodeRuntime.makeTempDir({
+      prefix: "opensac-core-plan-",
+    });
+    const model = CORE_TEST_MODEL;
+    const provider = new ScriptedCoreProvider(model, [
+      [
+        { type: streamStart },
+        { type: streamTextDelta, textDelta: "Inspect the repository" },
+        { type: streamDone, stopReason: "stop" },
+      ],
+      [
+        { type: streamStart },
+        { type: streamTextDelta, textDelta: "Implementing" },
+        { type: streamDone, stopReason: "stop" },
+      ],
+    ]);
+    try {
+      const settings = defaultSettings();
+      settings.sessionDir = join(workDir, "sessions");
+      const host = await createCoreRuntimeHost({
+        source: SOURCE_ACP,
+        workDir,
+        settings,
+        providerName: "mock",
+        modelID: model.id,
+        dependencies: createProductionCoreRuntimeDependencies(settings, () => ({
+          provider,
+          model,
+        })),
+      });
+      try {
+        const session = await host.createSession({
+          workDir,
+          mode: "agent",
+        });
+        const planRun = await host.prompt({
+          sessionId: session.sessionId,
+          text: "/plan inspect",
+        });
+        let text = "";
+        for await (const event of host.subscribeRunEvents(
+          session.sessionId,
+          planRun.runId,
+        )) {
+          const agentEvent = coreEventToAgentEvent(event);
+          if (agentEvent?.type === EVENT_TEXT_DELTA) {
+            text += agentEvent.textDelta ?? "";
+          }
+        }
+        const match = /\/plan execute ([0-9a-f]+)/.exec(text);
+        assert(match !== null, "plan footer must carry the version");
+        const version = match![1];
+        const planTools = (provider.chatParams[0].tools ?? []).map(
+          (tool) => tool.name,
+        );
+        assertEquals(planTools.includes("write"), false);
+        assertEquals(planTools.includes("read"), true);
+        // Let the host finish its terminal cleanup and release admission.
+        await new Promise<void>((resolve) => setTimeout(resolve, 20));
+
+        const confirmRun = await host.prompt({
+          sessionId: session.sessionId,
+          text: `/plan execute ${version}`,
+        });
+        for await (const _event of host.subscribeRunEvents(
+          session.sessionId,
+          confirmRun.runId,
+        )) {
+          // drain
+        }
+        const confirmCall = provider.chatParams.findLast((params) =>
+          params.messages.some((message) => {
+            if (message.content === `/plan execute ${version}`) return true;
+            return (message.contents ?? []).some(
+              (block) =>
+                block.type === "text" &&
+                block.text === `/plan execute ${version}`,
+            );
+          }),
+        );
+        assert(confirmCall !== undefined, "confirmation request was sent");
+        const confirmTools = (confirmCall!.tools ?? []).map(
+          (tool) => tool.name,
+        );
+        assertEquals(confirmTools.includes("write"), true);
+        assertEquals(
+          await host.pendingDecisions({ sessionId: session.sessionId }),
+          [],
+        );
+      } finally {
+        await host.close();
+      }
+    } finally {
+      await nodeRuntime.remove(workDir, { recursive: true });
+    }
+  }));
+
 const CORE_TEST_MODEL: Model = {
   id: "mock-model",
   name: "Mock Model",
@@ -2556,6 +2828,465 @@ const CORE_TEST_MODEL: Model = {
   contextWindow: 8192,
   maxTokens: 1024,
 };
+
+/** Scripted per-call provider for Core background approval review tests. */
+class ScriptedCoreProvider extends MockProvider {
+  readonly scripted: StreamEvent[][];
+  readonly chatParams: ChatParams[] = [];
+
+  constructor(model: Model, scripted: StreamEvent[][]) {
+    super("mock", [model], []);
+    this.scripted = scripted;
+  }
+
+  override async *chat(params: ChatParams): AsyncGenerator<StreamEvent> {
+    const index = this.chatParams.length;
+    this.chatParams.push(params);
+    const events = this.scripted[index] ?? [
+      { type: streamStart },
+      { type: streamDone, stopReason: "end_turn" },
+    ];
+    for (const event of events) {
+      if (params.abort?.aborted === true) {
+        yield {
+          type: streamError,
+          error: new DOMException("The operation was aborted.", "AbortError"),
+        };
+        return;
+      }
+      yield event;
+    }
+  }
+}
+
+/**
+ * One main-turn tool call followed by a reviewer call and, when the tool runs,
+ * a final continuation turn.
+ */
+function coreWriteReviewScript(input: {
+  path: string;
+  review?: Record<string, unknown>;
+}): StreamEvent[][] {
+  return [
+    [
+      { type: streamStart },
+      {
+        type: streamToolCall,
+        toolCall: {
+          id: "write-call",
+          name: "write",
+          arguments: JSON.stringify({ path: input.path, content: "ok" }),
+        },
+      },
+      { type: streamDone, stopReason: "toolUse" },
+    ],
+    input.review === undefined
+      ? [
+          { type: streamStart },
+          { type: streamTextDelta, textDelta: "no verdict" },
+          { type: streamDone, stopReason: "end_turn" },
+        ]
+      : [
+          { type: streamStart },
+          {
+            type: streamToolCall,
+            toolCall: {
+              id: "review-call",
+              name: approvalReviewToolName,
+              arguments: JSON.stringify(input.review),
+            },
+          },
+          { type: streamDone, stopReason: "toolUse" },
+        ],
+    [
+      { type: streamStart },
+      { type: streamTextDelta, textDelta: "done" },
+      { type: streamDone, stopReason: "end_turn" },
+    ],
+  ];
+}
+
+async function waitForCoreCondition(
+  predicate: () => boolean,
+  label: string,
+): Promise<void> {
+  const deadline = Date.now() + 5_000;
+  while (!predicate()) {
+    if (Date.now() >= deadline)
+      throw new Error(`timed out waiting for ${label}`);
+    await new Promise<void>((resolve) => setTimeout(resolve, 5));
+  }
+}
+
+test("production Core background AI review allows without a manual reverse request", () =>
+  withIsolatedConfig(async () => {
+    const workDir = await nodeRuntime.makeTempDir({
+      prefix: "opensac-core-review-allow-",
+    });
+    const model = CORE_TEST_MODEL;
+    const provider = new ScriptedCoreProvider(
+      model,
+      coreWriteReviewScript({
+        path: "approved.txt",
+        review: {
+          verdict: "allow",
+          reasonCode: "within_intent",
+          summary: "requested file",
+        },
+      }),
+    );
+    const notifications: Array<{
+      method: string;
+      params?: Record<string, unknown>;
+    }> = [];
+    const reverseRequests: string[] = [];
+    try {
+      const settings = defaultSettings();
+      settings.sessionDir = join(workDir, "sessions");
+      settings.approval = {
+        ...(settings.approval ?? {}),
+        aiAutoReview: true,
+        confirmBeforeWrite: true,
+      };
+      const host = await createCoreRuntimeHost({
+        source: SOURCE_ACP,
+        workDir,
+        settings,
+        providerName: "mock",
+        modelID: model.id,
+        notify: (method, params) => {
+          notifications.push({
+            method,
+            params: params as Record<string, unknown> | undefined,
+          });
+        },
+        reverseRequest: (_id, method) => {
+          reverseRequests.push(method);
+          return Promise.resolve({
+            jsonrpc: "2.0" as const,
+            id: null,
+            result: null,
+          });
+        },
+        dependencies: createProductionCoreRuntimeDependencies(settings, () => ({
+          provider,
+          model,
+        })),
+      });
+      try {
+        const session = await host.createSession({ workDir, mode: "agent" });
+        const accepted = await host.prompt({
+          sessionId: session.sessionId,
+          text: "create approved.txt",
+        });
+        for await (const _event of host.subscribeRunEvents(
+          session.sessionId,
+          accepted.runId,
+        )) {
+          // drain to terminal
+        }
+        assertEquals(
+          notifications
+            .filter((entry) => entry.method === "approval.review")
+            .map((entry) => entry.params?.state),
+          ["reviewing", "approved"],
+        );
+        assertEquals(reverseRequests, []);
+        assertEquals(
+          nodeRuntime.readTextFileSync(join(workDir, "approved.txt")),
+          "ok",
+        );
+        assertEquals(
+          await host.pendingDecisions({ sessionId: session.sessionId }),
+          [],
+        );
+      } finally {
+        await host.close();
+      }
+    } finally {
+      await nodeRuntime.remove(workDir, { recursive: true });
+    }
+  }));
+
+test("production Core background AI review denies a failed review without waiting", () =>
+  withIsolatedConfig(async () => {
+    const workDir = await nodeRuntime.makeTempDir({
+      prefix: "opensac-core-review-fail-",
+    });
+    const model = CORE_TEST_MODEL;
+    const provider = new ScriptedCoreProvider(
+      model,
+      coreWriteReviewScript({ path: "blocked.txt" }),
+    );
+    const notifications: Array<{
+      method: string;
+      params?: Record<string, unknown>;
+    }> = [];
+    const reverseRequests: string[] = [];
+    try {
+      const settings = defaultSettings();
+      settings.sessionDir = join(workDir, "sessions");
+      settings.approval = {
+        ...(settings.approval ?? {}),
+        aiAutoReview: true,
+        confirmBeforeWrite: true,
+      };
+      const host = await createCoreRuntimeHost({
+        source: SOURCE_ACP,
+        workDir,
+        settings,
+        providerName: "mock",
+        modelID: model.id,
+        notify: (method, params) => {
+          notifications.push({
+            method,
+            params: params as Record<string, unknown> | undefined,
+          });
+        },
+        reverseRequest: (_id, method) => {
+          reverseRequests.push(method);
+          return Promise.resolve({
+            jsonrpc: "2.0" as const,
+            id: null,
+            result: null,
+          });
+        },
+        dependencies: createProductionCoreRuntimeDependencies(settings, () => ({
+          provider,
+          model,
+        })),
+      });
+      try {
+        const session = await host.createSession({ workDir, mode: "agent" });
+        const accepted = await host.prompt({
+          sessionId: session.sessionId,
+          text: "do not create blocked.txt",
+        });
+        for await (const _event of host.subscribeRunEvents(
+          session.sessionId,
+          accepted.runId,
+        )) {
+          // drain to terminal
+        }
+        assertEquals(reverseRequests, []);
+        assertEquals(
+          notifications
+            .filter((entry) => entry.method === "approval.review")
+            .map((entry) => [entry.params?.state, entry.params?.reasonCode]),
+          [
+            ["reviewing", undefined],
+            ["denied", "review_failed"],
+          ],
+        );
+        let exists = true;
+        try {
+          nodeRuntime.statSync(join(workDir, "blocked.txt"));
+        } catch {
+          exists = false;
+        }
+        assertEquals(exists, false);
+        assertEquals(
+          await host.pendingDecisions({ sessionId: session.sessionId }),
+          [],
+        );
+      } finally {
+        await host.close();
+      }
+    } finally {
+      await nodeRuntime.remove(workDir, { recursive: true });
+    }
+  }));
+
+test("production Core background AI review take-over opens manual approval", () =>
+  withIsolatedConfig(async () => {
+    const workDir = await nodeRuntime.makeTempDir({
+      prefix: "opensac-core-review-takeover-",
+    });
+    const model = CORE_TEST_MODEL;
+    let reviewAborted = false;
+    const provider = new MockProvider("mock", [model], []);
+    const scripted: StreamEvent[][] = [
+      [
+        { type: streamStart },
+        {
+          type: streamToolCall,
+          toolCall: {
+            id: "write-call",
+            name: "write",
+            arguments: JSON.stringify({ path: "manual.txt", content: "ok" }),
+          },
+        },
+        { type: streamDone, stopReason: "toolUse" },
+      ],
+      [],
+      [
+        { type: streamStart },
+        { type: streamTextDelta, textDelta: "done" },
+        { type: streamDone, stopReason: "end_turn" },
+      ],
+    ];
+    let callIndex = 0;
+    provider.chat = async function* (params: ChatParams) {
+      const index = callIndex++;
+      if (index === 1) {
+        yield { type: streamStart };
+        await new Promise<void>((resolve) => {
+          if (params.abort?.aborted === true) {
+            resolve();
+            return;
+          }
+          const timer = setTimeout(resolve, 3_000);
+          params.abort?.addEventListener(
+            "abort",
+            () => {
+              reviewAborted = true;
+              clearTimeout(timer);
+              resolve();
+            },
+            { once: true },
+          );
+        });
+        yield {
+          type: streamError,
+          error: new DOMException("The operation was aborted.", "AbortError"),
+        };
+        return;
+      }
+      for (const event of scripted[index] ?? []) {
+        if (params.abort?.aborted === true) {
+          yield {
+            type: streamError,
+            error: new DOMException("The operation was aborted.", "AbortError"),
+          };
+          return;
+        }
+        yield event;
+      }
+    };
+    const notifications: Array<{
+      method: string;
+      params?: Record<string, unknown>;
+    }> = [];
+    const reverseRequests: Array<{
+      method: string;
+      requestId: string;
+      params: Record<string, unknown>;
+      resolve: (approved: boolean) => void;
+    }> = [];
+    try {
+      const settings = defaultSettings();
+      settings.sessionDir = join(workDir, "sessions");
+      settings.approval = {
+        ...(settings.approval ?? {}),
+        aiAutoReview: true,
+        confirmBeforeWrite: true,
+      };
+      const host = await createCoreRuntimeHost({
+        source: SOURCE_ACP,
+        workDir,
+        settings,
+        providerName: "mock",
+        modelID: model.id,
+        notify: (method, params) => {
+          notifications.push({
+            method,
+            params: params as Record<string, unknown> | undefined,
+          });
+        },
+        reverseRequest: (id, method, params) =>
+          new Promise((resolve) => {
+            reverseRequests.push({
+              method,
+              requestId: String(id),
+              params: (params ?? {}) as Record<string, unknown>,
+              resolve: (approved) =>
+                resolve({
+                  jsonrpc: "2.0",
+                  id,
+                  result: { approved },
+                }),
+            });
+          }),
+        dependencies: createProductionCoreRuntimeDependencies(settings, () => ({
+          provider,
+          model,
+        })),
+      });
+      try {
+        const session = await host.createSession({ workDir, mode: "agent" });
+        const accepted = await host.prompt({
+          sessionId: session.sessionId,
+          text: "create manual.txt",
+        });
+        const runDone = (async () => {
+          for await (const _event of host.subscribeRunEvents(
+            session.sessionId,
+            accepted.runId,
+          )) {
+            // drain to terminal
+          }
+        })();
+        await waitForCoreCondition(
+          () =>
+            notifications.some(
+              (entry) =>
+                entry.method === "approval.review" &&
+                entry.params?.state === "reviewing",
+            ),
+          "reviewing notification",
+        );
+        const reviewing = notifications.find(
+          (entry) =>
+            entry.method === "approval.review" &&
+            entry.params?.state === "reviewing",
+        );
+        const requestId = String(reviewing?.params?.requestId ?? "");
+        assert(requestId !== "");
+        assert(host.takeOverApprovalReview !== undefined);
+        await host.takeOverApprovalReview({
+          sessionId: session.sessionId,
+          requestId,
+        });
+        await waitForCoreCondition(
+          () => reverseRequests.length === 1,
+          "manual approval request",
+        );
+        assertEquals(reverseRequests[0].method, "approval.request");
+        assertEquals(reverseRequests[0].requestId, requestId);
+        assertEquals(reverseRequests[0].params.approvalId, requestId);
+        // The manual prompt carries the take-over audit metadata.
+        assertEquals(
+          typeof (
+            reverseRequests[0].params.reviewAttempt as
+              Record<string, unknown> | undefined
+          )?.reasonCode,
+          "string",
+        );
+        reverseRequests[0].resolve(true);
+        await runDone;
+        assert(reviewAborted);
+        assertEquals(
+          nodeRuntime.readTextFileSync(join(workDir, "manual.txt")),
+          "ok",
+        );
+        assertEquals(
+          notifications
+            .filter((entry) => entry.method === "approval.review")
+            .map((entry) => entry.params?.state)
+            .at(-1),
+          "approved",
+        );
+        assertEquals(
+          await host.pendingDecisions({ sessionId: session.sessionId }),
+          [],
+        );
+      } finally {
+        await host.close();
+      }
+    } finally {
+      await nodeRuntime.remove(workDir, { recursive: true });
+    }
+  }));
 
 test("production Core delegate toggle registers the blocking tool on the shared registry", () =>
   withIsolatedConfig(async () => {

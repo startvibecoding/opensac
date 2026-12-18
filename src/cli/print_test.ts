@@ -51,6 +51,11 @@ interface Script {
     toolName?: string;
     question?: string;
   };
+  approvalReview?: {
+    requestId: string;
+    toolName?: string;
+    state: string;
+  };
 }
 
 interface Scripted {
@@ -76,6 +81,15 @@ function scriptedService(script: Script): Scripted {
     prompt(input: TUIPromptInput) {
       prompts.push({ ...input });
       fake.emit(input.sessionId, runId, "run_started", { text: input.text });
+      if (script.approvalReview !== undefined) {
+        fake.emitApprovalReview({
+          requestId: script.approvalReview.requestId,
+          sessionId: input.sessionId,
+          runId,
+          toolName: script.approvalReview.toolName ?? "",
+          state: script.approvalReview.state,
+        });
+      }
       for (const event of script.events ?? []) {
         fake.emit(
           input.sessionId,
@@ -238,6 +252,42 @@ test("print mode projects NDJSON output from canonical Core events", async () =>
   const call = lines.find((line) => line.type === "tool_call");
   assertEquals(call?.name, "bash");
   assertEquals(call?.id, "t1");
+});
+
+test("print mode skips an approval failure while AI review is live", async () => {
+  const scripted = scriptedService({
+    approvalReview: {
+      requestId: "ap-review",
+      toolName: "write",
+      state: "reviewing",
+    },
+    events: [
+      {
+        eventType: "approval_requested",
+        payload: { approvalId: "ap-review", approvalTool: "write" },
+      },
+      { eventType: "text_delta", payload: { text: "done" } },
+      {
+        eventType: "run_finished",
+        payload: {
+          status: "completed",
+          agentEvent: { type: EVENT_RUN_FINISHED, status: TASK_SUCCESS },
+        },
+        terminal: true,
+      },
+    ],
+  });
+  const out: string[] = [];
+  const result = await runPrintAction(
+    printOptions({ writeOut: (line) => out.push(line) }),
+    {
+      settings: defaultSettings(),
+      service: scripted.service,
+    },
+  );
+  assertEquals(result.exitCode, 0);
+  assertEquals(out, ["done"]);
+  assertEquals(scripted.answers, []);
 });
 
 test("print mode fails with exit 1 when a tool needs approval", async () => {

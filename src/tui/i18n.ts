@@ -145,6 +145,7 @@ export const catalogs: Record<Language, Record<MessageID, string>> = {
     "activity.done": "done",
     "approval.required": "Approval required",
     "approval.deadline": "auto-rejects at %s",
+    "approval.reviewing": "AI is reviewing %s · F2 take over",
     "activity.error": "error: %s",
     "activity.canceled": "canceled",
     "activity.retry": "retrying (%s)",
@@ -645,8 +646,8 @@ export const catalogs: Record<Language, Record<MessageID, string>> = {
     "systeminit.running": "Cannot run /systeminit while the agent is running.",
     "systeminit.compacting":
       "Cannot run /systeminit while context compaction is running.",
-    "systeminit.switched_mode":
-      "Switched to AGENT mode for /systeminit (AGENTS.md needs write access).",
+    "systeminit.read_only":
+      "This session is read-only. Select a writable mode before running /systeminit.",
     "systeminit.interactive":
       "/systeminit: analyzing the project; I'll ask a few questions, then write AGENTS.md.",
     "systeminit.automatic":
@@ -720,7 +721,7 @@ export const catalogs: Record<Language, Record<MessageID, string>> = {
     "keyboard.shortcuts.title": "Keyboard shortcuts:",
     "keyboard.shortcut.submit": "Submit input",
     "keyboard.shortcut.newline": "Insert newline in input",
-    "keyboard.shortcut.cycle_mode": "Cycle mode (plan/agent/yolo/os)",
+    "keyboard.shortcut.cycle_mode": "Cycle mode (agent/yolo/os)",
     "keyboard.shortcut.abort": "Abort current operation",
     "keyboard.shortcut.tool_details": "Open latest tool details",
     "keyboard.shortcut.plan_details": "Show the current plan",
@@ -871,6 +872,8 @@ export const catalogs: Record<Language, Record<MessageID, string>> = {
     "expert.switch_requires_fork":
       "Switching from %s to %s requires a fork; use /expert switch %s to fork.",
     "expert.switched": "Forked to session %s with expert %s",
+    "expert.os_team_unavailable":
+      "OS mode only supports bash and cannot run an expert team",
     "env.title": "Environment variables (%d):",
     "env.empty": "No extra environment variables configured.",
     "env.entry": "  %s=%s",
@@ -896,7 +899,9 @@ export const catalogs: Record<Language, Record<MessageID, string>> = {
     "clipboard.no_png": "Clipboard does not contain a PNG image.",
     "clipboard.saved": "Clipboard image saved: %s",
     "commands.mode.description":
-      "Switch or show execution mode (plan/agent/yolo/os)",
+      "Switch or show execution mode (agent/yolo/os)",
+    "commands.plan.description":
+      "Plan read-only until you confirm execution or exit",
     "commands.esm.description": "Enable or inspect Supervisor Mode",
     "commands.model.description": "Switch or show model",
     "commands.think.description": "Select thinking/reasoning level",
@@ -1011,6 +1016,7 @@ export const catalogs: Record<Language, Record<MessageID, string>> = {
     "activity.done": "完成",
     "approval.required": "需要批准",
     "approval.deadline": "将于 %s 自动拒绝",
+    "approval.reviewing": "AI 正在审查 %s · 按 F2 接管",
     "activity.error": "错误：%s",
     "activity.canceled": "已取消",
     "activity.retry": "重试（%s）",
@@ -1477,8 +1483,8 @@ export const catalogs: Record<Language, Record<MessageID, string>> = {
     "stats.usage": "用法：/stats server|stop-server|tui",
     "systeminit.running": "Agent 运行中，无法执行 /systeminit。",
     "systeminit.compacting": "上下文压缩进行中，无法执行 /systeminit。",
-    "systeminit.switched_mode":
-      "已切换到 AGENT 模式以执行 /systeminit（写入 AGENTS.md 需要写权限）。",
+    "systeminit.read_only":
+      "当前会话只读，请先选择可写模式再执行 /systeminit。",
     "systeminit.interactive":
       "/systeminit：正在分析项目；我会先问几个问题，然后写入 AGENTS.md。",
     "systeminit.automatic": "/systeminit：正在分析项目并写入 AGENTS.md...",
@@ -1544,7 +1550,7 @@ export const catalogs: Record<Language, Record<MessageID, string>> = {
     "keyboard.shortcuts.title": "键盘快捷键：",
     "keyboard.shortcut.submit": "提交输入",
     "keyboard.shortcut.newline": "在输入中插入换行",
-    "keyboard.shortcut.cycle_mode": "循环切换模式（plan/agent/yolo/os）",
+    "keyboard.shortcut.cycle_mode": "循环切换模式（agent/yolo/os）",
     "keyboard.shortcut.abort": "中止当前操作",
     "keyboard.shortcut.tool_details": "打开最新工具详情",
     "keyboard.shortcut.plan_details": "查看当前计划",
@@ -1681,6 +1687,7 @@ export const catalogs: Record<Language, Record<MessageID, string>> = {
     "expert.switch_requires_fork":
       "从 %s 切换到 %s 需要分叉；使用 /expert switch %s 进行分叉。",
     "expert.switched": "已分叉到会话 %s，专家 %s",
+    "expert.os_team_unavailable": "OS 模式仅支持 bash，无法运行专家团队",
     "env.title": "环境变量（%d）：",
     "env.empty": "未配置额外环境变量。",
     "env.entry": "  %s=%s",
@@ -1705,7 +1712,8 @@ export const catalogs: Record<Language, Record<MessageID, string>> = {
     "clipboard.failed": "读取剪贴板图片失败：%v",
     "clipboard.no_png": "剪贴板中没有 PNG 图片。",
     "clipboard.saved": "剪贴板图片已保存：%s",
-    "commands.mode.description": "切换或显示执行模式（plan/agent/yolo/os）",
+    "commands.mode.description": "切换或显示执行模式（agent/yolo/os）",
+    "commands.plan.description": "进入只读规划，确认执行或结束后退出",
     "commands.esm.description": "启用或查看 Supervisor Mode",
     "commands.model.description": "切换或显示模型",
     "commands.think.description": "选择思考等级",

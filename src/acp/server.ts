@@ -1216,6 +1216,8 @@ export class AcpServer {
           "editorContext",
           "doctor",
           "requestQuestion",
+          "approvalReview",
+          "approvalTakeover",
           "artifactProjection",
           "attachmentFetch",
           "runStatus",

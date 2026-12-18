@@ -292,6 +292,17 @@ export async function runPrintAction(
     const stopDecisions = service.onDecisionRequest((request) => {
       void answerUnattended(service, request);
     });
+    // Background AI review is also Core-owned: an approval event observed while
+    // its review is live is resolved by the Core, not a print-mode failure.
+    const reviewingApprovals = new Set<string>();
+    const stopReviews = service.onApprovalReview?.((event) => {
+      if (event.sessionId !== "" && event.sessionId !== sessionId) return;
+      if (event.state === "reviewing") {
+        reviewingApprovals.add(event.requestId);
+      } else {
+        reviewingApprovals.delete(event.requestId);
+      }
+    });
 
     let textBuffer = "";
     let runErr: string | null = null;
@@ -327,6 +338,12 @@ export async function runPrintAction(
         if (agentEvent === undefined) continue;
         switch (agentEvent.type) {
           case EVENT_TOOL_APPROVAL_REQUEST:
+            if (
+              agentEvent.approvalId !== undefined &&
+              reviewingApprovals.has(agentEvent.approvalId)
+            ) {
+              continue;
+            }
             throw new Error(
               `tool approval required in print mode for ${agentEvent.approvalTool}; rerun interactively, use --mode yolo, or whitelist the command`,
             );
@@ -442,6 +459,7 @@ export async function runPrintAction(
       drainText();
     } finally {
       stopDecisions();
+      stopReviews?.();
       if (runId !== "") {
         try {
           const view = await service.cancelRun({ sessionId, runId });

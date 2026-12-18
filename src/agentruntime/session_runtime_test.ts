@@ -31,6 +31,7 @@ import { type SessionAttachment } from "./attachment.ts";
 import { ExpertSwitchRequiresForkError } from "./expert.ts";
 import {
   CONFIG_OPTION_EXPERT,
+  CONFIG_OPTION_MODE,
   CONFIG_OPTION_MODEL,
   CONFIG_OPTION_THINKING_LEVEL,
 } from "./session_options.ts";
@@ -41,6 +42,7 @@ import { RUN_STATE_CANCELLED } from "./run_state.ts";
 import { SessionRuntime } from "./session_runtime.ts";
 import {
   MODE_AGENT,
+  MODE_OS,
   MODE_PLAN,
   MODE_YOLO,
   SOURCE_ACP,
@@ -398,6 +400,66 @@ test("sessionRuntimeExpertConfigOptionUsesRuntimeBindingRules", async () => {
     await runtime.setConfigOption(CONFIG_OPTION_EXPERT, "");
     assertEquals(manager.getExpertId(), "");
     assert(!runtime.teamExpertActive());
+  } finally {
+    closeDatabases();
+  }
+});
+
+test("sessionRuntime rejects OS mode with a bound expert team on every path", async () => {
+  const workDir = nodeRuntime.makeTempDirSync();
+  writeExpertFixtures(workDir);
+  const manager = createManager(workDir, nodeRuntime.makeTempDirSync());
+  manager.init();
+  try {
+    const model = makeModel();
+    const p = createMockProvider("test-provider", [model], []);
+    const runtime = new SessionRuntime({
+      id: manager.getHeader()!.id,
+      source: SOURCE_ACP,
+      entrySource: SOURCE_ACP,
+      workDir,
+      manager,
+    });
+    runtime.configureSession(
+      p,
+      "test-provider",
+      model,
+      MODE_YOLO,
+      thinkingMedium,
+    );
+    await runtime.setExpert("studio");
+    await assertRejects(
+      () => runtime.setConfigOption(CONFIG_OPTION_MODE, MODE_OS),
+      /cannot run an expert team/,
+    );
+    assertEquals(runtime.mode, MODE_YOLO);
+
+    // A pre-existing OS session that is later bound to a team is rejected
+    // before the header binding changes.
+    await runtime.setExpert("");
+    await runtime.setConfigOption(CONFIG_OPTION_MODE, MODE_OS);
+    await assertRejects(
+      () => runtime.setExpert("studio"),
+      /cannot run an expert team/,
+    );
+    assertEquals(manager.getExpertId(), "");
+
+    // A legacy/manual state that pairs OS with a team cannot construct an
+    // Agent either.
+    await runtime.setConfigOption(CONFIG_OPTION_MODE, MODE_AGENT);
+    await runtime.setExpert("studio");
+    runtime.mode = MODE_OS;
+    runtime.registry = createRegistry(workDir, createNoneSandbox());
+    assertThrows(
+      () =>
+        runtime.buildAgent({
+          provider: p,
+          providerName: "test-provider",
+          model,
+          mode: MODE_OS,
+        }),
+      /cannot run an expert team/,
+    );
   } finally {
     closeDatabases();
   }

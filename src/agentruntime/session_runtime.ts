@@ -100,7 +100,11 @@ import { createWebToolsContribution } from "../web/plugin.ts";
 import { isWebSearchEnabled } from "../config/settings.ts";
 import { sandboxBashApproval } from "./tool_policy.ts";
 import { resolveRunSandbox as resolveRunSandboxFor } from "./mode_sandbox.ts";
-import { reviewApproval as reviewApprovalImpl } from "./approval_review.ts";
+import {
+  prepareApprovalReview as prepareApprovalReviewImpl,
+  reviewApproval as reviewApprovalImpl,
+} from "./approval_review.ts";
+import { agentPlanningResolver } from "./planning.ts";
 import {
   requireSingleSubmissionPolicy,
   singleSubmissionStop,
@@ -428,6 +432,29 @@ export class SessionRuntime {
       toolName,
       args,
       ctx?.signal,
+    );
+  }
+
+  /**
+   * Reserves one background AI approval review for an already-registered
+   * pending approval. Adapters own notification/racing/resolution; the
+   * returned runner yields the accepted verdict + audit or an empty review when
+   * the reservation was revoked.
+   */
+  prepareApprovalReview(
+    parent: import("../agent/agent.ts").Agent,
+    approvalId: string,
+    toolCallId: string,
+    toolName: string,
+    args: Record<string, unknown>,
+  ) {
+    return prepareApprovalReviewImpl(
+      this,
+      parent,
+      approvalId,
+      toolCallId,
+      toolName,
+      args,
     );
   }
 
@@ -983,6 +1010,28 @@ export class SessionRuntime {
   }
 
   /**
+   * Rebinds the requested entry source for an already-open session (a Core
+   * client reopening a resident session under another entry point). Persisted
+   * channel bindings still win through the shared source resolver.
+   */
+  rebindSource(requested: RuntimeSource): void {
+    this.ensureOpen();
+    const entrySource = requested.trim();
+    if (entrySource === "") return;
+    this.entrySource = entrySource;
+    if (this.manager !== undefined) {
+      const resolved = resolveManagerSource(this.manager, {
+        requested: entrySource,
+      });
+      this.source = resolved.source;
+      this.policy.source = resolved.source;
+      return;
+    }
+    this.source = entrySource;
+    this.policy.source = entrySource;
+  }
+
+  /**
    * Clears persisted session identity while retaining reusable Runtime-owned
    * resources for a frontend that will lazily create another session.
    */
@@ -1075,6 +1124,15 @@ export class SessionRuntime {
       );
     }
     const prepared = await this.prepareExpertResources(nextID);
+    if (
+      this.mode === MODE_OS &&
+      prepared.binding !== null &&
+      prepared.binding.team
+    ) {
+      throw new Error(
+        "OS mode only supports bash and cannot run an expert team",
+      );
+    }
     manager.setExpertBinding(nextID);
     await this.publishPreparedExpertResources(prepared);
   }
@@ -1913,6 +1971,11 @@ export class SessionRuntime {
     }
     const policy = this.resolvedExecutionPolicy(MODE_YOLO);
     mode = policy.resolveMode("", mode);
+    if (mode === MODE_OS && expertBinding !== null && expertBinding.team) {
+      throw new Error(
+        "OS mode only supports bash and cannot run an expert team",
+      );
+    }
     const sandboxToolNames = new Set([
       "bash",
       "read",
@@ -2053,16 +2116,8 @@ export class SessionRuntime {
       runSandbox,
       sandboxError,
       bashApproval: sandboxBashApproval,
-      approvalReview: (parent, approvalId, callId, toolName, args, runCtx) =>
-        reviewApprovalImpl(
-          this,
-          parent,
-          approvalId,
-          callId,
-          toolName,
-          args,
-          runCtx?.signal,
-        ),
+      planningRequest:
+        opts.auxiliaryRole === true ? undefined : agentPlanningResolver,
       settings,
       allow: opts.allow,
       session: manager,
@@ -2106,6 +2161,11 @@ export class SessionRuntime {
     // (ACP and other callers of loadHistoryState after the build) must keep the
     // default off, or the replayed turns would be loaded twice.
     if (opts.hydrateHistory === true && manager !== undefined) {
+      // The terminal assistant entry is committed by the run store directly to
+      // the shared database, and a retained manager can lag behind admitted
+      // user entries. Refresh before hydrating so planning/confirmation and
+      // replay see the durable branch.
+      if (manager.getFile() !== "") manager.reload();
       const replay = manager.getReplayState();
       if (replay.messages.length > 0) {
         agent.loadHistoryState(replay.messages, replay.entryIDs);

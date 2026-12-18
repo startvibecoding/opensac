@@ -55,6 +55,7 @@ const DEFAULT_STATS_ADDR = "127.0.0.1:7878";
 
 interface TUIHost {
   workDir: string;
+  readonly mode: string;
   readonly busy: boolean;
   translator: TUISession["translator"];
   service: TUISession["service"];
@@ -223,8 +224,27 @@ export class TuiCommands {
     return lines.join("\n");
   }
 
+  async #expertForbiddenInOS(expertId: string): Promise<boolean> {
+    const id = expertId.trim();
+    if (id === "" || this.#host.mode !== "os") return false;
+    try {
+      const experts = await this.#host.service.listExperts({
+        sessionId: this.#host.currentSessionID(),
+      });
+      return experts.some(
+        (entry) => entry.name === id && entry.expertType === "team",
+      );
+    } catch {
+      // The Core remains authoritative when catalog discovery is unavailable.
+      return false;
+    }
+  }
+
   async bindExpert(id: string): Promise<CommandResult> {
     const tr = this.#tr();
+    if (await this.#expertForbiddenInOS(id)) {
+      return { message: tr.text("expert.os_team_unavailable"), error: true };
+    }
     try {
       await this.#host.service.setExpert({
         sessionId: this.#host.currentSessionID(),
@@ -246,6 +266,11 @@ export class TuiCommands {
     const sessionID = this.#host.currentSessionID();
     if (sessionID === "") {
       return { message: tr.text("sessions.no_match", id), error: true };
+    }
+    // Validate locally before forking so an OS-mode session cannot create a
+    // throwaway child branch that the Core must reject during binding.
+    if (await this.#expertForbiddenInOS(id)) {
+      return { message: tr.text("expert.os_team_unavailable"), error: true };
     }
     try {
       // The Core-owned fork preserves the source identity and history while

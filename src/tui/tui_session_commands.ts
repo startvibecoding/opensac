@@ -24,6 +24,7 @@ import { createSQLiteCronStore } from "../cron/sqlite_store.ts";
 import { type CronStore } from "../cron/cron.ts";
 import { ATTACHMENT_IMAGE } from "../agentruntime/attachment.ts";
 import { prompt as systemInitPrompt } from "../systeminit/systeminit.ts";
+import { canInitializeProject } from "../agentruntime/source.ts";
 import { openFile } from "../platform/platform.ts";
 import { localTimeZone, utcOffset } from "./i18n.ts";
 import { type CommandResult } from "./commands.ts";
@@ -355,16 +356,11 @@ export class TuiSessionCommands {
       .trim()
       .replace(/^\/systeminit/, "")
       .trim();
-    if (this.#session.mode === "plan") {
-      this.#session.setMode("agent");
-      this.#session.controller.addMessage(
-        tr.text("systeminit.switched_mode"),
-        "plain",
-      );
+    if (!canInitializeProject(this.#session.mode)) {
+      return { message: tr.text("systeminit.read_only"), error: true };
     }
-    // The question tool is only available in plan/agent modes.
-    const interactive =
-      this.#session.mode !== "yolo" && this.#session.mode !== "os";
+    // The question tool is only available in agent mode.
+    const interactive = this.#session.mode === "agent";
     const prompt = systemInitPrompt(interactive, extra);
     await this.#session.submitPrompt(prompt);
     return {

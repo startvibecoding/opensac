@@ -244,6 +244,7 @@ export function ConversationScreen({
       : "";
   const scroller = useRef<HTMLDivElement>(null);
   const pending = state.decisions[0];
+  const approvalReview = state.approvalReviews[0];
   // hero = the blank new-session state; active = anything with content.
   const hero = state.transcript.rows.length === 0 && state.phase === "idle";
 
@@ -472,6 +473,25 @@ export function ConversationScreen({
                 </div>
               )}
               {state.queue.length > 0 && <QueueDock items={state.queue} />}
+              {approvalReview !== undefined && pending === undefined && (
+                <div
+                  className="approval-review-status"
+                  data-approval-review={approvalReview.requestId}
+                  role="status"
+                >
+                  <span>AI reviewing {approvalReview.toolName || "tool"}…</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void store.takeOverApprovalReview(
+                        approvalReview.requestId,
+                      )
+                    }
+                  >
+                    Take over
+                  </button>
+                </div>
+              )}
               {pending !== undefined ? (
                 <DecisionCard
                   decision={pending}

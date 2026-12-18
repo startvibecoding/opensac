@@ -269,6 +269,9 @@ function messageToInternal(m: PublicMessage): InternalMessage {
   if (m.toolCallId !== undefined) out.toolCallId = m.toolCallId;
   if (m.toolName !== undefined) out.toolName = m.toolName;
   if (m.toolKind !== undefined) out.toolKind = m.toolKind;
+  if (m.planVersion !== undefined) out.planVersion = m.planVersion;
+  if (m.planPolicy !== undefined) out.planPolicy = m.planPolicy;
+  if (m.planMode !== undefined) out.planMode = m.planMode;
   return out;
 }
 

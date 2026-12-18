@@ -48,11 +48,12 @@ import {
   CORE_DECISION_QUESTION,
 } from "./runtime.ts";
 import {
+  CORE_APPROVAL_REVIEW_NOTIFICATION,
   CORE_RUNTIME_METHODS,
   CoreSessionNotResidentError,
 } from "./runtime_protocol.ts";
 import { nodeReentryArgs } from "./node_entry.ts";
-import { type CoreRpcResponse } from "./protocol.ts";
+import { type CoreRpcParams, type CoreRpcResponse } from "./protocol.ts";
 import {
   Builder,
   type SessionRuntime,
@@ -139,6 +140,7 @@ import {
   skillsDisabled,
   toolExecutionEffectiveMaxConcurrency,
   toolExecutionEffectiveMode,
+  validateSandboxLevelChange,
 } from "../config/settings.ts";
 import { configDir } from "../config/mod.ts";
 import { normalizeJobSchedule } from "../cron/schedule.ts";
@@ -188,7 +190,11 @@ import {
   defaultKnowledgeBaseIndexPolicy,
   type KnowledgeBaseService,
 } from "../agentruntime/knowledgebase.ts";
-import { resolveUnattendedMode, SOURCE_ACP } from "../agentruntime/source.ts";
+import {
+  MODE_OS,
+  resolveUnattendedMode,
+  SOURCE_ACP,
+} from "../agentruntime/source.ts";
 import {
   clientsForSettings,
   createLocalIndex,
@@ -240,6 +246,11 @@ import {
 import type { AgentManager } from "../agent/manager.ts";
 import { createRunContext } from "../agent/run_context.ts";
 import { registerDelegateSubAgentTool } from "../agent/subagent.ts";
+import {
+  approvalReviewDecision,
+  type ApprovalReview,
+} from "../agent/agent_approval.ts";
+import { withApprovalTarget } from "../agentruntime/approval_review.ts";
 import { createAgentManager } from "../agentruntime/agent_manager.ts";
 import {
   loadPluginsForHost,
@@ -1521,13 +1532,15 @@ function settingsPatch(
         if (typeof raw !== "string" || raw.trim() === "") {
           throw new Error("sandboxLevel must be a non-empty string");
         }
+        const level = raw.trim();
+        validateSandboxLevelChange(settings, level);
         next.sandbox = {
           ...(next.sandbox ?? {
             level: "off",
             enabled: false,
             allowNetwork: false,
           }),
-          level: raw.trim(),
+          level,
         };
         updates.sandbox = next.sandbox;
         break;
@@ -2888,6 +2901,9 @@ function applicationPatch(
         );
       }
       validateApplicationField(section, field, fields[field]);
+      if (section === "sandbox" && field === "level") {
+        validateSandboxLevelChange(settings, fields[field] as string);
+      }
     }
     if (section === "defaults") {
       for (const [field, fieldValue] of Object.entries(fields)) {
@@ -3206,7 +3222,7 @@ function settingsView(settings: Settings): Record<string, unknown> {
     providers: providerViews(settings),
     sandboxEnabled: settings.sandbox?.enabled ?? false,
     sandboxLevel: settings.sandbox?.level ?? "",
-    aiAutoReview: settings.approval?.aiAutoReview !== false,
+    aiAutoReview: settings.approval?.aiAutoReview === true,
     webSearchEnabled: isWebSearchEnabled(settings),
     skillsDisabled: [...(skillsDisabled(settings) ?? [])],
     memoryEnabled: true,
@@ -3679,6 +3695,8 @@ interface CorePendingDecision {
   /** Resolves once the Runtime-owned deadline terminalized this decision. */
   expired: Promise<void>;
   expire: () => void;
+  /** Takes over an in-flight AI approval review; absent outside one. */
+  takeOverReview?: () => boolean;
 }
 
 /**
@@ -3759,16 +3777,19 @@ class ProductionCoreSessionRuntime implements CoreSessionRuntime {
   readonly sessionId: string;
   readonly #settings: Settings;
   readonly #workDir: string;
-  readonly #source: string;
+  #source: string;
   readonly #providerName: string;
   readonly #modelID: string;
-  readonly #mode: string;
+  #mode: string;
+  readonly #explicitMode: boolean;
   readonly #thinkingLevel: string;
   readonly #providerFactory: typeof createProvider;
   #pluginHost?: PluginLoader;
   readonly #pluginHostProvider: PluginHostProvider | undefined;
   #ownsPluginHost = true;
   readonly #reverseRequest: CoreReverseRequest | undefined;
+  readonly #notify:
+    ((method: string, params?: CoreRpcParams) => void) | undefined;
   readonly #openExisting: boolean;
   readonly #approvalPolicy: string;
   readonly #questionPolicy: string;
@@ -3813,6 +3834,7 @@ class ProductionCoreSessionRuntime implements CoreSessionRuntime {
     settings: Settings;
     providerFactory?: typeof createProvider;
     reverseRequest?: CoreReverseRequest;
+    notify?: (method: string, params?: CoreRpcParams) => void;
     openExisting?: boolean;
     pluginHostProvider?: PluginHostProvider;
   }) {
@@ -3822,6 +3844,7 @@ class ProductionCoreSessionRuntime implements CoreSessionRuntime {
     this.#source = input.source;
     this.#providerName = input.providerName;
     this.#modelID = input.modelID;
+    this.#explicitMode = (input.mode ?? "").trim() !== "";
     this.#mode = input.mode ?? input.settings.defaultMode ?? "yolo";
     this.#thinkingLevel =
       input.thinkingLevel ?? input.settings.defaultThinkingLevel ?? "";
@@ -3836,6 +3859,7 @@ class ProductionCoreSessionRuntime implements CoreSessionRuntime {
         : "runtime";
     this.#providerFactory = input.providerFactory ?? createProvider;
     this.#reverseRequest = input.reverseRequest;
+    this.#notify = input.notify;
     this.#openExisting = input.openExisting === true;
     this.#pluginHostProvider = input.pluginHostProvider;
   }
@@ -3995,8 +4019,45 @@ class ProductionCoreSessionRuntime implements CoreSessionRuntime {
       pluginHost,
     });
     runtime.setDecisions(new DecisionService());
+    if (!this.#explicitMode) {
+      const persistedMode = manager.getLatestModeChange();
+      if (persistedMode !== null && persistedMode.mode.trim() !== "") {
+        this.#mode = runtime.resolvePolicy("", persistedMode.mode, "yolo").mode;
+      }
+    }
+    runtime.mode = this.#mode;
     this.#runtime = runtime;
     return { manager, runtime };
+  }
+
+  /**
+   * Rebinds this resident session's requested entry source. The view keeps
+   * the requesting front end's source while the shared resolver still lets a
+   * persisted channel binding win for execution policy and run records.
+   */
+  rebindSource(source: string): void {
+    const next = source.trim();
+    if (next === "") return;
+    this.#source = next;
+    if (this.#runtime !== undefined) this.#runtime.rebindSource(next);
+  }
+
+  /** Resolves, validates, persists, and applies one session mode change. */
+  async setMode(mode: string): Promise<string> {
+    const { manager, runtime } = await this.#ensureRuntime();
+    const resolved = runtime.resolvePolicy(runtime.mode, mode, "yolo").mode;
+    const binding = runtime.expertState().binding;
+    if (resolved === MODE_OS && binding !== null && binding.team) {
+      throw new Error(
+        "OS mode only supports bash and cannot run an expert team",
+      );
+    }
+    if (manager.getLatestModeChange()?.mode !== resolved) {
+      manager.appendModeChange(resolved);
+    }
+    runtime.mode = resolved;
+    this.#mode = resolved;
+    return this.#mode;
   }
 
   async setSkillActive(input: {
@@ -4730,70 +4791,37 @@ class ProductionCoreSessionRuntime implements CoreSessionRuntime {
             }
           }
           if (
-            reverseRequest !== undefined &&
-            (event.type === EVENT_TOOL_APPROVAL_REQUEST ||
-              event.type === EVENT_QUESTION_REQUEST)
+            event.type === EVENT_QUESTION_REQUEST &&
+            reverseRequest !== undefined
           ) {
-            const approval = event.type === EVENT_TOOL_APPROVAL_REQUEST;
-            const requestId = approval
-              ? (event.approvalId ?? `${runId}:approval`)
-              : (event.questionId ?? `${runId}:question`);
-            const kind: DecisionKind = approval
-              ? DECISION_APPROVAL
-              : DECISION_QUESTION;
-            // The request body is adapter-neutral on purpose: the same payload
-            // travels as the reverse request, into the durable decision ledger,
-            // and back out through `pendingDecisions`, so a front end that
-            // missed the live request is re-issued exactly what it missed.
+            const requestId = event.questionId ?? `${runId}:question`;
             const payload: Record<string, unknown> = {
               sessionId,
               runId,
-              ...(approval
-                ? {
-                    approvalId: event.approvalId,
-                    approvalTool: event.approvalTool,
-                    approvalArgs: event.approvalArgs,
-                  }
-                : {
-                    questionId: event.questionId,
-                    questionText: event.questionText,
-                    questionOptions: event.questionOptions,
-                    questionContext: event.questionContext,
-                  }),
+              questionId: event.questionId,
+              questionText: event.questionText,
+              questionOptions: event.questionOptions,
+              questionContext: event.questionContext,
             };
-            // Register in the Runtime's own decision model *before* any front
-            // end sees the request: first-response-wins lives in the
-            // DecisionService, the durable ledger makes the pending decision
-            // recoverable, and both survive the live socket dropping.
-            decisionRun.registerDecision(requestId, kind, payload);
+            decisionRun.registerDecision(requestId, DECISION_QUESTION, payload);
             const deadlineAt = decisionRun.deadlineFor(requestId);
             if (deadlineAt !== undefined) {
-              // The deadline is part of the request body a front end renders,
-              // so the live reverse request and the restored projection carry
-              // the same instant the Runtime enforces.
               payload.expiresAt = deadlineAt.toISOString();
             }
             const pending = self.#openDecision(
               requestId,
-              approval ? CORE_DECISION_APPROVAL : CORE_DECISION_QUESTION,
+              CORE_DECISION_QUESTION,
               runId,
               payload,
             );
             let response: CoreRpcResponse | CoreDecisionExpired;
             let stopDeadline = () => {};
             try {
-              // The race is what makes a client-driven answer possible: a front
-              // end that holds the request id but not the live socket (a
-              // reloaded tab, a second tab) settles the same promise through
-              // `resolveApproval`/`resolveQuestion`. The third racer is the
-              // Runtime-owned deadline: a front end that never answers must not
-              // park the run forever (proposal §12.2.4).
-              const deadlineAt = decisionRun.deadlineFor(requestId);
               if (deadlineAt !== undefined) {
                 stopDeadline = self.#scheduleDecisionDeadline(
                   decisionRun,
                   requestId,
-                  kind,
+                  DECISION_QUESTION,
                   pending,
                   deadlineAt,
                 );
@@ -4801,9 +4829,7 @@ class ProductionCoreSessionRuntime implements CoreSessionRuntime {
               response = await Promise.race([
                 reverseRequest(
                   requestId,
-                  approval
-                    ? CORE_RUNTIME_METHODS.approvalRequest
-                    : CORE_RUNTIME_METHODS.questionRequest,
+                  CORE_RUNTIME_METHODS.questionRequest,
                   payload,
                 ),
                 pending.answered,
@@ -4818,16 +4844,12 @@ class ProductionCoreSessionRuntime implements CoreSessionRuntime {
               self.#pendingDecisions.delete(requestId);
             }
             if (response === CORE_DECISION_EXPIRED) {
-              // The deadline owns the terminal state: the durable transition is
-              // `timed_out` (never a synthetic "resolved"), and the safe answer
-              // is the conservative one — deny the tool call, answer nothing.
               decisionRun.timeoutDecision(
                 requestId,
-                kind,
+                DECISION_QUESTION,
                 DECISION_TIMEOUT_REASON,
               );
-              if (approval) agent.handleApprovalResponse(requestId, false);
-              else agent.handleQuestionResponse(requestId, "");
+              agent.handleQuestionResponse(requestId, "");
               continue;
             }
             if ("error" in response) {
@@ -4838,34 +4860,342 @@ class ProductionCoreSessionRuntime implements CoreSessionRuntime {
               );
             }
             const result = response.result;
-            if (approval) {
-              const approved =
-                typeof result === "boolean"
-                  ? result
-                  : typeof result === "object" &&
+            const answer =
+              typeof result === "string"
+                ? result
+                : typeof result === "object" &&
+                    result !== null &&
+                    typeof (result as Record<string, unknown>).answer ===
+                      "string"
+                  ? (result as Record<string, string>).answer
+                  : "";
+            agent.handleQuestionResponse(requestId, answer);
+            self.#recordDecisionAnswer(
+              decisionRun,
+              requestId,
+              DECISION_QUESTION,
+              answer,
+            );
+            continue;
+          }
+          if (event.type === EVENT_TOOL_APPROVAL_REQUEST) {
+            const requestId = event.approvalId ?? `${runId}:approval`;
+            const toolName = event.approvalTool ?? "";
+            const toolArgs = event.approvalArgs ?? {};
+            const payload: Record<string, unknown> = {
+              sessionId,
+              runId,
+              approvalId: event.approvalId,
+              approvalTool: event.approvalTool,
+              approvalArgs: event.approvalArgs,
+            };
+            const target = withApprovalTarget(
+              {
+                id: requestId,
+                runId,
+                sessionId,
+                kind: DECISION_APPROVAL,
+              },
+              event.toolCallId ?? "",
+              toolName,
+              toolArgs,
+            ).target;
+            const registered = decisionRun.registerDecision(
+              requestId,
+              DECISION_APPROVAL,
+              payload,
+              target,
+            );
+            if (registered !== undefined) {
+              agent.handleApprovalResponse(requestId, false);
+              continue;
+            }
+            const deadlineAt = decisionRun.deadlineFor(requestId);
+            if (deadlineAt !== undefined) {
+              payload.expiresAt = deadlineAt.toISOString();
+              if (target !== undefined) target.deadline = deadlineAt;
+            }
+            const pending = self.#openDecision(
+              requestId,
+              CORE_DECISION_APPROVAL,
+              runId,
+              payload,
+            );
+            let stopDeadline = () => {};
+            let abortListener: (() => void) | undefined;
+            const aborted = new Promise<{ kind: "aborted" }>((resolve) => {
+              if (signal.aborted) {
+                resolve({ kind: "aborted" });
+                return;
+              }
+              const onAbort = () => resolve({ kind: "aborted" });
+              abortListener = onAbort;
+              signal.addEventListener("abort", onAbort, { once: true });
+            });
+            let releaseManual: (() => void) | undefined;
+            let manualRequested = false;
+            const manualPromise = new Promise<{ kind: "manual" }>((resolve) => {
+              releaseManual = () => resolve({ kind: "manual" });
+            });
+            const aiReview = agent.aiReviewEnabled();
+            const review = aiReview
+              ? runtime.prepareApprovalReview(
+                  agent,
+                  requestId,
+                  event.toolCallId ?? "",
+                  toolName,
+                  toolArgs,
+                )
+              : null;
+            const approvedFromResponse = (
+              response: CoreRpcResponse,
+            ): boolean => {
+              const result = response.result;
+              return typeof result === "boolean"
+                ? result
+                : typeof result === "object" &&
                     result !== null &&
                     (result as Record<string, unknown>).approved === true;
+            };
+            const notifyReview = (
+              state: string,
+              extra: Record<string, unknown> = {},
+            ): void => {
+              self.#notifyApprovalReview(sessionId, runId, {
+                requestId,
+                approvalId: requestId,
+                toolName,
+                args: toolArgs,
+                state,
+                ...(payload.expiresAt === undefined
+                  ? {}
+                  : { expiresAt: payload.expiresAt }),
+                ...extra,
+              });
+            };
+            try {
+              if (deadlineAt !== undefined) {
+                stopDeadline = self.#scheduleDecisionDeadline(
+                  decisionRun,
+                  requestId,
+                  DECISION_APPROVAL,
+                  pending,
+                  deadlineAt,
+                );
+              }
+              if (aiReview) {
+                if (review === null) {
+                  notifyReview("unavailable");
+                  try {
+                    decisionRun.resolveDecision(
+                      requestId,
+                      DECISION_APPROVAL,
+                      "deny_once",
+                    );
+                  } catch {
+                    // First terminal transition wins.
+                  }
+                  agent.handleApprovalResponse(requestId, false);
+                  continue;
+                }
+                pending.takeOverReview = () => {
+                  if (manualRequested) return false;
+                  const taken =
+                    runtime.decisions?.takeOverApprovalReview(requestId);
+                  if (taken !== true) return false;
+                  manualRequested = true;
+                  notifyReview("manual", {
+                    reasonCode: "manual_takeover",
+                  });
+                  const attempt = runtime.decisions?.reviewAttempt(requestId);
+                  if (attempt !== undefined) {
+                    payload.reviewAttempt = attempt;
+                    try {
+                      decisionRun.persistDecision(
+                        requestId,
+                        DECISION_APPROVAL,
+                        "pending",
+                        "",
+                        payload,
+                        decisionRun.deadlineFor(requestId),
+                      );
+                    } catch {
+                      // The durable ledger already carries the pending request.
+                    }
+                  }
+                  releaseManual?.();
+                  return true;
+                };
+                notifyReview("reviewing");
+                const outcome = await Promise.race([
+                  review(signal)
+                    .catch((): ApprovalReview => ({
+                      verdict: "",
+                      reasonCode: "",
+                      summary: "",
+                    }))
+                    .then((result) => ({ kind: "review" as const, result })),
+                  manualPromise,
+                  pending.answered.then((response) => ({
+                    kind: "answered" as const,
+                    response,
+                  })),
+                  pending.expired.then(() => ({ kind: "expired" as const })),
+                  aborted,
+                ]);
+                if (outcome.kind === "review") {
+                  const result = outcome.result;
+                  const decision = approvalReviewDecision(result);
+                  if (
+                    result.verdict !== "" &&
+                    decision.decided &&
+                    result.audit !== undefined
+                  ) {
+                    const approved = decision.approved;
+                    try {
+                      decisionRun.resolveDecision(
+                        requestId,
+                        DECISION_APPROVAL,
+                        approved ? "approve_once" : "deny_once",
+                        result.audit,
+                      );
+                    } catch {
+                      // A manual answer or timeout won first-response-wins.
+                    }
+                    notifyReview(approved ? "approved" : "denied", {
+                      reasonCode: result.reasonCode,
+                      summary: result.summary,
+                    });
+                    agent.handleApprovalResponse(requestId, approved);
+                    continue;
+                  }
+                  if (
+                    runtime.decisions?.wasTakenOverApprovalReview(requestId)
+                  ) {
+                    // Fall through to the manual approval wait.
+                  } else {
+                    notifyReview("denied", { reasonCode: "review_failed" });
+                    try {
+                      decisionRun.resolveDecision(
+                        requestId,
+                        DECISION_APPROVAL,
+                        "deny_once",
+                      );
+                    } catch {
+                      // First terminal transition wins.
+                    }
+                    agent.handleApprovalResponse(requestId, false);
+                    continue;
+                  }
+                } else if (outcome.kind === "manual") {
+                  // Fall through to the manual approval wait.
+                } else if (outcome.kind === "answered") {
+                  const approved = approvedFromResponse(outcome.response);
+                  agent.handleApprovalResponse(requestId, approved);
+                  self.#recordDecisionAnswer(
+                    decisionRun,
+                    requestId,
+                    DECISION_APPROVAL,
+                    approved ? "allow-once" : "reject-once",
+                  );
+                  notifyReview(approved ? "approved" : "denied", {
+                    reasonCode: "manual",
+                  });
+                  continue;
+                } else if (outcome.kind === "expired") {
+                  decisionRun.timeoutDecision(
+                    requestId,
+                    DECISION_APPROVAL,
+                    DECISION_TIMEOUT_REASON,
+                  );
+                  agent.handleApprovalResponse(requestId, false);
+                  continue;
+                } else {
+                  decisionRun.cancelDecision(
+                    requestId,
+                    DECISION_APPROVAL,
+                    "run cancelled",
+                  );
+                  agent.handleApprovalResponse(requestId, false);
+                  continue;
+                }
+              }
+              pending.takeOverReview = undefined;
+              if (reverseRequest === undefined) {
+                try {
+                  decisionRun.resolveDecision(
+                    requestId,
+                    DECISION_APPROVAL,
+                    "deny_once",
+                  );
+                } catch {
+                  // First terminal transition wins.
+                }
+                agent.handleApprovalResponse(requestId, false);
+                continue;
+              }
+              const manualOutcome = await Promise.race([
+                reverseRequest(
+                  requestId,
+                  CORE_RUNTIME_METHODS.approvalRequest,
+                  payload,
+                ).then((response) => ({ kind: "value" as const, response })),
+                pending.answered.then((response) => ({
+                  kind: "answered" as const,
+                  response,
+                })),
+                pending.expired.then(() => ({ kind: "expired" as const })),
+                aborted,
+              ]);
+              if (manualOutcome.kind === "expired") {
+                decisionRun.timeoutDecision(
+                  requestId,
+                  DECISION_APPROVAL,
+                  DECISION_TIMEOUT_REASON,
+                );
+                agent.handleApprovalResponse(requestId, false);
+                continue;
+              }
+              if (manualOutcome.kind === "aborted") {
+                decisionRun.cancelDecision(
+                  requestId,
+                  DECISION_APPROVAL,
+                  "run cancelled",
+                );
+                agent.handleApprovalResponse(requestId, false);
+                continue;
+              }
+              const response = manualOutcome.response;
+              if ("error" in response) {
+                throw new Error(
+                  response.error === undefined
+                    ? "Core reverse request failed"
+                    : JSON.stringify(response.error),
+                );
+              }
+              const approved = approvedFromResponse(response);
               agent.handleApprovalResponse(requestId, approved);
               self.#recordDecisionAnswer(
                 decisionRun,
                 requestId,
-                kind,
+                DECISION_APPROVAL,
                 approved ? "allow-once" : "reject-once",
               );
-            } else {
-              const answer =
-                typeof result === "string"
-                  ? result
-                  : typeof result === "object" &&
-                      result !== null &&
-                      typeof (result as Record<string, unknown>).answer ===
-                        "string"
-                    ? (result as Record<string, string>).answer
-                    : "";
-              agent.handleQuestionResponse(requestId, answer);
-              self.#recordDecisionAnswer(decisionRun, requestId, kind, answer);
+              if (aiReview) {
+                notifyReview(approved ? "approved" : "denied", {
+                  reasonCode: "manual",
+                });
+              }
+              continue;
+            } finally {
+              stopDeadline();
+              if (abortListener !== undefined) {
+                signal.removeEventListener("abort", abortListener);
+              }
+              pending.takeOverReview = undefined;
+              pending.close();
+              self.#pendingDecisions.delete(requestId);
             }
-            continue;
           }
           const shared = fromAgentEvent(event);
           const payload: Record<string, unknown> = {
@@ -5152,6 +5482,43 @@ class ProductionCoreSessionRuntime implements CoreSessionRuntime {
     await pending.finished;
   }
 
+  /** Takes over one in-flight background AI approval review. */
+  async takeOverApprovalReview(input: {
+    sessionId: string;
+    requestId: string;
+  }): Promise<void> {
+    await Promise.resolve();
+    if (input.sessionId !== "" && input.sessionId !== this.sessionId) {
+      throw new Error(`decision is not pending: ${input.requestId}`);
+    }
+    const pending = this.#pendingDecisions.get(input.requestId);
+    if (pending === undefined || pending.kind !== CORE_DECISION_APPROVAL) {
+      throw new Error(`decision is not pending: ${input.requestId}`);
+    }
+    if (pending.takeOverReview === undefined || !pending.takeOverReview()) {
+      throw new Error(
+        `approval review is no longer active: ${input.requestId}`,
+      );
+    }
+  }
+
+  /** Broadcasts one live AI approval review state to connected front ends. */
+  #notifyApprovalReview(
+    sessionId: string,
+    runId: string,
+    params: Record<string, unknown>,
+  ): void {
+    try {
+      this.#notify?.(CORE_APPROVAL_REVIEW_NOTIFICATION, {
+        sessionId,
+        runId,
+        ...params,
+      });
+    } catch {
+      // A dropped event socket must never fail the run's approval handling.
+    }
+  }
+
   /** Answers one pending question; the answer is delivered verbatim. */
   async resolveQuestion(input: {
     sessionId: string;
@@ -5372,6 +5739,7 @@ export async function createCoreRuntimeHost(
       questionPolicy: view.questionPolicy,
       settings: options.settings,
       reverseRequest: options.reverseRequest,
+      ...(options.notify === undefined ? {} : { notify: options.notify }),
     });
     // The runtime projects its persisted identity (work directory and
     // persisted mode) so one canonical binding reaches the session view.
@@ -5508,7 +5876,15 @@ export async function createCoreRuntimeHost(
     async openSession(input) {
       await Promise.resolve();
       const existing = sessions.get(input.sessionId);
-      if (existing !== undefined) return cloneSession(existing.view);
+      if (existing !== undefined) {
+        const requestedSource = (input.source ?? "").trim();
+        if (requestedSource !== "") {
+          existing.runtime.rebindSource?.(requestedSource);
+          existing.view.source = requestedSource;
+          existing.view.updatedAt = now();
+        }
+        return cloneSession(existing.view);
+      }
       const record = createRecord(
         {
           workDir: input.workDir ?? options.workDir,
@@ -5540,6 +5916,14 @@ export async function createCoreRuntimeHost(
     async resolveApproval(input) {
       const record = requireSession(input.sessionId);
       await record.runtime.resolveApproval(input);
+    },
+    async takeOverApprovalReview(input) {
+      const record = requireSession(input.sessionId);
+      const takeOver = record.runtime.takeOverApprovalReview;
+      if (takeOver === undefined) {
+        throw new Error("approval review take-over is unavailable");
+      }
+      await takeOver.call(record.runtime, input);
     },
 
     async resolveQuestion(input) {
@@ -5793,7 +6177,12 @@ export async function createCoreRuntimeHost(
         record.view.providerName = input.providerName;
       }
       if (input.modelID !== undefined) record.view.modelID = input.modelID;
-      if (input.mode !== undefined) record.view.mode = input.mode;
+      if (input.mode !== undefined) {
+        record.view.mode =
+          record.runtime.setMode === undefined
+            ? input.mode
+            : await record.runtime.setMode(input.mode);
+      }
       if (input.thinkingLevel !== undefined) {
         record.view.thinkingLevel = input.thinkingLevel;
       }

@@ -157,6 +157,9 @@ export function messageToPublic(m: InternalMessage): PublicMessage {
   if (m.contents !== undefined) {
     msg.contents = m.contents.map(contentBlockToPublic);
   }
+  if (m.planVersion !== undefined) msg.planVersion = m.planVersion;
+  if (m.planPolicy !== undefined) msg.planPolicy = m.planPolicy;
+  if (m.planMode !== undefined) msg.planMode = m.planMode;
   return msg;
 }
 
@@ -187,6 +190,9 @@ export function messageFromPublic(m: PublicMessage): InternalMessage {
   if (m.contents !== undefined) {
     msg.contents = m.contents.map(contentBlockFromPublic);
   }
+  if (m.planVersion !== undefined) msg.planVersion = m.planVersion;
+  if (m.planPolicy !== undefined) msg.planPolicy = m.planPolicy;
+  if (m.planMode !== undefined) msg.planMode = m.planMode;
   return msg;
 }
 

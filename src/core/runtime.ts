@@ -421,6 +421,11 @@ export interface CoreSessionRuntime {
     requestId: string;
     approved: boolean;
   }): Promise<void>;
+  /** Takes over one in-flight background AI approval review. */
+  takeOverApprovalReview?(input: {
+    sessionId: string;
+    requestId: string;
+  }): Promise<void>;
   /** Answers one pending question on behalf of a client without the live socket. */
   resolveQuestion(input: {
     sessionId: string;
@@ -452,6 +457,15 @@ export interface CoreSessionRuntime {
   expertState?(): Promise<CoreExpertStateView>;
   /** Binds or unbinds the session expert (empty id unbinds). */
   setExpert?(expertId: string): Promise<void>;
+  /** Takes over one in-flight background AI approval review. */
+  takeOverApprovalReview?(input: {
+    sessionId: string;
+    requestId: string;
+  }): Promise<void>;
+  /** Rebinds the requested entry source of an already-resident session. */
+  rebindSource?(source: string): void;
+  /** Resolves, validates, persists, and applies one session mode change. */
+  setMode?(mode: string): Promise<string>;
   /** Projects the managed agent registry (delegate/ESM sub-agents). */
   listAgents?(): Promise<CoreAgentView[]>;
   /** Destroys one managed agent and its children. */
@@ -529,6 +543,7 @@ export interface CoreRuntimeDependencies {
     questionPolicy?: string;
     settings: Settings;
     reverseRequest?: CoreReverseRequest;
+    notify?: (method: string, params?: CoreRpcParams) => void;
   }): CoreSessionRuntime;
   openSessionRuntime?(input: {
     sessionId: string;
@@ -543,6 +558,7 @@ export interface CoreRuntimeDependencies {
     questionPolicy?: string;
     settings: Settings;
     reverseRequest?: CoreReverseRequest;
+    notify?: (method: string, params?: CoreRpcParams) => void;
   }): CoreSessionRuntime;
   newId?: () => string;
   now?: () => Date;
@@ -605,6 +621,8 @@ export interface CoreRuntimeHostOptions {
   extension?: CoreExtensionHandler;
   eventSink?: (event: CoreRuntimeEvent) => void;
   reverseRequest?: CoreReverseRequest;
+  /** One-way push to connected front ends (for example AI review state). */
+  notify?: (method: string, params?: CoreRpcParams) => void;
   /**
    * Reports a failed orphan-recovery sweep. Convergence is retried on the next
    * tick, so a report is diagnostic only and never fails startup.
@@ -667,6 +685,11 @@ export interface CoreRuntimeHost {
     sessionId: string;
     requestId: string;
     approved: boolean;
+  }): Promise<void>;
+  /** Takes over one in-flight background AI approval review for manual answer. */
+  takeOverApprovalReview?(input: {
+    sessionId: string;
+    requestId: string;
   }): Promise<void>;
   /** Answers one pending question; the answer is delivered verbatim. */
   resolveQuestion(input: {

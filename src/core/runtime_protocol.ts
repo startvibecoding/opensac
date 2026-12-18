@@ -52,6 +52,7 @@ export const CORE_RUNTIME_METHODS = {
   decisionList: "decision.list",
   approvalRequest: "approval.request",
   approvalResolve: "approval.resolve",
+  approvalReviewTakeover: "approval.review.takeover",
   questionRequest: "question.request",
   questionResolve: "question.resolve",
   doctor: "doctor",
@@ -63,6 +64,9 @@ export const CORE_RUNTIME_METHODS = {
 
 export type CoreRuntimeMethod =
   (typeof CORE_RUNTIME_METHODS)[keyof typeof CORE_RUNTIME_METHODS];
+
+/** Live push state for one background AI approval review. */
+export const CORE_APPROVAL_REVIEW_NOTIFICATION = "approval.review";
 
 const ACP_ONLY_KEYS = new Set([
   "sessionUpdate",
@@ -441,6 +445,18 @@ export function parseApprovalResolveParams(
   if (sessionId === undefined || requestId === undefined) return undefined;
   if (typeof approved !== "boolean") return undefined;
   return { sessionId, requestId, approved };
+}
+
+/** Parses one manual take-over of an in-flight approval review. */
+export function parseApprovalReviewTakeoverParams(
+  params: CoreRpcParams | undefined,
+): { sessionId: string; requestId: string } | undefined {
+  const object = runtimeParamsObject(params);
+  if (object === undefined) return undefined;
+  const sessionId = requiredString(object, "sessionId");
+  const requestId = requiredString(object, "requestId");
+  if (sessionId === undefined || requestId === undefined) return undefined;
+  return { sessionId, requestId };
 }
 
 /** Parses one question answer (client-driven resolution of a pending decision). */

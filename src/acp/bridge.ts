@@ -1,4 +1,9 @@
-import { coreError, coreResult, type CoreRpcId } from "../core/protocol.ts";
+import {
+  coreError,
+  coreResult,
+  type CoreRpcId,
+  type CoreRpcNotification,
+} from "../core/protocol.ts";
 import { type CoreRuntimeEvent } from "../core/runtime.ts";
 import {
   type ACPBridgeContext,
@@ -6,6 +11,7 @@ import {
   type CoreServerRequest,
   mapACPRequestToCore,
   mapCoreEventToACP,
+  mapCoreNotificationToACP,
   mapCoreResponseToACP,
   mapCoreReverseRequestToACP,
 } from "./bridge_protocol.ts";
@@ -30,6 +36,7 @@ export class ACPBridge {
   #connected = true;
   #writeQueue: Promise<void> = Promise.resolve();
   #stopEvents: (() => void) | undefined;
+  #stopNotifications: (() => void) | undefined;
   #stopReverse: (() => void) | undefined;
 
   constructor(options: ACPBridgeOptions) {
@@ -39,6 +46,9 @@ export class ACPBridge {
     this.#writeLine = options.write;
     this.#stopEvents = this.#client.onEvent((event) =>
       this.#forwardEvent(event),
+    );
+    this.#stopNotifications = this.#client.onNotification?.((notification) =>
+      this.#forwardNotification(notification),
     );
     this.#stopReverse = this.#client.onReverseRequest((request) =>
       this.#forwardReverseRequest(request),
@@ -76,8 +86,18 @@ export class ACPBridge {
               agentCapabilities: {
                 loadSession: true,
                 promptCapabilities: { image: true, audio: false },
+                _meta: {
+                  "opensac.dev": {
+                    features: ["approvalReview", "approvalTakeover"],
+                  },
+                },
               },
               authMethods: [],
+              _meta: {
+                "opensac.dev": {
+                  features: ["approvalReview", "approvalTakeover"],
+                },
+              },
             }),
             request,
           ),
@@ -111,8 +131,10 @@ export class ACPBridge {
     if (!this.#connected) return;
     this.#connected = false;
     this.#stopEvents?.();
+    this.#stopNotifications?.();
     this.#stopReverse?.();
     this.#stopEvents = undefined;
+    this.#stopNotifications = undefined;
     this.#stopReverse = undefined;
     await this.#writeQueue.catch(() => undefined);
     await this.#client.close();
@@ -150,6 +172,13 @@ export class ACPBridge {
   #forwardEvent(event: CoreRuntimeEvent): void {
     if (!this.#connected) return;
     void this.#write(mapCoreEventToACP(event));
+  }
+
+  #forwardNotification(notification: CoreRpcNotification): void {
+    if (!this.#connected) return;
+    const projected = mapCoreNotificationToACP(notification);
+    if (projected === undefined) return;
+    void this.#write(projected);
   }
 
   #forwardReverseRequest(request: CoreServerRequest): void {

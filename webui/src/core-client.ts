@@ -60,6 +60,21 @@ export interface CoreTicket {
  */
 export const CORE_APPROVAL_REQUEST_METHOD = "approval.request";
 export const CORE_QUESTION_REQUEST_METHOD = "question.request";
+/** One-way Core push for background AI approval review state. */
+export const CORE_APPROVAL_REVIEW_NOTIFICATION = "approval.review";
+
+/** One live background AI approval review state pushed by the Core. */
+export interface CoreApprovalReview {
+  requestId: string;
+  sessionId: string;
+  runId: string;
+  toolName: string;
+  args?: Record<string, unknown>;
+  state: string;
+  expiresAt?: string;
+  reasonCode?: string;
+  summary?: string;
+}
 
 /** One pending decision as the Core projects it. */
 export interface CoreDecision {
@@ -309,7 +324,8 @@ interface RunEventNotification {
 /** Anything the event socket can deliver: a run frame or a decision request. */
 export type SocketMessage =
   | { kind: "frame"; frame: CoreRuntimeEventFrame }
-  | { kind: "decision_request"; request: CoreDecisionRequest };
+  | { kind: "decision_request"; request: CoreDecisionRequest }
+  | { kind: "approval_review"; review: CoreApprovalReview };
 
 /** Options for {@link CoreClient}. */
 export interface CoreClientOptions {
@@ -351,6 +367,9 @@ export class CoreClient {
   /** Reverse-request listeners; a parked run must never wait for one. */
   readonly #decisionListeners = new Set<
     (request: CoreDecisionRequest) => void
+  >();
+  readonly #approvalReviewListeners = new Set<
+    (review: CoreApprovalReview) => void
   >();
   #nextId = 1;
   /** The sockets this client opened, so an answer can be written back. */
@@ -759,6 +778,12 @@ export class CoreClient {
         }
         return;
       }
+      if (message.kind === "approval_review") {
+        for (const listener of [...this.#approvalReviewListeners]) {
+          listener(message.review);
+        }
+        return;
+      }
       if (message.frame.runId !== runId) return;
       listener(message.frame);
     });
@@ -821,6 +846,22 @@ export class CoreClient {
     return () => {
       this.#decisionListeners.delete(listener);
     };
+  }
+
+  /** Subscribes to Core background AI approval review state notifications. */
+  onApprovalReview(listener: (review: CoreApprovalReview) => void): () => void {
+    this.#approvalReviewListeners.add(listener);
+    return () => {
+      this.#approvalReviewListeners.delete(listener);
+    };
+  }
+
+  /** Takes over one in-flight background AI approval review for manual answer. */
+  async takeOverApprovalReview(
+    sessionId: string,
+    requestId: string,
+  ): Promise<void> {
+    await this.call("approval.review.takeover", { sessionId, requestId });
   }
 
   /** Lists the decisions of one run that are still waiting on a human. */
@@ -986,6 +1027,11 @@ export function parseSocketMessage(data: unknown): SocketMessage | undefined {
   if (method === "run.event") {
     return { kind: "frame", frame: params as CoreRuntimeEventFrame };
   }
+  if (method === CORE_APPROVAL_REVIEW_NOTIFICATION) {
+    const review = asApprovalReview(params);
+    if (review === undefined) return undefined;
+    return { kind: "approval_review", review };
+  }
   if (
     method === CORE_APPROVAL_REQUEST_METHOD ||
     method === CORE_QUESTION_REQUEST_METHOD
@@ -998,6 +1044,43 @@ export function parseSocketMessage(data: unknown): SocketMessage | undefined {
     };
   }
   return undefined;
+}
+
+/** Projects one approval-review notification body, tolerating malformed ones. */
+function asApprovalReview(params: object): CoreApprovalReview | undefined {
+  const record = params as Record<string, unknown>;
+  const requestId =
+    typeof record["requestId"] === "string"
+      ? record["requestId"]
+      : typeof record["approvalId"] === "string"
+        ? record["approvalId"]
+        : "";
+  const state = typeof record["state"] === "string" ? record["state"] : "";
+  if (requestId === "" || state === "") return undefined;
+  const args =
+    record["args"] !== null &&
+    typeof record["args"] === "object" &&
+    !Array.isArray(record["args"])
+      ? (record["args"] as Record<string, unknown>)
+      : undefined;
+  return {
+    requestId,
+    sessionId:
+      typeof record["sessionId"] === "string" ? record["sessionId"] : "",
+    runId: typeof record["runId"] === "string" ? record["runId"] : "",
+    toolName: typeof record["toolName"] === "string" ? record["toolName"] : "",
+    ...(args === undefined ? {} : { args }),
+    state,
+    ...(typeof record["expiresAt"] === "string" && record["expiresAt"] !== ""
+      ? { expiresAt: record["expiresAt"] }
+      : {}),
+    ...(typeof record["reasonCode"] === "string"
+      ? { reasonCode: record["reasonCode"] }
+      : {}),
+    ...(typeof record["summary"] === "string"
+      ? { summary: record["summary"] }
+      : {}),
+  };
 }
 
 /** Projects one reverse-request body as a decision, tolerating malformed ones. */

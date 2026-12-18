@@ -6,6 +6,7 @@ import {
 import {
   coreError,
   coreResult,
+  type CoreRpcNotification,
   type CoreRpcRequest,
   type CoreRpcResponse,
 } from "../core/protocol.ts";
@@ -18,6 +19,9 @@ export interface BridgeCoreClient {
   subscribe(sessionId: string, runId: string, cursor?: number): Promise<void>;
   replay(sessionId: string, runId: string, cursor?: number): Promise<unknown>;
   onEvent(listener: (event: CoreRuntimeEvent) => void): () => void;
+  onNotification?(
+    listener: (notification: CoreRpcNotification) => void,
+  ): () => void;
   onReverseRequest(listener: (request: CoreServerRequest) => void): () => void;
   respondToReverseRequest(response: CoreRpcResponse): void;
   close(): Promise<void>;
@@ -35,6 +39,9 @@ export class ACPBridgeClient implements BridgeCoreClient {
   #stopEvents: (() => void) | undefined;
   #stopReverse: (() => void) | undefined;
   #eventListeners = new Set<(event: CoreRuntimeEvent) => void>();
+  #notificationListeners = new Set<
+    (notification: CoreRpcNotification) => void
+  >();
   #reverseListeners = new Set<(request: CoreServerRequest) => void>();
   #subscriptions = new Map<
     string,
@@ -52,9 +59,13 @@ export class ACPBridgeClient implements BridgeCoreClient {
     const events = await this.#core.connectEvents();
     this.#events = events;
     this.#stopEvents = events.onNotification((notification) => {
-      if (notification.method !== "run.event") return;
-      const event = notification.params as unknown as CoreRuntimeEvent;
-      for (const listener of this.#eventListeners) listener(event);
+      if (notification.method === "run.event") {
+        const event = notification.params as unknown as CoreRuntimeEvent;
+        for (const listener of this.#eventListeners) listener(event);
+        return;
+      }
+      for (const listener of this.#notificationListeners)
+        listener(notification);
     });
     this.#stopReverse = events.onRequest((request) => {
       for (const listener of this.#reverseListeners) listener(request);
@@ -95,6 +106,13 @@ export class ACPBridgeClient implements BridgeCoreClient {
     return () => this.#eventListeners.delete(listener);
   }
 
+  onNotification(
+    listener: (notification: CoreRpcNotification) => void,
+  ): () => void {
+    this.#notificationListeners.add(listener);
+    return () => this.#notificationListeners.delete(listener);
+  }
+
   onReverseRequest(listener: (request: CoreServerRequest) => void): () => void {
     this.#reverseListeners.add(listener);
     return () => this.#reverseListeners.delete(listener);
@@ -130,6 +148,7 @@ export class ACPBridgeClient implements BridgeCoreClient {
     this.#events = undefined;
     await this.#core.close();
     this.#eventListeners.clear();
+    this.#notificationListeners.clear();
     this.#reverseListeners.clear();
     this.#subscriptions.clear();
   }

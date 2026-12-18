@@ -104,6 +104,34 @@ test("ACPBridgeClient connects, subscribes, replays, and closes only the client"
   assertEquals(core.closed, 1);
 });
 
+test("ACPBridgeClient forwards non-run Core notifications", async () => {
+  const core = new FakeCoreClient();
+  const bridge = new ACPBridgeClient({ core: core as unknown as CoreClient });
+  await bridge.connect();
+  const seen: unknown[] = [];
+  bridge.onNotification((notification) => seen.push(notification));
+  core.eventConnection.notificationListener?.({
+    jsonrpc: "2.0",
+    method: "approval.review",
+    params: {
+      sessionId: "session-1",
+      requestId: "approval-1",
+      state: "reviewing",
+    },
+  });
+  assertEquals(seen.length, 1);
+  assertEquals(seen[0], {
+    jsonrpc: "2.0",
+    method: "approval.review",
+    params: {
+      sessionId: "session-1",
+      requestId: "approval-1",
+      state: "reviewing",
+    },
+  });
+  await bridge.close();
+});
+
 test("ACPBridgeClient correlates and responds to Core reverse requests", async () => {
   const core = new FakeCoreClient();
   const bridge = new ACPBridgeClient({ core: core as unknown as CoreClient });

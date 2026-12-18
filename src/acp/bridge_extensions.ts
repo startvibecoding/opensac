@@ -22,6 +22,8 @@ export function mapACPExtensionToCore(
       return requestCore(id, "project.list", params);
     case "opensac/doctor":
       return requestCore(id, "doctor", params);
+    case "opensac/approval/takeover":
+      return requestCore(id, "approval.review.takeover", params);
     case "opensac/session/listAll":
       return requestCore(id, "session.list", params);
     case "permission/request":

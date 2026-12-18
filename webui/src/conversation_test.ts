@@ -38,6 +38,7 @@ import {
 import { ConversationStore, type ConversationTransport } from "./store.ts";
 import type { DurableTurn } from "./transcript.ts";
 import type {
+  CoreApprovalReview,
   CoreDecision,
   CoreDecisionRequest,
   CorePreparedInput,
@@ -990,6 +991,8 @@ class DecisionTransport extends FakeTransport {
   requestListener: ((request: CoreDecisionRequest) => void) | undefined;
   responded: Array<{ id: string | number; result: unknown }> = [];
   resolved: string[] = [];
+  reviewListener: ((review: CoreApprovalReview) => void) | undefined;
+  takeOvers: string[] = [];
   /** When false, no socket can take the answer and the Core path must run. */
   deliverOverSocket = true;
   decisions: CoreDecision[] = [];
@@ -1031,11 +1034,74 @@ class DecisionTransport extends FakeTransport {
     };
   }
 
+  override onApprovalReview(
+    listener: (review: CoreApprovalReview) => void,
+  ): () => void {
+    this.reviewListener = listener;
+    return () => {
+      this.reviewListener = undefined;
+    };
+  }
+
+  override async takeOverApprovalReview(
+    _sessionId: string,
+    requestId: string,
+  ): Promise<void> {
+    this.takeOvers.push(requestId);
+  }
+
+  /** Issues one background review state notification. */
+  review(review: CoreApprovalReview): void {
+    this.reviewListener?.(review);
+  }
+
   /** Issues one reverse request, exactly like the Core would. */
   request(request: CoreDecisionRequest): void {
     this.requestListener?.(request);
   }
 }
+
+test("background AI review state is projected and can be taken over", async () => {
+  const transport = new DecisionTransport();
+  const store = new ConversationStore({ transport, workDir: "/work" });
+  await store.open();
+  await store.send("change files");
+  transport.review({
+    requestId: "approval-review-1",
+    sessionId: "session-1",
+    runId: "run-real",
+    toolName: "bash",
+    args: { command: "rm -rf build" },
+    state: "reviewing",
+  });
+  assertEquals(store.getState().approvalReviews.length, 1);
+  assertEquals(
+    store.getState().approvalReviews[0].requestId,
+    "approval-review-1",
+  );
+  assertEquals(store.getState().decisions, []);
+  await store.takeOverApprovalReview("approval-review-1");
+  assertEquals(transport.takeOvers, ["approval-review-1"]);
+  assertEquals(store.getState().approvalReviews, []);
+  // A resolved review notification also clears the indicator.
+  transport.review({
+    requestId: "approval-review-2",
+    sessionId: "session-1",
+    runId: "run-real",
+    toolName: "write",
+    state: "reviewing",
+  });
+  assertEquals(store.getState().approvalReviews.length, 1);
+  transport.review({
+    requestId: "approval-review-2",
+    sessionId: "session-1",
+    runId: "run-real",
+    toolName: "write",
+    state: "approved",
+  });
+  assertEquals(store.getState().approvalReviews, []);
+  store.dispose();
+});
 
 test("the Runtime's deadline reaches the front end on both paths", async () => {
   const expiresAt = new Date(Date.now() + 60_000).toISOString();

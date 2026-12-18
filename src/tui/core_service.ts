@@ -13,6 +13,7 @@ import {
 } from "../core/runtime.ts";
 import { type Settings } from "../config/settings.ts";
 import { CORE_RUNTIME_METHODS } from "../core/runtime_protocol.ts";
+import { CORE_APPROVAL_REVIEW_NOTIFICATION } from "../core/runtime_protocol.ts";
 import {
   coreResult,
   type CoreRpcId,
@@ -27,6 +28,7 @@ import {
   type TUIAttachmentInput,
   type TUIAttachmentView,
   type TUICancelInput,
+  type TUIApprovalReviewEvent,
   type TUICapabilityView,
   type TUICompactAccepted,
   type TUICoreConnectionState,
@@ -134,6 +136,7 @@ export function createCoreClientTUIService(
   const workDirParams = (): Record<string, unknown> =>
     workDir === "" ? {} : { workDir };
   const decisionListeners = new Set<(request: TUIDecisionRequest) => void>();
+  const reviewListeners = new Set<(event: TUIApprovalReviewEvent) => void>();
   const connectionListeners = new Set<
     (state: TUICoreConnectionState) => void
   >();
@@ -231,13 +234,16 @@ export function createCoreClientTUIService(
       lastReconnectRequestAt = Number.NEGATIVE_INFINITY;
       publishConnection("connected");
       const handleDrop = (): void => {
+        stopRequest();
+        stopNotification();
+        stopClose();
         if (generation !== decisionBridgeGeneration) return;
         decisionBridge = undefined;
         pendingDecisions.clear();
         publishConnection("reconnecting");
         armDecisionBridgeRedial(generation, REDIAL_BASE_MS);
       };
-      connection.onRequest((request) => {
+      const stopRequest = connection.onRequest((request) => {
         const projected = projectDecisionRequest(request);
         if (projected === undefined) return;
         if (pendingDecisions.has(projected.requestId)) return;
@@ -247,12 +253,18 @@ export function createCoreClientTUIService(
         });
         for (const listener of [...decisionListeners]) listener(projected);
       });
+      const stopNotification = connection.onNotification((notification) => {
+        if (notification.method !== CORE_APPROVAL_REVIEW_NOTIFICATION) return;
+        const event = projectApprovalReviewNotification(notification.params);
+        if (event === undefined) return;
+        for (const listener of [...reviewListeners]) listener(event);
+      });
       // A restarted Core drops this socket. Drop the pending decisions it can
       // no longer answer — their ids die with that process — and report the
       // outage. Unlike a lazy redial on the next prompt, the bridge dials the
       // replacement itself: a run admitted right after the restart must find
       // this listener already attached, or its approval hangs forever.
-      connection.onClose(handleDrop);
+      const stopClose = connection.onClose(handleDrop);
       // A connection that died before the close listener was attached must
       // still trigger the redial instead of caching a dead bridge.
       if (connection.connected === false) handleDrop();
@@ -936,6 +948,24 @@ export function createCoreClientTUIService(
       return () => decisionListeners.delete(listener);
     },
 
+    onApprovalReview(
+      listener: (event: TUIApprovalReviewEvent) => void,
+    ): () => void {
+      reviewListeners.add(listener);
+      void ensureDecisionBridge().catch(() => undefined);
+      return () => reviewListeners.delete(listener);
+    },
+
+    async takeOverApprovalReview(input: {
+      sessionId: string;
+      requestId: string;
+    }): Promise<void> {
+      await client.call(CORE_RUNTIME_METHODS.approvalReviewTakeover, {
+        sessionId: input.sessionId,
+        requestId: input.requestId,
+      });
+    },
+
     onConnectionState(
       listener: (state: TUICoreConnectionState) => void,
     ): () => void {
@@ -1027,6 +1057,36 @@ function projectDecisionRequest(
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function projectApprovalReviewNotification(
+  params: unknown,
+): TUIApprovalReviewEvent | undefined {
+  if (!isRecord(params)) return undefined;
+  const requestId =
+    typeof params.requestId === "string"
+      ? params.requestId
+      : typeof params.approvalId === "string"
+        ? params.approvalId
+        : "";
+  const state = typeof params.state === "string" ? params.state : "";
+  if (requestId === "" || state === "") return undefined;
+  const args = isRecord(params.args) ? params.args : undefined;
+  return {
+    requestId,
+    sessionId: typeof params.sessionId === "string" ? params.sessionId : "",
+    runId: typeof params.runId === "string" ? params.runId : "",
+    toolName: typeof params.toolName === "string" ? params.toolName : "",
+    ...(args === undefined ? {} : { args }),
+    ...(typeof params.expiresAt === "string" && params.expiresAt !== ""
+      ? { expiresAt: params.expiresAt }
+      : {}),
+    state,
+    ...(typeof params.reasonCode === "string"
+      ? { reasonCode: params.reasonCode }
+      : {}),
+    ...(typeof params.summary === "string" ? { summary: params.summary } : {}),
+  };
 }
 
 /**

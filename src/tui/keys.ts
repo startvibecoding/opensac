@@ -35,6 +35,7 @@ export type KeyName =
   | "pagedown"
   | "tab"
   | "shift+tab"
+  | "f2"
   | "escape"
   | "space"
   | `ctrl+${string}`
@@ -208,6 +209,8 @@ function parseEscape(
         return { event: key("right"), next };
       case "D":
         return { event: key("left"), next };
+      case "Q":
+        return { event: key("f2"), next };
       case "H":
         return { event: key("home"), next };
       case "F":
@@ -259,7 +262,7 @@ function parseEscape(
     case "Z":
       return { event: key("shift+tab"), next };
     case "~": {
-      switch (params) {
+      switch (params.split(";")[0]) {
         case "1":
         case "7":
           return { event: key("home"), next };
@@ -274,6 +277,8 @@ function parseEscape(
           return { event: key("pageup"), next };
         case "6":
           return { event: key("pagedown"), next };
+        case "12":
+          return { event: key("f2"), next };
       }
       return { event: key("escape"), next };
     }

@@ -336,6 +336,19 @@ export interface TUIDecisionAnswer {
   answer?: string;
 }
 
+/** One live background AI approval review state pushed by the Core. */
+export interface TUIApprovalReviewEvent {
+  requestId: string;
+  sessionId: string;
+  runId: string;
+  toolName: string;
+  args?: Record<string, unknown>;
+  expiresAt?: string;
+  state: string;
+  reasonCode?: string;
+  summary?: string;
+}
+
 /** The stable unknown-decision error produced by every adapter. */
 export function decisionNotFoundError(requestId: string): TUIServiceError {
   return new TUIServiceError(`TUI decision not found: ${requestId}`);
@@ -512,6 +525,15 @@ export interface TUIService {
   onDecisionRequest(
     listener: (request: TUIDecisionRequest) => void,
   ): () => void;
+  /** Subscribes to background AI approval review state notifications. */
+  onApprovalReview?(
+    listener: (event: TUIApprovalReviewEvent) => void,
+  ): () => void;
+  /** Takes over one in-flight background AI approval review for manual answer. */
+  takeOverApprovalReview?(input: {
+    sessionId: string;
+    requestId: string;
+  }): Promise<void>;
   /**
    * Subscribes to the shared Core connection state so a front end can tell the
    * user that the Core is restarting. The current state is delivered on
@@ -550,6 +572,10 @@ export interface FakeTUIService extends TUIService {
     context?: string;
     expiresAt?: string;
   }): TUIDecisionRequest;
+  /** Test-only: records each manual approval-review take-over request. */
+  approvalReviewTakeovers: Array<{ sessionId: string; requestId: string }>;
+  /** Test-only: publishes one background AI approval review state. */
+  emitApprovalReview(event: TUIApprovalReviewEvent): void;
   /** Test-only: registers one managed agent in the fake registry. */
   addAgent(input: {
     sessionId: string;
@@ -631,6 +657,13 @@ export function createFakeTUIService(
   const runs = new Map<string, FakeRun>();
   const decisions = new Map<string, TUIDecisionRequest>();
   const decisionListeners = new Set<(request: TUIDecisionRequest) => void>();
+  const approvalReviewListeners = new Set<
+    (event: TUIApprovalReviewEvent) => void
+  >();
+  const approvalReviewTakeovers: Array<{
+    sessionId: string;
+    requestId: string;
+  }> = [];
   const connectionListeners = new Set<
     (state: TUICoreConnectionState) => void
   >();
@@ -1620,6 +1653,28 @@ export function createFakeTUIService(
       return () => decisionListeners.delete(listener);
     },
 
+    onApprovalReview(
+      listener: (event: TUIApprovalReviewEvent) => void,
+    ): () => void {
+      approvalReviewListeners.add(listener);
+      return () => approvalReviewListeners.delete(listener);
+    },
+
+    takeOverApprovalReview(input: {
+      sessionId: string;
+      requestId: string;
+    }): Promise<void> {
+      approvalReviewTakeovers.push({
+        sessionId: input.sessionId,
+        requestId: input.requestId,
+      });
+      return Promise.resolve();
+    },
+
+    emitApprovalReview(event: TUIApprovalReviewEvent): void {
+      for (const listener of [...approvalReviewListeners]) listener(event);
+    },
+
     onConnectionState(
       listener: (state: TUICoreConnectionState) => void,
     ): () => void {
@@ -1701,6 +1756,7 @@ export function createFakeTUIService(
       connectionState = state;
       for (const listener of [...connectionListeners]) listener(state);
     },
+    approvalReviewTakeovers,
   };
 }
 

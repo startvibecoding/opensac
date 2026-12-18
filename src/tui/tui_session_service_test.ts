@@ -226,6 +226,131 @@ test("decision answers correlate to the originating Core request", async () => {
   await pending;
 });
 
+test("TUI submits /plan directives as prompts instead of slash commands", async () => {
+  const fake = createFakeTUIService();
+  const rec = recordingService(fake, { liveRunID: "run-live" });
+  const session = makeSession(rec.service);
+  await session.start();
+  const sessionId = session.currentSessionID();
+  const pending = session.handleSubmit("/plan inspect the repo");
+  await tick();
+  assertEquals(rec.prompts, [{ sessionId, text: "/plan inspect the repo" }]);
+  fake.emit(
+    sessionId,
+    "run-live",
+    "run_finished",
+    { status: "completed" },
+    true,
+  );
+  await pending;
+});
+
+test("TUI blocks OS-mode expert team binding and fork before calling Core", async () => {
+  const fake = createFakeTUIService();
+  let forks = 0;
+  let binds = 0;
+  const service: TUIService = {
+    ...fake,
+    listExperts() {
+      return Promise.resolve([
+        {
+          name: "team-expert",
+          displayName: { zh: "团队", en: "Team" },
+          expertType: "team",
+          source: "builtin",
+          invalid: false,
+          invalidReason: "",
+        },
+      ]);
+    },
+    forkSession(input) {
+      forks++;
+      return fake.forkSession(input);
+    },
+    setExpert(input) {
+      binds++;
+      return fake.setExpert(input);
+    },
+  };
+  const session = makeSession(service);
+  await session.start();
+  session.setMode("os");
+  const switched = await session.forkSwitchExpert("team-expert");
+  assertEquals(switched.error, true);
+  assertEquals((switched.message ?? "") !== "", true);
+  assertEquals(forks, 0);
+  const bound = await session.bindExpert("team-expert");
+  assertEquals(bound.error, true);
+  assertEquals(binds, 0);
+});
+
+test("background AI review stays non-modal and F2 take-over keeps the draft", async () => {
+  const fake = createFakeTUIService();
+  const rec = recordingService(fake, { liveRunID: "run-live" });
+  const session = makeSession(rec.service);
+  await session.start();
+  const sessionId = session.currentSessionID();
+
+  fake.emitApprovalReview({
+    requestId: "ap-review",
+    sessionId,
+    runId: "run-live",
+    toolName: "bash",
+    args: { command: "rm -rf build" },
+    state: "reviewing",
+  });
+  fake.emitApprovalReview({
+    requestId: "ap-other",
+    sessionId,
+    runId: "run-live",
+    toolName: "write",
+    state: "reviewing",
+  });
+  assertEquals(
+    session.controller.reviewingApprovals.map((entry) => entry.approvalID),
+    ["ap-review", "ap-other"],
+  );
+  assertEquals(session.controller.shownApproval, undefined);
+
+  // A terminal review state clears only that background entry, never a modal.
+  fake.emitApprovalReview({
+    requestId: "ap-other",
+    sessionId,
+    runId: "run-live",
+    toolName: "write",
+    state: "approved",
+  });
+  assertEquals(
+    session.controller.reviewingApprovals.map((entry) => entry.approvalID),
+    ["ap-review"],
+  );
+
+  session.input.insertText("draft stays here");
+  session.takeOverApprovalReview();
+  await tick();
+  assertEquals(fake.approvalReviewTakeovers, [
+    { sessionId, requestId: "ap-review" },
+  ]);
+  assertEquals(session.controller.reviewingApprovals, []);
+  assertEquals(session.input.value, "draft stays here");
+
+  // The Core now issues the ordinary manual decision request for the same id.
+  fake.requestDecision({
+    sessionId,
+    runId: "run-live",
+    requestId: "ap-review",
+    kind: "approval",
+    toolName: "bash",
+    args: { command: "rm -rf build" },
+  });
+  assertEquals(session.controller.shownApproval?.approvalID, "ap-review");
+  session.answerApproval(false);
+  await tick();
+  assertEquals(rec.answers, [
+    { requestId: "ap-review", kind: "approval", approved: false },
+  ]);
+});
+
 test("the Runtime's decision deadline reaches the approval panel", async () => {
   const fake = createFakeTUIService();
   const rec = recordingService(fake, { liveRunID: "run-live" });

@@ -197,6 +197,45 @@ test("a reverse request is parsed apart from a run frame", () => {
   );
 });
 
+test("an approval review notification parses as a review state", () => {
+  const message = parseSocketMessage(
+    JSON.stringify({
+      jsonrpc: "2.0",
+      method: "approval.review",
+      params: {
+        sessionId: "session-1",
+        runId: "run-1",
+        requestId: "approval-1",
+        toolName: "bash",
+        args: { command: "rm -rf build" },
+        state: "reviewing",
+        expiresAt: "2026-12-19T00:00:00.000Z",
+      },
+    }),
+  );
+  assertEquals(message?.kind, "approval_review");
+  if (message?.kind !== "approval_review") return;
+  assertEquals(message.review, {
+    requestId: "approval-1",
+    sessionId: "session-1",
+    runId: "run-1",
+    toolName: "bash",
+    args: { command: "rm -rf build" },
+    state: "reviewing",
+    expiresAt: "2026-12-19T00:00:00.000Z",
+  });
+  assertEquals(
+    parseNotification(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        method: "approval.review",
+        params: { requestId: "approval-1", state: "reviewing" },
+      }),
+    ),
+    undefined,
+  );
+});
+
 test("the decision RPC surface is projected onto the Core protocol", async () => {
   const calls: Array<{ method: string; params: unknown }> = [];
   const fetchImpl: typeof fetch = async (_input, init) => {

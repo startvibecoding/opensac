@@ -176,3 +176,29 @@ test("systemInit refuses to run while the agent is busy", async () => {
   assertEquals(result.error, true);
   assertStringIncludes(result.message ?? "", "agent is running");
 });
+
+test("systemInit rejects a read-only legacy plan session", async () => {
+  let submitted = 0;
+  const session = {
+    translator: new Translator("en"),
+    workDir: nodeRuntime.cwd(),
+    mode: "plan",
+    busy: false,
+    multiAgent: false,
+    providerName: "p",
+    modelID: "m",
+    currentSessionID: () => "s1",
+    controller: { addMessage: () => {} },
+    input: { insertText: () => {} },
+    setMode: () => {},
+    submitPrompt: () => {
+      submitted++;
+      return Promise.resolve();
+    },
+  } as unknown as TuiSessionLike;
+  const commands = new TuiSessionCommands(session);
+  const result = await commands.systemInit("/systeminit");
+  assertEquals(result.error, true);
+  assertStringIncludes(result.message ?? "", "read-only");
+  assertEquals(submitted, 0);
+});

@@ -14,6 +14,7 @@ import {
   EVENT_TOOL_APPROVAL_REQUEST,
 } from "../agentruntime/events.ts";
 import {
+  type TUIApprovalReviewEvent,
   type TUICoreConnectionState,
   type TUIDecisionAnswer,
   type TUIDecisionRequest,
@@ -23,7 +24,7 @@ import {
   type TUISettingsView,
   type TUITranscriptMessage,
 } from "./service.ts";
-import { SOURCE_TUI } from "../agentruntime/source.ts";
+import { isPlanningRequest, SOURCE_TUI } from "../agentruntime/source.ts";
 import {
   isDecisionNotFound,
   isSessionNotFound,
@@ -189,6 +190,8 @@ export class TUISession implements CommandHost {
   #activeRunID = "";
   /** Unsubscribe hook for Core-requested human decisions. */
   #stopDecisions: (() => void) | undefined;
+  /** Unsubscribe hook for background AI approval review state. */
+  #stopApprovalReviews: (() => void) | undefined;
   /** Unsubscribe hook for shared Core connection transitions. */
   #stopConnectionState: (() => void) | undefined;
   /** Pending timer that clears the confirmed-reconnect notice. */
@@ -341,6 +344,9 @@ export class TUISession implements CommandHost {
     await this.#openInitialSession();
     this.#stopDecisions = this.#service.onDecisionRequest((request) =>
       this.#handleDecisionRequest(request),
+    );
+    this.#stopApprovalReviews = this.#service.onApprovalReview?.((event) =>
+      this.#handleApprovalReview(event),
     );
     // A Core restart is invisible from here until the shared connection says
     // so, so tell the user instead of letting the next prompt look frozen.
@@ -584,7 +590,7 @@ export class TUISession implements CommandHost {
    * Mirrors the current policy binding into the Core-owned session config so
    * service-run prompts use the same provider/model/mode/thinking values.
    */
-  #syncSessionConfig(): void {
+  #syncSessionConfig(rollback?: { next: string; previous: string }): void {
     const sessionId = this.#sessionView?.sessionId;
     if (sessionId === undefined) return;
     void this.#service
@@ -600,6 +606,9 @@ export class TUISession implements CommandHost {
         this.#sessionView = view;
       })
       .catch((error) => {
+        if (rollback !== undefined && this.#mode === rollback.next) {
+          this.#mode = rollback.previous;
+        }
         this.controller.addMessage(errorMessage(error), "error");
       });
   }
@@ -641,8 +650,9 @@ export class TUISession implements CommandHost {
   }
 
   setMode(mode: string): void {
+    const previous = this.#mode;
     this.#mode = mode;
-    this.#syncSessionConfig();
+    this.#syncSessionConfig({ next: mode, previous });
   }
 
   async setModel(modelID: string): Promise<CommandResult> {
@@ -1560,7 +1570,7 @@ export class TUISession implements CommandHost {
 
   /** Dispatches one submitted line: commands locally, else a prompt run. */
   async handleSubmit(text: string): Promise<void> {
-    if (isCommandInput(text)) {
+    if (isCommandInput(text) && !isPlanningRequest(text)) {
       try {
         const result = await dispatchCommand(text, this);
         if (result.message !== undefined && result.message !== "") {
@@ -1709,6 +1719,8 @@ export class TUISession implements CommandHost {
     this.#closed = true;
     this.#stopDecisions?.();
     this.#stopDecisions = undefined;
+    this.#stopApprovalReviews?.();
+    this.#stopApprovalReviews = undefined;
     this.#stopConnectionState?.();
     this.#stopConnectionState = undefined;
     this.#clearConnectionNotice();
@@ -2002,6 +2014,42 @@ export class TUISession implements CommandHost {
     });
   }
 
+  /** Projects one Core background AI approval review state into the view. */
+  #handleApprovalReview(event: TUIApprovalReviewEvent): void {
+    if (
+      event.sessionId !== "" &&
+      this.#sessionView !== undefined &&
+      event.sessionId !== this.#sessionView.sessionId
+    ) {
+      return;
+    }
+    this.controller.noteApprovalReview(event);
+    this.requestRender();
+  }
+
+  /**
+   * Takes over the first background AI approval review for manual answering.
+   * The draft input is never consumed: the Core issues the manual decision
+   * request, which opens the ordinary approval panel.
+   */
+  takeOverApprovalReview(): void {
+    const pending = this.controller.reviewingApprovals[0];
+    const takeOver = this.#service.takeOverApprovalReview;
+    if (pending === undefined || takeOver === undefined) return;
+    const sessionId = this.currentSessionID();
+    if (sessionId === "") return;
+    void takeOver
+      .call(this.#service, { sessionId, requestId: pending.approvalID })
+      .then(() => {
+        this.controller.removeApprovalReview(pending.approvalID);
+        this.requestRender();
+      })
+      .catch((error) => {
+        this.controller.addMessage(errorMessage(error), "error");
+        this.requestRender();
+      });
+  }
+
   /** Answers the shown approval through the Core decision request. */
   answerApproval(approved: boolean): void {
     const shown = this.controller.shownApproval;
@@ -2046,6 +2094,7 @@ export class TUISession implements CommandHost {
 
   /** Cycles agent → yolo → os. */
   cycleMode(): void {
+    const previous = this.#mode;
     switch (this.#mode) {
       case "agent":
         this.#mode = "yolo";
@@ -2057,7 +2106,7 @@ export class TUISession implements CommandHost {
       default:
         this.#mode = "agent";
     }
-    this.#syncSessionConfig();
+    this.#syncSessionConfig({ next: this.#mode, previous });
     this.controller.addMessage(
       this.translator.text("commands.mode", this.#mode.toUpperCase()),
       "plain",

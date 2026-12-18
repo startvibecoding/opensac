@@ -1,9 +1,11 @@
 import {
   type CoreRpcId,
+  type CoreRpcNotification,
   type CoreRpcParams,
   type CoreRpcRequest,
   type CoreRpcResponse,
 } from "../core/protocol.ts";
+import { CORE_APPROVAL_REVIEW_NOTIFICATION } from "../core/runtime_protocol.ts";
 import { type CoreRuntimeEvent } from "../core/runtime.ts";
 import { type ACPRPCRequest } from "./wire.ts";
 import { mapACPExtensionToCore } from "./bridge_extensions.ts";
@@ -170,6 +172,41 @@ export function mapCoreReverseRequestToACP(
   };
 }
 
+/** Projects a Core one-way notification onto the ACP extension vocabulary. */
+export function mapCoreNotificationToACP(
+  notification: CoreRpcNotification,
+): ACPNotification | undefined {
+  if (notification.method !== CORE_APPROVAL_REVIEW_NOTIFICATION) {
+    return undefined;
+  }
+  const params = isObjectRecord(notification.params) ? notification.params : {};
+  const requestId =
+    stringValue(params.requestId) ?? stringValue(params.approvalId) ?? "";
+  const status = stringValue(params.state) ?? "";
+  if (requestId === "" || status === "") return undefined;
+  const eventParams: Record<string, unknown> = {
+    sessionId: stringValue(params.sessionId) ?? "",
+    event: "approval_review",
+    requestId,
+    status,
+  };
+  for (const key of [
+    "runId",
+    "toolName",
+    "reasonCode",
+    "summary",
+    "expiresAt",
+  ] as const) {
+    const value = stringValue(params[key]);
+    if (value !== undefined && value !== "") eventParams[key] = value;
+  }
+  return {
+    jsonrpc: "2.0",
+    method: "_opensac/session_event",
+    params: eventParams,
+  };
+}
+
 function projectUpdate(event: CoreRuntimeEvent): Record<string, unknown> {
   const payload = event.payload;
   switch (event.eventType) {
@@ -258,12 +295,16 @@ function parseACPID(raw: string | null): CoreRpcId {
   return value;
 }
 
+function isObjectRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
 function objectParams(value: unknown): Record<string, unknown> {
   if (value === undefined) return {};
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+  if (!isObjectRecord(value)) {
     throw new Error("ACP request params must be an object");
   }
-  return value as Record<string, unknown>;
+  return value;
 }
 
 function stringValue(value: unknown): string | undefined {

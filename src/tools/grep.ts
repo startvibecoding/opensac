@@ -164,16 +164,12 @@ export class GrepTool implements Tool {
       }
     }
 
+    const accessible = (target: string): boolean =>
+      this.#registry.checkFileAccess(ctx, target, false) === undefined;
     let scan: GrepScan;
     try {
       scan = await scanGrepFiles(
-        walkGrepFiles(
-          searchPath,
-          includeGlob,
-          ctx.signal,
-          (target) =>
-            this.#registry.checkFileAccess(ctx, target, false) === undefined,
-        ),
+        walkGrepFiles(searchPath, includeGlob, ctx.signal, accessible),
         (lines, remaining) => matcher.match(lines, remaining),
         maxResults,
         ctx.signal,
@@ -187,7 +183,7 @@ export class GrepTool implements Tool {
       matcher.close();
       matcher = createMatcher(escapeRegExp(pattern));
       scan = await scanGrepFiles(
-        walkGrepFiles(searchPath, includeGlob, ctx.signal),
+        walkGrepFiles(searchPath, includeGlob, ctx.signal, accessible),
         (lines, remaining) => matcher.match(lines, remaining),
         maxResults,
         ctx.signal,

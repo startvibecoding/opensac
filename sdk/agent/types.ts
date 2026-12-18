@@ -110,6 +110,10 @@ export interface Message {
   toolName?: string;
   toolKind?: string;
   usage?: Usage;
+  /** Planning metadata persisted on an assistant message, when present. */
+  planVersion?: string;
+  planPolicy?: string;
+  planMode?: string;
 }
 
 /** ContentBlock represents a typed block within a message. */

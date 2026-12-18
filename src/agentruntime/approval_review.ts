@@ -9,6 +9,7 @@
 
 import {
   approvalReviewDecision,
+  approvalReviewOperation,
   type ApprovalReview,
   type ApprovalReviewAudit,
   type ApprovalReviewRequest,
@@ -141,12 +142,16 @@ export async function runApprovalReview(
   input: ApprovalReviewAgentInput,
 ): Promise<ApprovalReview> {
   const controller = new AbortController();
+  let timedOut = false;
   const onAbort = () => controller.abort();
   if (input.signal !== undefined) {
     if (input.signal.aborted) controller.abort();
     else input.signal.addEventListener("abort", onAbort, { once: true });
   }
-  const timer = setTimeout(() => controller.abort(), reviewTimeoutMs);
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, reviewTimeoutMs);
   try {
     const result = new ApprovalReviewTool();
     const registry = createRegistry("", undefined);
@@ -195,18 +200,17 @@ export async function runApprovalReview(
     }
     audit.durationMs = Date.now() - started;
     if (controller.signal.aborted || failed || !success) {
+      // A reviewer timeout is an explicit denial reason; cancellation or a
+      // failed turn is classified as a generic review failure.
+      const reasonCode = timedOut ? "review_timeout" : "review_failed";
       return {
         verdict: "deny",
-        reasonCode: controller.signal.aborted
-          ? "review_timeout"
-          : "review_failed",
+        reasonCode,
         summary: "",
         audit: {
           ...audit,
           verdict: "deny",
-          reasonCode: controller.signal.aborted
-            ? "review_timeout"
-            : "review_failed",
+          reasonCode,
         },
       };
     }
@@ -251,13 +255,7 @@ export async function reviewApproval(
   const provider = parent.config.provider;
   const model = parent.config.model;
   if (provider === undefined || model === undefined) {
-    return deniedReview(
-      "review_failed",
-      toolName,
-      approvalId,
-      "",
-      "tool_off_once",
-    );
+    return deniedReview("review_failed", toolCallId, "", "tool_off_once");
   }
   const initial = parent.approvalReviewInput(toolName, args);
   const decisionOperation = initial.request?.operation ?? "";
@@ -265,37 +263,49 @@ export async function reviewApproval(
   if (!initial.ok || initial.request === undefined) {
     return deniedReview(
       "insufficient_context",
-      toolName,
-      approvalId,
+      toolCallId,
       decisionOperation,
       scope,
     );
   }
   const decisions = runtime.decisions;
   let registered = false;
+  let reservationUpdate:
+    ((start: boolean, audit?: ApprovalReviewAudit) => boolean) | null = null;
   let request: DecisionRequest | undefined;
+  let deadline: Date | undefined;
   const takeover = new AbortController();
+  const sink =
+    runtime.execution === undefined
+      ? null
+      : {
+          record: (event: import("./run_event.ts").RunEvent) =>
+            runtime.execution!.recordEvent(event),
+        };
   if (decisions !== null) {
     const runId = runtime.execution?.active().runId ?? approvalId;
-    request = {
-      id: approvalId,
-      runId,
-      sessionId: runtime.id,
-      kind: DECISION_APPROVAL,
-    };
-    const deadline = new Date(Date.now() + reviewTimeoutMs * 2);
-    request = withApprovalTarget(request, toolCallId, toolName, args, deadline);
-    const sink =
-      runtime.execution === undefined
-        ? null
-        : {
-            record: (event: import("./run_event.ts").RunEvent) =>
-              runtime.execution!.recordEvent(event),
-          };
+    deadline = new Date(Date.now() + reviewTimeoutMs * 2);
+    request = withApprovalTarget(
+      {
+        id: approvalId,
+        runId,
+        sessionId: runtime.id,
+        kind: DECISION_APPROVAL,
+      },
+      toolCallId,
+      toolName,
+      args,
+      deadline,
+    );
     try {
       decisions.register(request);
       registered = true;
-      decisions.setApprovalReviewCancel(approvalId, () => takeover.abort());
+      reservationUpdate = decisions.reserveApprovalReview(approvalId, () =>
+        takeover.abort(),
+      );
+      if (reservationUpdate === null || !reservationUpdate(true)) {
+        throw new Error("approval review is unavailable");
+      }
       recordDecisionEvent(sink, {
         request,
         status: "pending",
@@ -309,7 +319,21 @@ export async function reviewApproval(
         },
       });
     } catch {
+      if (registered) {
+        try {
+          decisions.resolveWith({
+            id: approvalId,
+            kind: DECISION_APPROVAL,
+            status: "cancelled",
+            value: "",
+          });
+        } catch {
+          // Already resolved or cancelled elsewhere.
+        }
+      }
       registered = false;
+      reservationUpdate = null;
+      request = undefined;
     }
   }
   const combinedSignal =
@@ -325,21 +349,81 @@ export async function reviewApproval(
     scope,
     signal: combinedSignal,
   });
-  if (takeover.signal.aborted) {
-    if (decisions !== null) {
-      decisions.clearApprovalReviewCancel(approvalId);
+  const finalizeAudit = (value: ApprovalReview): ApprovalReview => {
+    if (value.audit === undefined) return value;
+    return {
+      ...value,
+      audit: {
+        ...value.audit,
+        toolCallId,
+        operation: decisionOperation,
+        scope,
+      },
+    };
+  };
+  const takenOver =
+    takeover.signal.aborted &&
+    decisions !== null &&
+    decisions.wasTakenOverApprovalReview(approvalId);
+  if (takenOver) {
+    if (decisions !== null && registered && request !== undefined) {
+      const attempt = decisions.reviewAttempt(approvalId);
       try {
-        decisions.resolveWith({
-          id: approvalId,
-          kind: DECISION_APPROVAL,
-          status: "cancelled",
-          value: "",
-        });
+        decisions.resolveWith(
+          {
+            id: approvalId,
+            kind: DECISION_APPROVAL,
+            status: "cancelled",
+            value: "",
+          },
+          () => {
+            recordDecisionEvent(sink, {
+              request: request!,
+              status: "cancelled",
+              value: "",
+              source: runtime.source,
+              mode: MODE_AGENT,
+              payload: {
+                reason: "manual_takeover",
+                ...(attempt === undefined ? {} : { reviewAttempt: attempt }),
+              },
+            });
+          },
+        );
       } catch {
         // The request was already resolved or cancelled elsewhere.
       }
     }
-    return { review, takenOver: true };
+    return { review: finalizeAudit(review), takenOver: true };
+  }
+  // External run cancellation is not a review outcome: cancel the decision
+  // instead of persisting a resolved allow/deny.
+  if (signal?.aborted === true) {
+    if (decisions !== null && registered && request !== undefined) {
+      try {
+        decisions.resolveWith(
+          {
+            id: approvalId,
+            kind: DECISION_APPROVAL,
+            status: "cancelled",
+            value: "",
+          },
+          () => {
+            recordDecisionEvent(sink, {
+              request: request!,
+              status: "cancelled",
+              value: "",
+              source: runtime.source,
+              mode: MODE_AGENT,
+              payload: { reason: "review_cancelled" },
+            });
+          },
+        );
+      } catch {
+        // First terminal transition wins.
+      }
+    }
+    return { review: finalizeAudit(review) };
   }
   const recheck = parent.approvalReviewInput(toolName, args);
   let final = review;
@@ -357,26 +441,75 @@ export async function reviewApproval(
         : undefined,
     };
   }
-  if (final.audit !== undefined) {
-    final = {
-      ...final,
-      audit: {
-        ...final.audit,
-        toolCallId,
-        operation: decisionOperation,
-        scope,
-      },
-    };
-  }
+  final = finalizeAudit(final);
   const decision = approvalReviewDecision(final);
-  if (decisions !== null && registered && request !== undefined) {
-    const sink =
-      runtime.execution === undefined
-        ? null
-        : {
-            record: (event: import("./run_event.ts").RunEvent) =>
-              runtime.execution!.recordEvent(event),
-          };
+  if (
+    decisions !== null &&
+    registered &&
+    request !== undefined &&
+    reservationUpdate !== null
+  ) {
+    if (deadline !== undefined && Date.now() >= deadline.getTime()) {
+      try {
+        decisions.resolveWith(
+          {
+            id: approvalId,
+            kind: DECISION_APPROVAL,
+            status: "cancelled",
+            value: "",
+          },
+          () => {
+            recordDecisionEvent(sink, {
+              request: request!,
+              status: "cancelled",
+              value: "",
+              source: runtime.source,
+              mode: MODE_AGENT,
+              payload: { reason: "review_timeout" },
+            });
+          },
+        );
+      } catch {
+        // First terminal transition wins.
+      }
+      return {
+        review: {
+          verdict: "deny",
+          reasonCode: "review_timeout",
+          summary: "",
+          audit: final.audit
+            ? {
+                ...final.audit,
+                verdict: "deny",
+                reasonCode: "review_timeout",
+              }
+            : undefined,
+        },
+      };
+    }
+    const accepted =
+      final.audit !== undefined && reservationUpdate(false, final.audit);
+    if (!accepted) {
+      if (decisions.wasTakenOverApprovalReview(approvalId)) {
+        return { review: final, takenOver: true };
+      }
+      // A manual answer, cancellation, or timeout won first-response-wins:
+      // never accept a stale AI verdict.
+      return {
+        review: {
+          verdict: "deny",
+          reasonCode: "review_failed",
+          summary: "",
+          audit: final.audit
+            ? {
+                ...final.audit,
+                verdict: "deny",
+                reasonCode: "review_failed",
+              }
+            : undefined,
+        },
+      };
+    }
     const value =
       decision.decided && decision.approved ? "approve_once" : "deny_once";
     try {
@@ -388,9 +521,9 @@ export async function reviewApproval(
           value,
           review: final.audit,
         },
-        () => {
+        (resolvedRequest) => {
           recordDecisionEvent(sink, {
-            request: request!,
+            request: resolvedRequest,
             status: "resolved",
             value,
             source: runtime.source,
@@ -403,9 +536,23 @@ export async function reviewApproval(
         },
       );
     } catch {
-      // A user answer, cancellation, or timeout won first-response-wins.
-    } finally {
-      decisions.clearApprovalReviewCancel(approvalId);
+      if (decisions.wasTakenOverApprovalReview(approvalId)) {
+        return { review: final, takenOver: true };
+      }
+      return {
+        review: {
+          verdict: "deny",
+          reasonCode: "review_failed",
+          summary: "",
+          audit: final.audit
+            ? {
+                ...final.audit,
+                verdict: "deny",
+                reasonCode: "review_failed",
+              }
+            : undefined,
+        },
+      };
     }
   }
   if (decisions !== null && decisions.wasTakenOverApprovalReview(approvalId)) {
@@ -428,7 +575,6 @@ export async function reviewApproval(
 
 function deniedReview(
   reasonCode: string,
-  tool: string,
   toolCallId: string,
   operation: string,
   scope: string,
@@ -460,11 +606,156 @@ export function withApprovalTarget(
   callId: string,
   tool: string,
   args: Record<string, unknown>,
-  deadline: Date,
+  deadline?: Date,
 ): DecisionRequest {
   if (callId === "" || request.kind !== DECISION_APPROVAL) return request;
+  const operation = approvalReviewOperation(tool, args) || tool;
   return {
     ...request,
-    target: { callId, operation: tool, scope: `${tool}_once`, deadline },
+    target: {
+      callId,
+      operation,
+      scope: `${tool}_once`,
+      ...(deadline === undefined ? {} : { deadline }),
+    },
+  };
+}
+
+function emptyApprovalReview(): ApprovalReview {
+  return { verdict: "", reasonCode: "", summary: "" };
+}
+
+/**
+ * Reserves one background AI approval review for an already-registered pending
+ * approval. The caller owns notification, racing, and decision resolution;
+ * the returned runner validates review eligibility, runs the isolated reviewer
+ * under the reservation, and either returns an accepted verdict + audit or an
+ * empty review when the reservation was revoked (takeover, manual answer, or
+ * cancellation).
+ */
+export function prepareApprovalReview(
+  runtime: SessionRuntime,
+  parent: Agent,
+  approvalId: string,
+  toolCallId: string,
+  toolName: string,
+  args: Record<string, unknown>,
+): ((signal?: AbortSignal) => Promise<ApprovalReview>) | null {
+  if (!parent || !parent.aiReviewEnabled()) return null;
+  const decisions = runtime.decisions;
+  if (decisions === null) return null;
+  const provider = parent.config.provider;
+  const model = parent.config.model;
+  const initial = parent.approvalReviewInput(toolName, args);
+  const operation = initial.request?.operation ?? "";
+  const scope = `${toolName}_once`;
+  const controller = new AbortController();
+  const update = decisions.reserveApprovalReview(approvalId, () =>
+    controller.abort(),
+  );
+  if (update === null) return null;
+  return async (signal?: AbortSignal): Promise<ApprovalReview> => {
+    if (!update(true)) return emptyApprovalReview();
+    const started = Date.now();
+    const combined =
+      signal === undefined
+        ? controller.signal
+        : AbortSignal.any([signal, controller.signal]);
+    const eligible =
+      initial.ok &&
+      initial.request !== undefined &&
+      provider !== undefined &&
+      model !== undefined;
+    let final: ApprovalReview;
+    if (eligible) {
+      final = await runApprovalReview(runtime, {
+        provider: provider!,
+        providerName: parent.config.vendor ?? runtime.providerName,
+        model: model!,
+        settings: runtime.resourceSettings ?? parent.config.settings ?? null,
+        request: initial.request!,
+        scope,
+        signal: combined,
+      });
+    } else {
+      final = {
+        verdict: "deny",
+        reasonCode: "insufficient_context",
+        summary: "",
+        audit: {
+          reviewer: approvalReviewAgentID,
+          model: model?.id ?? "",
+          verdict: "deny",
+          reasonCode: "insufficient_context",
+          scope,
+          durationMs: 0,
+          inputTokens: 0,
+          outputTokens: 0,
+        },
+      };
+    }
+    if (signal?.aborted === true) return emptyApprovalReview();
+    const recheck = parent.approvalReviewInput(toolName, args);
+    const changed =
+      !eligible ||
+      !recheck.ok ||
+      recheck.request === undefined ||
+      JSON.stringify(recheck.request) !== JSON.stringify(initial.request);
+    if (changed) {
+      const reasonCode = !eligible ? "insufficient_context" : "review_failed";
+      final = {
+        verdict: "deny",
+        reasonCode,
+        summary: "",
+        audit: {
+          ...(final.audit ?? {
+            reviewer: approvalReviewAgentID,
+            model: model?.id ?? "",
+            durationMs: 0,
+            inputTokens: 0,
+            outputTokens: 0,
+            scope,
+          }),
+          verdict: "deny",
+          reasonCode,
+        },
+      };
+    }
+    const decided = approvalReviewDecision(final);
+    if (!decided.decided) {
+      final = {
+        verdict: "deny",
+        reasonCode: "review_failed",
+        summary: "",
+        audit: {
+          ...(final.audit ?? {
+            reviewer: approvalReviewAgentID,
+            model: model?.id ?? "",
+            durationMs: 0,
+            inputTokens: 0,
+            outputTokens: 0,
+            scope,
+          }),
+          verdict: "deny",
+          reasonCode: "review_failed",
+        },
+      };
+    }
+    const audit: ApprovalReviewAudit = {
+      ...(final.audit ?? {
+        reviewer: approvalReviewAgentID,
+        model: model?.id ?? "",
+        inputTokens: 0,
+        outputTokens: 0,
+      }),
+      verdict: final.audit?.verdict ?? final.verdict,
+      reasonCode: final.audit?.reasonCode ?? final.reasonCode,
+      toolCallId,
+      operation,
+      scope,
+      durationMs: Date.now() - started,
+    };
+    if (!update(false, audit)) return emptyApprovalReview();
+    return { ...final, audit };
   };
 }

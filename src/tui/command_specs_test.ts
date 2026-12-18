@@ -21,6 +21,7 @@ test("commandSpecs keeps the Go spec table exactly", () => {
     "/settings",
     "/tuilang",
     "/mode",
+    "/plan",
     "/esm",
     "/model",
     "/think",
@@ -58,6 +59,7 @@ test("commandSpecs keeps the Go spec table exactly", () => {
   );
   // Usage strings are protocol text and must remain English/unchanged.
   assertEquals(findCommandSpec("/mode")?.usage, "/mode [agent|yolo|os]");
+  assertEquals(findCommandSpec("/plan")?.usage, "/plan <task>");
   assertEquals(
     findCommandSpec("/sessions")?.usage,
     "/sessions [ls|set <id>|clear|del <id>|fork]",
@@ -112,6 +114,9 @@ test("parseInputLine dispatches commands, skills, and text", () => {
   const text = parseInputLine("explain the build failure");
   assertEquals(text.kind, "text");
   assertEquals(text.command, "");
+  const planning = parseInputLine("/plan inspect");
+  assertEquals(planning.kind, "text");
+  assertEquals(planning.command, "");
 });
 
 test("multi-line content is prompt text even when it starts with a slash", () => {

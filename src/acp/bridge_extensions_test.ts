@@ -43,6 +43,21 @@ test("mapACPExtensionToCore maps attachment and project extensions", () => {
     mapACPExtensionToCore(request("opensac/doctor", {}), context).method,
     "doctor",
   );
+  assertEquals(
+    mapACPExtensionToCore(
+      request("opensac/approval/takeover", {
+        sessionId: "session-1",
+        requestId: "approval-1",
+      }),
+      context,
+    ),
+    {
+      jsonrpc: "2.0",
+      id: "ext-1",
+      method: "approval.review.takeover",
+      params: { sessionId: "session-1", requestId: "approval-1" },
+    },
+  );
 });
 
 test("mapACPExtensionToCore carries workspace cwd to memory handlers", () => {

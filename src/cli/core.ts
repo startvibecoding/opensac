@@ -252,6 +252,10 @@ function createLazyProductionRuntimeHost(
   onPluginHostProvider?: (
     provider: ReturnType<typeof createPluginHostProvider>,
   ) => void,
+  notify?: (
+    method: string,
+    params?: import("../core/protocol.ts").CoreRpcParams,
+  ) => void,
 ): CoreRuntimeHost {
   let hostPromise: Promise<CoreRuntimeHost> | undefined;
   let runtimeHost: CoreRuntimeHost | undefined;
@@ -360,6 +364,7 @@ function createLazyProductionRuntimeHost(
         }),
         eventSink,
         reverseRequest,
+        ...(notify === undefined ? {} : { notify }),
       });
       runtimeHost = runtime;
       const store = createSQLiteCronStore(settings.sessionDir ?? "");
@@ -480,6 +485,13 @@ function createLazyProductionRuntimeHost(
     resolveApproval: (input) =>
       load().then(async (runtime) => {
         await runtime.resolveApproval(input);
+      }),
+    takeOverApprovalReview: (input) =>
+      load().then(async (runtime) => {
+        if (runtime.takeOverApprovalReview === undefined) {
+          throw new Error("approval review take-over is unavailable");
+        }
+        await runtime.takeOverApprovalReview(input);
       }),
     resolveQuestion: (input) =>
       load().then(async (runtime) => {
@@ -728,6 +740,7 @@ export async function startCoreCommand(
         (provider) => {
           pluginHostProviderForWeb = provider;
         },
+        (method, params) => events.notify(method, params),
       ),
     };
 

@@ -126,7 +126,7 @@ function sharedProviderFlags(cmd: any, flags: CLIOptions): any {
         "model",
       ),
     })
-    .option("-M, --mode <mode>", "Mode (plan, agent, yolo, os)", {
+    .option("-M, --mode <mode>", "Mode (agent, yolo, os)", {
       action: stringSetter(
         flags as unknown as Record<string, unknown>,
         "mode",

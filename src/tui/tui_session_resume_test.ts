@@ -582,3 +582,28 @@ test("/sessions protects the current session by resolved ID prefix", async () =>
     guard.restore();
   }
 });
+
+test("setMode rolls back the local mode when Core rejects the change", async () => {
+  const guard = isolateConfigDir();
+  try {
+    const service = createFakeTUIService();
+    const session = newSession(service);
+    await session.start();
+    const original = service.setSessionConfig.bind(service);
+    service.setSessionConfig = (input) => {
+      if (input.mode === "os") {
+        return Promise.reject(
+          new Error("OS mode only supports bash and cannot run an expert team"),
+        );
+      }
+      return original(input);
+    };
+    session.setMode("os");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assertEquals(session.mode, "yolo");
+    assertStringIncludes(rows(session).join("\n"), "cannot run an expert team");
+    await session.close();
+  } finally {
+    guard.restore();
+  }
+});

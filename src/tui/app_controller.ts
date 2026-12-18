@@ -41,7 +41,10 @@ import { AgentActivityStore } from "./activity.ts";
 import { TokenSpeedMeter } from "./token_speed.ts";
 import { ActivityManager } from "./activity_manager.ts";
 import { type MessageKind, TranscriptStore } from "./transcript_store.ts";
-import { type TUICoreConnectionState } from "./service.ts";
+import {
+  type TUIApprovalReviewEvent,
+  type TUICoreConnectionState,
+} from "./service.ts";
 import { Translator } from "./i18n.ts";
 
 export type { MessageKind };
@@ -182,6 +185,8 @@ export class AppController {
   readonly #decisionDeadlines = new Map<string, string>();
   /** Currently displayed approval, if any. */
   shownApproval: PendingApproval | undefined;
+  /** Approvals currently under background AI review (F2 takes one over). */
+  readonly reviewingApprovals: PendingApproval[] = [];
   shownQuestion: PendingQuestion | undefined;
 
   #run: RunHandle | undefined;
@@ -227,8 +232,39 @@ export class AppController {
   attachRun(run: RunHandle | undefined): void {
     this.#run = run;
     this.runTerminalHandled = false;
+    this.reviewingApprovals.length = 0;
     // A new run owns a fresh throughput window.
     this.#tokenSpeedMeter.reset();
+  }
+
+  /** Projects one background AI approval review state notification. */
+  noteApprovalReview(event: TUIApprovalReviewEvent): void {
+    if (event.state === "reviewing") {
+      if (
+        !this.reviewingApprovals.some((p) => p.approvalID === event.requestId)
+      ) {
+        this.reviewingApprovals.push({
+          agentID: undefined,
+          approvalID: event.requestId,
+          toolName: event.toolName,
+          ...(event.args === undefined ? {} : { args: event.args }),
+          ...(event.expiresAt === undefined
+            ? {}
+            : { expiresAt: event.expiresAt }),
+        });
+      }
+    } else {
+      this.removeApprovalReview(event.requestId);
+    }
+    this.#cb.scheduleRender();
+  }
+
+  /** Removes one background review entry (resolved, taken over, or ended). */
+  removeApprovalReview(requestId: string): void {
+    const index = this.reviewingApprovals.findIndex(
+      (entry) => entry.approvalID === requestId,
+    );
+    if (index >= 0) this.reviewingApprovals.splice(index, 1);
   }
 
   /** Live output tokens/second, or undefined when nothing is streaming. */
@@ -471,6 +507,9 @@ export class AppController {
       this.#cb.scheduleRender();
       return;
     }
+    // A manual request for the same approval replaces any background review
+    // indicator (an explicit take-over lands here).
+    this.removeApprovalReview(next.approvalID);
     if (this.#run) {
       const err = this.#run.registerDecision(
         next.approvalID,
@@ -582,6 +621,8 @@ export class AppController {
 
   #handleRunFinished(event: Event): void {
     this.runTerminalHandled = true;
+    // No background review can outlive the run it belongs to.
+    this.reviewingApprovals.length = 0;
     // Terminal run: close any open thinking block and interrupt tools that
     // never delivered a result, mirroring finalizeInterruptedTools.
     if (this.#thinkBlockOpen) {

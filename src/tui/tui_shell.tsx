@@ -309,6 +309,14 @@ export function TuiShell({
       {!overlayOpen && input.suggest.visible && (
         <Text>{input.suggest.view()}</Text>
       )}
+      {!overlayOpen && controller.reviewingApprovals.length > 0 && (
+        <Text color="yellow">
+          {session.translator.text(
+            "approval.reviewing",
+            controller.reviewingApprovals[0].toolName,
+          )}
+        </Text>
+      )}
       <Text dimColor>
         {session.busy
           ? overlayOpen
@@ -466,6 +474,18 @@ function processEvent(
   if (session.esmPanelOpen) {
     if (handleESMPanelKey(ev, session)) return;
     if (ev.type === "text") return;
+  }
+
+  if (
+    ev.type === "key" &&
+    ev.name === "f2" &&
+    controller.reviewingApprovals.length > 0 &&
+    !session.toolModalOpen &&
+    !session.planModalOpen &&
+    !session.esmPanelOpen
+  ) {
+    session.takeOverApprovalReview();
+    return;
   }
 
   if (ev.type === "text") {

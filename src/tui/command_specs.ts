@@ -7,6 +7,8 @@
 // message IDs are carried as stable strings — the Ink renderer resolves them
 // through the same bilingual maps used by the Go i18n bundle.
 
+import { isPlanningRequest } from "../agentruntime/source.ts";
+
 /** Stable i18n message identifier (mirrors internal/tui/i18n message IDs). */
 export type MessageID = string;
 
@@ -42,6 +44,12 @@ export const commandSpecs: CommandSpec[] = [
     value: "/mode ",
     usage: "/mode [agent|yolo|os]",
     description: "commands.mode.description",
+  },
+  {
+    name: "/plan",
+    value: "/plan ",
+    usage: "/plan <task>",
+    description: "commands.plan.description",
   },
   {
     name: "/esm",
@@ -272,7 +280,7 @@ export function parseInputLine(line: string): ParsedInput {
   if (parts.length === 0) {
     return { kind: "text", command: "", args: [] };
   }
-  if (!isCommandInput(line)) {
+  if (!isCommandInput(line) || isPlanningRequest(line)) {
     return { kind: "text", command: "", args: parts };
   }
   const first = parts[0];

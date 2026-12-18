@@ -12,6 +12,7 @@
 // projection.
 
 import type {
+  CoreApprovalReview,
   CoreClient,
   CoreDecision,
   CoreDecisionRequest,
@@ -74,6 +75,8 @@ export interface ConversationState {
    * or a reconnect). The screen renders this list and nothing else.
    */
   decisions: PendingDecision[];
+  /** Background AI approval reviews currently in flight. */
+  approvalReviews: CoreApprovalReview[];
 }
 
 /** The store's transport surface (a `CoreClient` satisfies it). */
@@ -135,6 +138,10 @@ export interface ConversationTransport {
   onDecisionRequest(
     listener: (request: CoreDecisionRequest) => void,
   ): () => void;
+  /** Subscribes to background AI approval review state notifications. */
+  onApprovalReview?(listener: (review: CoreApprovalReview) => void): () => void;
+  /** Takes over one background AI approval review for manual answer. */
+  takeOverApprovalReview?(sessionId: string, requestId: string): Promise<void>;
   /** Hands a freshly entered password to the transport, in memory only. */
   setPassword(password: string): void;
 }
@@ -178,6 +185,7 @@ export class ConversationStore {
   /** Decisions answered locally; a late projection must not revive them. */
   readonly #answeredDecisions = new Set<string>();
   #stopDecisions: (() => void) | undefined;
+  #stopApprovalReviews: (() => void) | undefined;
 
   constructor(options: ConversationStoreOptions) {
     this.#transport = options.transport;
@@ -194,6 +202,7 @@ export class ConversationStore {
       error: "",
       needsPassword: false,
       decisions: [],
+      approvalReviews: [],
     };
     // React reads an immutable snapshot; a new object per change is what makes
     // `useSyncExternalStore` re-render exactly when something changed.
@@ -204,6 +213,9 @@ export class ConversationStore {
     this.#stopDecisions = this.#transport.onDecisionRequest((request) =>
       this.#onDecisionRequest(request),
     );
+    this.#stopApprovalReviews = this.#transport.onApprovalReview?.((review) =>
+      this.#onApprovalReview(review),
+    );
   }
 
   /** Releases the live decision listener; the store is unusable afterwards. */
@@ -211,6 +223,8 @@ export class ConversationStore {
     this.#sessionEpoch += 1;
     this.#stopDecisions?.();
     this.#stopDecisions = undefined;
+    this.#stopApprovalReviews?.();
+    this.#stopApprovalReviews = undefined;
     this.#subscription?.close();
     this.#subscription = undefined;
     this.#liveRequests.clear();
@@ -315,6 +329,7 @@ export class ConversationStore {
       attachments: [],
       draft: "",
       decisions: [],
+      approvalReviews: [],
       ...(nextWorkDir === "" ? {} : { workDir: nextWorkDir }),
       error: "",
       needsPassword: false,
@@ -364,6 +379,7 @@ export class ConversationStore {
       attachments: [],
       draft: "",
       decisions: [],
+      approvalReviews: [],
       error: "",
       needsPassword: false,
     });
@@ -412,6 +428,54 @@ export class ConversationStore {
   /** Sets the input draft. */
   setDraft(draft: string): void {
     this.#commit({ draft });
+  }
+
+  /** Projects one background AI approval review state notification. */
+  #onApprovalReview(review: CoreApprovalReview): void {
+    if (review.requestId === "") return;
+    const state = this.#state;
+    if (
+      review.sessionId !== "" &&
+      state.sessionId !== "" &&
+      review.sessionId !== state.sessionId
+    ) {
+      return;
+    }
+    if (
+      review.runId !== "" &&
+      state.runId !== "" &&
+      review.runId !== state.runId
+    ) {
+      return;
+    }
+    const rest = state.approvalReviews.filter(
+      (entry) => entry.requestId !== review.requestId,
+    );
+    this.#commit({
+      approvalReviews: review.state === "reviewing" ? [...rest, review] : rest,
+    });
+  }
+
+  /** Takes over one background AI approval review for manual answering. */
+  async takeOverApprovalReview(requestId: string): Promise<void> {
+    const review = this.#state.approvalReviews.find(
+      (entry) => entry.requestId === requestId,
+    );
+    if (review === undefined || this.#state.sessionId === "") return;
+    const takeOver = this.#transport.takeOverApprovalReview;
+    if (takeOver === undefined) return;
+    try {
+      await takeOver.call(this.#transport, this.#state.sessionId, requestId);
+      this.#commit({
+        approvalReviews: this.#state.approvalReviews.filter(
+          (entry) => entry.requestId !== requestId,
+        ),
+      });
+    } catch (error) {
+      this.#commit({
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
 
   /**
@@ -880,6 +944,9 @@ export class ConversationStore {
     this.#commit({
       transcript: withLiveDecision(this.#state.transcript, pending),
       decisions: [...this.#state.decisions, pending],
+      approvalReviews: this.#state.approvalReviews.filter(
+        (review) => review.requestId !== decision.requestId,
+      ),
     });
   }
 
@@ -1014,6 +1081,9 @@ export function transportFromClient(client: CoreClient): ConversationTransport {
     resolveQuestion: (sessionId, requestId, answer) =>
       client.resolveQuestion(sessionId, requestId, answer),
     onDecisionRequest: (listener) => client.onDecisionRequest(listener),
+    onApprovalReview: (listener) => client.onApprovalReview(listener),
+    takeOverApprovalReview: (sessionId, requestId) =>
+      client.takeOverApprovalReview(sessionId, requestId),
     setPassword: (password) => client.setPassword(password),
   };
 }

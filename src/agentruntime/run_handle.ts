@@ -86,6 +86,7 @@ export class RuntimeRun {
     id: string,
     kind: DecisionKind,
     payload?: unknown,
+    target?: DecisionRequest["target"],
   ): string | undefined {
     if (this.decisions === undefined) return undefined;
     try {
@@ -94,6 +95,7 @@ export class RuntimeRun {
         runId: this.runId,
         sessionId: this.sessionId,
         kind,
+        ...(target === undefined ? {} : { target }),
       });
     } catch (error) {
       return (error as Error).message;
@@ -174,7 +176,26 @@ export class RuntimeRun {
     return true;
   }
 
-  resolveDecision(id: string, kind: DecisionKind, value: string): void {
+  cancelDecision(id: string, kind: DecisionKind, reason: string): void {
+    this.#deadlines.delete(id);
+    try {
+      this.decisions?.resolveWith(
+        { id, kind, status: "cancelled", value: "" },
+        () => {
+          this.persistDecision(id, kind, "cancelled", "", { reason });
+        },
+      );
+    } catch {
+      // First terminal transition wins.
+    }
+  }
+
+  resolveDecision(
+    id: string,
+    kind: DecisionKind,
+    value: string,
+    review?: import("../agent/agent_approval.ts").ApprovalReviewAudit,
+  ): void {
     this.#deadlines.delete(id);
     this.decisions?.resolveWith(
       {
@@ -182,9 +203,13 @@ export class RuntimeRun {
         kind,
         status: "resolved",
         value,
+        ...(review === undefined ? {} : { review }),
       },
       () => {
-        this.persistDecision(id, kind, "resolved", value, { value });
+        this.persistDecision(id, kind, "resolved", value, {
+          value,
+          ...(review === undefined ? {} : { review }),
+        });
       },
     );
   }

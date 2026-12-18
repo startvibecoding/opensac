@@ -11,6 +11,7 @@ import {
 import * as path from "../compat/path.ts";
 import { test } from "#testing";
 import { createRegistry, GrepTool, type ToolContext } from "./mod.ts";
+import type { Sandbox } from "../sandbox/sandbox.ts";
 
 const ctx: ToolContext = {};
 
@@ -275,6 +276,29 @@ test("GrepTool falls back to literal search for oversized regex patterns", async
     "invalid regex; fell back to literal search",
   );
   assertStringIncludes(result.text, ":1:" + pattern);
+});
+
+test("GrepTool regex timeout fallback keeps file access checks", async () => {
+  const dir = runtime.makeTempDirSync();
+  const tool = new GrepTool(createRegistry(dir, undefined), {
+    matchTimeoutMs: 200,
+  });
+  write(dir, "slow.txt", "a".repeat(40) + "!\n");
+  const denied = write(dir, "denied.txt", "(a|a)+$\n");
+  const checked: string[] = [];
+  const sandbox = {
+    checkFileAccess(target: string): Error | undefined {
+      checked.push(target);
+      return target === denied ? new Error("sandbox denies access") : undefined;
+    },
+  } as unknown as Sandbox;
+  const result = await tool.execute(
+    { runSandbox: sandbox },
+    { pattern: "(a|a)+$", path: "." },
+  );
+  assertStringIncludes(result.text, "regex matching timed out");
+  assert(!result.text.includes("denied.txt"));
+  assert(checked.includes(denied));
 });
 
 test("GrepTool rejects cancellation before scanning", async () => {

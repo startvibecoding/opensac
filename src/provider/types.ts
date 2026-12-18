@@ -113,6 +113,12 @@ export interface Message {
    * skipped by cache markers
    */
   systemInjected?: boolean;
+  /** Version minted for an assistant response issued by a planning turn. */
+  planVersion?: string;
+  /** Policy fingerprint bound to the plan version for confirmation checks. */
+  planPolicy?: string;
+  /** Execution mode in effect when the plan was issued. */
+  planMode?: string;
 }
 
 /** Creates a simple user text message. */

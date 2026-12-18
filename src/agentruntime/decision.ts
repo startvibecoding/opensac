@@ -20,7 +20,15 @@ export interface ApprovalTarget {
   callId: string;
   operation: string;
   scope: string;
-  deadline: Date;
+  deadline?: Date;
+}
+
+/** Internal ownership handle for one in-flight AI approval review. */
+export interface ApprovalReviewReservation {
+  started: boolean;
+  cancel: (() => void) | null;
+  issued?: ApprovalReviewAudit;
+  audit?: ApprovalReviewAudit;
 }
 
 /** The adapter-neutral identity of a pending decision. */
@@ -33,6 +41,10 @@ export interface DecisionRequest {
   resolve?: (value: string) => void;
   /** Approval target bound by the Runtime, used for review/take-over. */
   target?: ApprovalTarget;
+  /** Internal AI review reservation once one was claimed for this approval. */
+  review?: ApprovalReviewReservation;
+  /** Audit recorded when a user takes the review over manually. */
+  manual?: ApprovalReviewAudit;
 }
 
 /** The adapter-neutral result of resolving a decision. */
@@ -54,20 +66,70 @@ export class DecisionService {
   #resolving = new Set<string>();
   #resolved = new Map<string, DecisionResolution>();
   #resolvedRequests = new Map<string, DecisionRequest>();
-  #reviewCancels = new Map<string, () => void>();
-  #takenOver = new Set<string>();
 
   /**
-   * Installs the in-flight reviewer's cancellation hook so a user take-over
-   * stops the reviewer before opening manual approval.
+   * Claims the one AI-review slot for a pending approval. Only one review may
+   * be scheduled for a decision, and a take-over or manual resolution revokes
+   * its later submission eligibility. The returned callback reports whether
+   * the reservation is still live and records the issued audit.
    */
-  setApprovalReviewCancel(id: string, cancel: () => void): void {
-    if (id === "" || !this.#pending.has(id)) return;
-    this.#reviewCancels.set(id, cancel);
+  reserveApprovalReview(
+    id: string,
+    cancel: () => void,
+  ): ((start: boolean, audit?: ApprovalReviewAudit) => boolean) | null {
+    if (id === "" || typeof cancel !== "function") return null;
+    const request = this.#pending.get(id);
+    if (
+      request === undefined ||
+      request.kind !== DECISION_APPROVAL ||
+      this.#resolving.has(id) ||
+      request.review !== undefined ||
+      request.manual !== undefined ||
+      (request.target?.deadline !== undefined &&
+        Date.now() >= request.target.deadline.getTime())
+    ) {
+      return null;
+    }
+    const reservation: ApprovalReviewReservation = {
+      started: false,
+      cancel,
+    };
+    request.review = reservation;
+    return (start: boolean, audit?: ApprovalReviewAudit): boolean => {
+      const current = this.#pending.get(id);
+      if (
+        current === undefined ||
+        current.review !== reservation ||
+        this.#resolving.has(id) ||
+        reservation.cancel === null ||
+        (start && reservation.started)
+      ) {
+        return false;
+      }
+      const deadline = current.target?.deadline;
+      if (deadline !== undefined && Date.now() >= deadline.getTime()) {
+        return false;
+      }
+      if (start) {
+        reservation.started = true;
+      } else if (audit !== undefined) {
+        if (!reservation.started || reservation.audit !== undefined) {
+          return false;
+        }
+        reservation.issued = { ...audit };
+        reservation.audit = audit;
+      }
+      return reservation.started;
+    };
   }
 
-  clearApprovalReviewCancel(id: string): void {
-    this.#reviewCancels.delete(id);
+  /** Audits the manual takeover attempt for one active review reservation. */
+  reviewAttempt(id: string): ApprovalReviewAudit | undefined {
+    const request = this.#pending.get(id);
+    if (request === undefined) return undefined;
+    if (request.manual !== undefined) return { ...request.manual };
+    if (request.review === undefined) return undefined;
+    return manualReviewAttempt(request);
   }
 
   /**
@@ -80,16 +142,21 @@ export class DecisionService {
     const request = this.#pending.get(id);
     if (request === undefined || request.kind !== DECISION_APPROVAL)
       return false;
+    if (this.#resolving.has(id)) return false;
     if (
-      request.target !== undefined &&
+      request.target?.deadline !== undefined &&
       Date.now() >= request.target.deadline.getTime()
     ) {
       return false;
     }
-    const cancel = this.#reviewCancels.get(id);
-    if (cancel === undefined) return false;
-    this.#takenOver.add(id);
-    this.#reviewCancels.delete(id);
+    const review = request.review;
+    if (review === undefined || review.cancel === null) return false;
+    if (request.manual === undefined) {
+      request.manual = manualReviewAttempt(request);
+    }
+    const cancel = review.cancel;
+    review.cancel = null;
+    review.audit = undefined;
     try {
       cancel();
     } catch {
@@ -100,7 +167,7 @@ export class DecisionService {
 
   /** Reports whether one pending approval was taken over by the user. */
   wasTakenOverApprovalReview(id: string): boolean {
-    return this.#takenOver.has(id);
+    return this.#pending.get(id)?.manual !== undefined;
   }
 
   /**
@@ -226,9 +293,16 @@ export class DecisionService {
       throw new Error(`decision kind mismatch: ${resolution.id}`);
     }
     if (
-      resolution.review !== undefined &&
-      request.target !== undefined &&
+      request.kind === DECISION_APPROVAL &&
+      resolution.status === "resolved" &&
+      request.target?.deadline !== undefined &&
       Date.now() >= request.target.deadline.getTime()
+    ) {
+      throw new Error(`approval expired: ${resolution.id}`);
+    }
+    if (
+      resolution.review !== undefined &&
+      !reviewAcceptsResolution(request, resolution)
     ) {
       throw new Error(`approval review is no longer active: ${resolution.id}`);
     }
@@ -238,6 +312,17 @@ export class DecisionService {
       );
     }
     const resolver = this.#resolvers.get(resolution.id);
+    const review = request.review;
+    if (review !== undefined && review.cancel !== null) {
+      const cancel = review.cancel;
+      review.cancel = null;
+      review.audit = undefined;
+      try {
+        cancel();
+      } catch {
+        // The reviewer is best-effort to stop; first response still wins.
+      }
+    }
     this.#resolving.add(resolution.id);
     const value = resolution.value ?? "";
     if (resolver !== undefined) {
@@ -262,8 +347,6 @@ export class DecisionService {
     this.#resolving.delete(resolution.id);
     this.#pending.delete(resolution.id);
     this.#resolvers.delete(resolution.id);
-    this.#reviewCancels.delete(resolution.id);
-    this.#takenOver.delete(resolution.id);
     this.#resolved.set(resolution.id, resolution);
     this.#resolvedRequests.set(resolution.id, request);
     return request;
@@ -283,9 +366,11 @@ export class DecisionService {
       requests.push(request);
       const resolver = this.#resolvers.get(id);
       if (resolver !== undefined) callbacks.set(id, resolver);
-      const cancelReview = this.#reviewCancels.get(id);
-      if (cancelReview !== undefined) {
-        this.#reviewCancels.delete(id);
+      const review = request.review;
+      if (review !== undefined && review.cancel !== null) {
+        const cancelReview = review.cancel;
+        review.cancel = null;
+        review.audit = undefined;
         try {
           cancelReview();
         } catch {
@@ -309,8 +394,6 @@ export class DecisionService {
       if (callbackErr === null) {
         this.#pending.delete(request.id);
         this.#resolvers.delete(request.id);
-        this.#reviewCancels.delete(request.id);
-        this.#takenOver.delete(request.id);
         this.#resolved.set(request.id, {
           id: request.id,
           kind: request.kind,
@@ -335,5 +418,87 @@ export class DecisionService {
 
   pending(): DecisionRequest[] {
     return [...this.#pending.values()];
+  }
+}
+
+function manualReviewAttempt(request: DecisionRequest): ApprovalReviewAudit {
+  const scope =
+    request.target !== undefined && request.target.scope !== ""
+      ? request.target.scope
+      : "tool_once";
+  return {
+    reviewer: "approval-review",
+    model: "",
+    verdict: "",
+    reasonCode: "manual_takeover",
+    scope,
+    toolCallId: request.target?.callId ?? "",
+    operation: request.target?.operation ?? "",
+    durationMs: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+  };
+}
+
+function sameApprovalAudit(
+  left: ApprovalReviewAudit | undefined,
+  right: ApprovalReviewAudit | undefined,
+): boolean {
+  if (left === undefined || right === undefined) return false;
+  return (
+    left.reviewer === right.reviewer &&
+    left.model === right.model &&
+    left.verdict === right.verdict &&
+    left.reasonCode === right.reasonCode &&
+    left.scope === right.scope &&
+    (left.toolCallId ?? "") === (right.toolCallId ?? "") &&
+    (left.operation ?? "") === (right.operation ?? "") &&
+    left.durationMs === right.durationMs &&
+    left.inputTokens === right.inputTokens &&
+    left.outputTokens === right.outputTokens
+  );
+}
+
+function reviewAcceptsResolution(
+  request: DecisionRequest,
+  resolution: DecisionResolution,
+): boolean {
+  const review = request.review;
+  const audit = resolution.review;
+  if (review === undefined || audit === undefined) return false;
+  if (
+    resolution.status !== "resolved" ||
+    review.audit === undefined ||
+    review.issued === undefined ||
+    !sameApprovalAudit(review.audit, audit) ||
+    !sameApprovalAudit(review.issued, audit)
+  ) {
+    return false;
+  }
+  const approved =
+    audit.verdict === "allow" && audit.reasonCode === "within_intent";
+  const decided =
+    approved ||
+    (audit.verdict === "deny" &&
+      [
+        "outside_intent",
+        "unsafe_effect",
+        "unclear_scope",
+        "insufficient_context",
+        "review_failed",
+        "review_timeout",
+      ].includes(audit.reasonCode));
+  if (!decided) return false;
+  switch (resolution.value ?? "") {
+    case "approve_once":
+    case "allow-once":
+    case "true":
+      return approved;
+    case "deny_once":
+    case "reject-once":
+    case "false":
+      return !approved;
+    default:
+      return false;
   }
 }

@@ -288,7 +288,7 @@ function GeneralSection(props: {
     readTheme(),
   );
   const mode = stringOf(props.state.document["defaultMode"]) || "yolo";
-  const aiAutoReview = props.state.document["aiAutoReview"] !== false;
+  const aiAutoReview = props.state.document["aiAutoReview"] === true;
   const choose = (next: ThemePreference): void => {
     setPreference(next);
     applyTheme(next);

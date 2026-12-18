@@ -85,6 +85,18 @@ test("arrows and modifiers decode", () => {
   ]);
 });
 
+test("F2 decodes from SS3 and CSI sequences", () => {
+  assertEquals(splitInputChunk("\x1bOQ"), [
+    { type: "key", name: "f2", alt: false },
+  ]);
+  assertEquals(splitInputChunk("\x1b[12~"), [
+    { type: "key", name: "f2", alt: false },
+  ]);
+  assertEquals(splitInputChunk("\x1b[12;1~"), [
+    { type: "key", name: "f2", alt: false },
+  ]);
+});
+
 test("ctrl letters and enter/newline decode", () => {
   assertEquals(splitInputChunk("\x01"), [
     {

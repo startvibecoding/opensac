@@ -1,6 +1,7 @@
 import {
   coreError,
   type CoreRpcId,
+  type CoreRpcNotification,
   type CoreRpcParams,
   type CoreRpcRequest,
   type CoreRpcResponse,
@@ -55,6 +56,9 @@ export class CoreEventStream {
     { key: string; sessionId: string; runId: string }
   >();
   readonly #requestListeners = new Set<CoreEventRequestListener>();
+  readonly #notificationListeners = new Set<
+    (notification: CoreRpcNotification) => void
+  >();
   readonly #eventListeners = new Set<(event: CoreRuntimeEvent) => void>();
   readonly #pendingRequests = new Map<string, PendingEvent>();
   #closed = false;
@@ -301,6 +305,25 @@ export class CoreEventStream {
     return () => this.#requestListeners.delete(listener);
   }
 
+  onNotification(
+    listener: (notification: CoreRpcNotification) => void,
+  ): () => void {
+    this.#assertOpen();
+    this.#notificationListeners.add(listener);
+    return () => this.#notificationListeners.delete(listener);
+  }
+
+  /** Broadcasts one one-way JSON-RPC notification to every event socket. */
+  notify(method: string, params?: CoreRpcParams): void {
+    this.#assertOpen();
+    const notification: CoreRpcNotification = {
+      jsonrpc: "2.0",
+      method,
+      ...(params === undefined ? {} : { params }),
+    };
+    for (const listener of this.#notificationListeners) listener(notification);
+  }
+
   request(
     id: CoreRpcId,
     method: string,
@@ -352,6 +375,7 @@ export class CoreEventStream {
     this.#rpcOnlyClients.clear();
     this.#attributions.clear();
     this.#requestListeners.clear();
+    this.#notificationListeners.clear();
     this.#eventListeners.clear();
   }
 }

@@ -510,12 +510,16 @@ export class CoreServer {
       });
     });
     const stopRequests = this.#events.onRequest((request) => send(request));
+    const stopNotifications = this.#events.onNotification((notification) =>
+      send(notification),
+    );
     socket.onmessage = (event) => {
       void this.#handleEventSocketMessage(event.data, socket, clientId);
     };
     socket.onclose = () => {
       stopEvents();
       stopRequests();
+      stopNotifications();
       this.#events.unregisterClient(clientId);
     };
   }

@@ -106,6 +106,10 @@ class FakeEventConnection implements TUICoreEventConnection {
     for (const listener of [...this.#listeners]) listener(notification);
   }
 
+  emitNotification(notification: CoreRpcNotification): void {
+    for (const listener of [...this.#listeners]) listener(notification);
+  }
+
   get listenerCount(): number {
     return this.#listeners.size;
   }
@@ -1135,6 +1139,56 @@ test("core TUIService maps agent, delegate, ESM, transient, and compact calls to
     sessionId: "session-1",
     question: "what?",
   });
+});
+
+test("core TUIService projects approval review notifications and take-over calls", async () => {
+  const client = fakeClient(
+    {
+      "session.prompt": {
+        sessionId: "session-1",
+        runId: "run-1",
+        status: "running",
+      },
+      "approval.review.takeover": null,
+    },
+    { freshEvents: true },
+  );
+  const service = createCoreClientTUIService(client);
+  const reviews: unknown[] = [];
+  const stop = service.onApprovalReview?.((event) => reviews.push(event));
+  await service.prompt({ sessionId: "session-1", text: "one" });
+  client.eventConnections[0].emitNotification({
+    jsonrpc: "2.0",
+    method: "approval.review",
+    params: {
+      sessionId: "session-1",
+      runId: "run-1",
+      requestId: "approval-1",
+      approvalId: "approval-1",
+      toolName: "bash",
+      args: { command: "rm -rf build" },
+      state: "reviewing",
+    },
+  });
+  assertEquals(reviews, [
+    {
+      requestId: "approval-1",
+      sessionId: "session-1",
+      runId: "run-1",
+      toolName: "bash",
+      args: { command: "rm -rf build" },
+      state: "reviewing",
+    },
+  ]);
+  await service.takeOverApprovalReview?.({
+    sessionId: "session-1",
+    requestId: "approval-1",
+  });
+  assertEquals(client.calls.at(-1), {
+    method: "approval.review.takeover",
+    params: { sessionId: "session-1", requestId: "approval-1" },
+  });
+  stop?.();
 });
 
 test("core TUIService re-establishes the decision bridge after the Core drops it", async () => {

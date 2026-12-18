@@ -32,6 +32,8 @@ export interface RunContext {
   parentMode?: string;
   /** The per-run iteration budget handle owned by the loop. */
   iterationBudget?: IterationBudget;
+  /** True while the loop is executing a read-only planning turn. */
+  planning?: boolean;
 }
 
 /** Creates an empty run context, optionally seeded with a signal. */

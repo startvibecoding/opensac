@@ -15,7 +15,11 @@ import {
 } from "./sandbox.ts";
 import { Level } from "./sandbox.ts";
 import { createFilePolicy, type FilePolicy } from "./policy.ts";
-import { gitWritePaths } from "./git_paths.ts";
+import { gitScopeFromContext } from "./git.ts";
+import {
+  gitWriteScope as verifiedGitWriteScope,
+  verifiedGitWritePaths,
+} from "./git_paths.ts";
 
 /** Implements sandboxing using macOS sandbox-exec (Seatbelt). */
 export class MacSandbox implements GitAccessSandbox {
@@ -46,7 +50,7 @@ export class MacSandbox implements GitAccessSandbox {
         "legacy strict sandbox is read-only; migrate to standard to enable project writes",
       );
     }
-    return JSON.stringify(gitWritePaths(this.#projectDir));
+    return verifiedGitWriteScope(this.#projectDir, this.#options.deniedPaths);
   }
 
   /** Checks if sandbox-exec is available on this system. */
@@ -88,25 +92,33 @@ export class MacSandbox implements GitAccessSandbox {
     cmd: string,
     opts: ExecOpts,
   ): CommandSpec {
-    return this.#wrap(false, shell, cmd, opts);
+    return this.#wrap(shell, cmd, opts);
   }
 
   wrapCommandWithGitAccess(
-    _signal: AbortSignal | undefined,
+    signal: AbortSignal | undefined,
     shell: string,
     cmd: string,
     opts: ExecOpts,
   ): CommandSpec {
-    return this.#wrap(true, shell, cmd, opts);
+    const scope = gitScopeFromContext(signal);
+    if (scope === "" || scope !== this.gitWriteScope()) {
+      throw new Error("Git write scope changed after approval");
+    }
+    const gitPaths = verifiedGitWritePaths(
+      this.#projectDir,
+      this.#options.deniedPaths,
+    );
+    return this.#wrap(shell, cmd, opts, gitPaths);
   }
 
   #wrap(
-    allowGitWrite: boolean,
     shell: string,
     cmd: string,
     opts: ExecOpts,
+    gitPaths?: string[],
   ): CommandSpec {
-    const profile = this.buildProfile(opts, allowGitWrite);
+    const profile = this.buildProfile(opts, gitPaths !== undefined, gitPaths);
 
     // Create a temporary profile file with a unique name to avoid races.
     let profilePath: string;
@@ -140,7 +152,11 @@ export class MacSandbox implements GitAccessSandbox {
   }
 
   /** Generates a Seatbelt profile string based on the level and policy. */
-  buildProfile(opts: ExecOpts, allowGitWrite = false): string {
+  buildProfile(
+    opts: ExecOpts,
+    allowGitWrite = false,
+    gitPaths: string[] = [],
+  ): string {
     let b = "";
 
     // Default-deny policy; only explicitly allowed operations are permitted.
@@ -174,6 +190,7 @@ export class MacSandbox implements GitAccessSandbox {
     allowedPaths.push(...(this.#options.allowedRead ?? []));
     allowedPaths.push(...(opts.writablePaths ?? []));
     allowedPaths.push(...(opts.readOnlyPaths ?? []));
+    allowedPaths.push(...gitPaths);
 
     for (let p of allowedPaths) {
       const strictProject =

@@ -11,6 +11,7 @@ import {
   CoreSessionNotResidentError,
   parseAgentParams,
   parseApprovalResolveParams,
+  parseApprovalReviewTakeoverParams,
   parseCapabilitySetParams,
   parseConfigParams,
   parseContextUpdateParams,
@@ -394,6 +395,15 @@ export class CoreRuntimeDispatcher {
         const input = parseApprovalResolveParams(params);
         if (input === undefined) throw invalidParams();
         await this.#host.resolveApproval(input);
+        return null;
+      }
+      case CORE_RUNTIME_METHODS.approvalReviewTakeover: {
+        const input = parseApprovalReviewTakeoverParams(params);
+        if (input === undefined) throw invalidParams();
+        if (this.#host.takeOverApprovalReview === undefined) {
+          throw new Error("approval review take-over is unavailable");
+        }
+        await this.#host.takeOverApprovalReview(input);
         return null;
       }
       case CORE_RUNTIME_METHODS.questionResolve: {

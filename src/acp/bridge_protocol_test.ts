@@ -6,6 +6,7 @@ import {
   type ACPBridgeContext,
   mapACPRequestToCore,
   mapCoreEventToACP,
+  mapCoreNotificationToACP,
   mapCoreResponseToACP,
   mapCoreReverseRequestToACP,
 } from "./bridge_protocol.ts";
@@ -133,4 +134,39 @@ test("mapCoreReverseRequestToACP maps approval and question requests", () => {
   });
   assertEquals(question.method, "session/requestQuestion");
   assertEquals(question.idRaw, "42");
+});
+
+test("mapCoreNotificationToACP projects approval review state", () => {
+  const notification = mapCoreNotificationToACP({
+    jsonrpc: "2.0",
+    method: "approval.review",
+    params: {
+      sessionId: "session-1",
+      runId: "run-1",
+      requestId: "approval-1",
+      approvalId: "approval-1",
+      toolName: "bash",
+      state: "denied",
+      reasonCode: "outside_intent",
+      summary: "not requested",
+    },
+  });
+  assertEquals(notification, {
+    jsonrpc: "2.0",
+    method: "_opensac/session_event",
+    params: {
+      sessionId: "session-1",
+      event: "approval_review",
+      requestId: "approval-1",
+      status: "denied",
+      runId: "run-1",
+      toolName: "bash",
+      reasonCode: "outside_intent",
+      summary: "not requested",
+    },
+  });
+  assertEquals(
+    mapCoreNotificationToACP({ jsonrpc: "2.0", method: "other", params: {} }),
+    undefined,
+  );
 });

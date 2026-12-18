@@ -1,6 +1,6 @@
 import { runtime } from "../platform/runtime.ts";
 import * as path from "../compat/path.ts";
-import { canonicalSandboxPath } from "./policy.ts";
+import { canonicalSandboxPath, pathsOverlap } from "./policy.ts";
 
 /**
  * Resolves the project Git metadata directory. A worktree's `.git` is often a
@@ -23,10 +23,27 @@ export function protectedGitPaths(projectDir: string): string[] {
   if (!path.isAbsolute(gitDir)) {
     gitDir = path.join(projectDir, gitDir);
   }
+  let resolvedDir: string | undefined;
   try {
-    paths.push(canonicalSandboxPath(gitDir));
+    resolvedDir = canonicalSandboxPath(gitDir);
+    paths.push(resolvedDir);
   } catch {
     // Keep the unresolved entry when the target cannot be canonicalized.
+  }
+  if (resolvedDir !== undefined) {
+    try {
+      let common = runtime
+        .readTextFileSync(path.join(resolvedDir, "commondir"))
+        .trim();
+      if (common !== "") {
+        if (!path.isAbsolute(common)) {
+          common = path.join(resolvedDir, common);
+        }
+        paths.push(canonicalSandboxPath(common));
+      }
+    } catch {
+      // A missing or unreadable commondir keeps the entry/gitdir protections.
+    }
   }
   return uniquePaths(paths);
 }
@@ -66,11 +83,16 @@ function gitPointer(target: string, prefix: string): string {
  */
 export function gitWritePaths(projectDir: string): string[] {
   const entry = path.join(projectDir, ".git");
+  let entryInfo: ReturnType<typeof runtime.lstatSync>;
   try {
-    const info = runtime.lstatSync(entry);
-    if (info.isDirectory) return [entry];
-  } catch {
-    return [entry];
+    entryInfo = runtime.lstatSync(entry);
+  } catch (err) {
+    if (err instanceof runtime.errors.NotFound) return [entry];
+    throw new Error(`invalid Git metadata entry ${JSON.stringify(entry)}`);
+  }
+  if (entryInfo.isDirectory) return [entry];
+  if (!entryInfo.isFile) {
+    throw new Error(`invalid Git metadata entry ${JSON.stringify(entry)}`);
   }
   const dir = gitPointer(entry, "gitdir:");
   const common = gitPointer(path.join(dir, "commondir"), "");
@@ -83,25 +105,33 @@ export function gitWritePaths(projectDir: string): string[] {
     );
   }
   const backlink = gitPointer(path.join(dir, "gitdir"), "");
-  if (backlink !== entry) {
+  if (backlink !== canonicalSandboxPath(entry)) {
     throw new Error(
       `Git worktree registration does not match ${JSON.stringify(entry)}`,
     );
   }
   const paths = [dir];
+  for (const name of ["config", "packed-refs"]) {
+    const target = path.join(common, name);
+    let info: ReturnType<typeof runtime.lstatSync>;
+    try {
+      info = runtime.lstatSync(target);
+    } catch (err) {
+      if (err instanceof runtime.errors.NotFound) continue;
+      throw new Error(`invalid Git shared file ${JSON.stringify(target)}`);
+    }
+    if (!info.isFile) {
+      throw new Error(`invalid Git shared file ${JSON.stringify(target)}`);
+    }
+    paths.push(target);
+  }
   for (const name of ["objects", "refs", "logs"]) {
     const shared = path.join(common, name);
-    if (name === "logs") {
-      try {
-        runtime.lstatSync(shared);
-      } catch {
-        continue;
-      }
-    }
     let info: ReturnType<typeof runtime.lstatSync>;
     try {
       info = runtime.lstatSync(shared);
-    } catch {
+    } catch (err) {
+      if (name === "logs" && err instanceof runtime.errors.NotFound) continue;
       throw new Error(`invalid Git shared directory ${JSON.stringify(shared)}`);
     }
     if (!info.isDirectory) {
@@ -110,6 +140,35 @@ export function gitWritePaths(projectDir: string): string[] {
     paths.push(shared);
   }
   return paths;
+}
+
+/**
+ * Returns the verified Git write paths only when none of them overlap an
+ * explicitly denied path. A denied path always wins over the one-shot grant.
+ */
+export function verifiedGitWritePaths(
+  projectDir: string,
+  deniedPaths: readonly string[] | undefined,
+): string[] {
+  const paths = gitWritePaths(projectDir);
+  const entry = path.join(projectDir, ".git");
+  for (const denied of deniedPaths ?? []) {
+    const cleanDenied = path.normalize(denied);
+    for (const candidate of [...paths, entry]) {
+      if (pathsOverlap(cleanDenied, path.normalize(candidate))) {
+        throw new Error("Git access conflicts with a denied path");
+      }
+    }
+  }
+  return paths;
+}
+
+/** Produces the canonical JSON scope string for one approved Git write. */
+export function gitWriteScope(
+  projectDir: string,
+  deniedPaths: readonly string[] | undefined,
+): string {
+  return JSON.stringify(verifiedGitWritePaths(projectDir, deniedPaths));
 }
 
 /** Removes duplicate (after cleaning) paths while preserving order. */

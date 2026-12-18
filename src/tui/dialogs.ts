@@ -1133,7 +1133,7 @@ export class SettingsDialog implements DialogController {
             this.#item(
               "approval.aiAutoReview",
               tr.text("settings.field.ai_review"),
-              this.#yesNo(s.approval?.aiAutoReview !== false),
+              this.#yesNo(s.approval?.aiAutoReview === true),
             ),
             this.#item(
               "approval.confirmBeforeWrite",

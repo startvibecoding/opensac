@@ -4,7 +4,12 @@ import { lookPathSync } from "../platform/platform.ts";
 import { normalizeTmpSize, pathsOverlap } from "./policy.ts";
 import { createFilePolicy, type FilePolicy } from "./policy.ts";
 import { gitScopeFromContext } from "./git.ts";
-import { gitWritePaths, protectedGitPaths, uniquePaths } from "./git_paths.ts";
+import {
+  gitWriteScope as verifiedGitWriteScope,
+  protectedGitPaths,
+  uniquePaths,
+  verifiedGitWritePaths,
+} from "./git_paths.ts";
 import {
   type CommandSpec,
   type ExecOpts,
@@ -151,7 +156,7 @@ export class BwrapSandbox implements GitAccessSandbox {
         "legacy strict sandbox is read-only; migrate to standard to enable project writes",
       );
     }
-    return JSON.stringify(gitWritePaths(this.#projectDir));
+    return verifiedGitWriteScope(this.#projectDir, this.#options.deniedPaths);
   }
 
   /** Checks if bwrap is available on this system. */
@@ -259,40 +264,20 @@ export class BwrapSandbox implements GitAccessSandbox {
     cmd: string,
     opts: ExecOpts,
   ): CommandSpec {
-    const requestedScope = gitScopeFromContext(signal);
-    if (requestedScope !== "" && requestedScope !== this.gitWriteScope()) {
+    const currentScope = this.gitWriteScope();
+    if (gitScopeFromContext(signal) !== currentScope) {
       throw new Error("Git write scope changed after approval");
     }
-    let gitPaths =
-      this.#gitPaths.length > 0
-        ? this.#gitPaths
-        : protectedGitPaths(this.#projectDir);
-    if (requestedScope !== "") {
-      try {
-        const parsed = JSON.parse(requestedScope) as unknown;
-        if (
-          Array.isArray(parsed) &&
-          parsed.length > 0 &&
-          parsed.every((p) => typeof p === "string")
-        ) {
-          gitPaths = parsed as string[];
-        }
-      } catch {
-        throw new Error("Git write scope is invalid");
-      }
-    }
-    const deniedPaths = (this.#options.deniedPaths ?? []).filter(
-      (p) => !containsPath(gitPaths, p),
-    );
+    const gitPaths = JSON.parse(currentScope) as string[];
+    // Re-check against the current denied paths so a grant never resurrects a
+    // path that the sandbox was configured to deny.
+    verifiedGitWritePaths(this.#projectDir, this.#options.deniedPaths);
     const allowedWrite = [...(this.#options.allowedWrite ?? [])];
     for (const p of gitPaths) {
-      if (existsSync(p, true) && !containsPath(deniedPaths, p)) {
-        allowedWrite.push(p);
-      }
+      if (existsSync(p, true)) allowedWrite.push(p);
     }
     const effective: Options = {
       ...this.#options,
-      deniedPaths,
       allowedWrite,
       protectGit: false,
     };
@@ -520,11 +505,6 @@ function isProcPath(p: string): boolean {
 function isDevPath(p: string): boolean {
   const clean = path.normalize(p);
   return clean === "/dev" || clean.startsWith(`/dev${path.SEPARATOR}`);
-}
-
-function containsPath(paths: string[], target: string): boolean {
-  const clean = path.normalize(target);
-  return paths.some((p) => path.normalize(p) === clean);
 }
 
 function denied(options: Options, p: string): boolean {

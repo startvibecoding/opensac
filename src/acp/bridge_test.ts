@@ -15,6 +15,11 @@ class FakeBridgeClient implements BridgeCoreClient {
   reverseListener:
     | ((request: import("./bridge_protocol.ts").CoreServerRequest) => void)
     | undefined;
+  notificationListener:
+    | ((
+        notification: import("../core/protocol.ts").CoreRpcNotification,
+      ) => void)
+    | undefined;
 
   async connect(): Promise<void> {}
   async callCore(request: import("../core/protocol.ts").CoreRpcRequest) {
@@ -34,6 +39,14 @@ class FakeBridgeClient implements BridgeCoreClient {
   onEvent(listener: (event: CoreRuntimeEvent) => void): () => void {
     this.eventListener = listener;
     return () => (this.eventListener = undefined);
+  }
+  onNotification(
+    listener: (
+      notification: import("../core/protocol.ts").CoreRpcNotification,
+    ) => void,
+  ): () => void {
+    this.notificationListener = listener;
+    return () => (this.notificationListener = undefined);
   }
   onReverseRequest(
     listener: (
@@ -172,4 +185,71 @@ test("ACPBridge gates pre-initialize methods and correlates reverse responses", 
   assertEquals(client.responses, [
     coreResult("core-approval", { approved: true }),
   ]);
+});
+
+test("ACPBridge forwards approval review notifications and takeover calls", async () => {
+  const client = new FakeBridgeClient();
+  const output: string[] = [];
+  const bridge = new ACPBridge({
+    client,
+    context: { source: "acp", workDir: "/tmp" },
+    initialized: true,
+    write: (line) => {
+      output.push(line);
+    },
+  });
+
+  await bridge.handle(
+    request("opensac/approval/takeover", '"3"', {
+      sessionId: "session-1",
+      requestId: "approval-1",
+    }),
+  );
+  assertEquals(client.calls.at(-1), {
+    method: "approval.review.takeover",
+    params: { sessionId: "session-1", requestId: "approval-1" },
+  });
+
+  client.notificationListener?.({
+    jsonrpc: "2.0",
+    method: "approval.review",
+    params: {
+      sessionId: "session-1",
+      runId: "run-1",
+      requestId: "approval-1",
+      toolName: "bash",
+      state: "reviewing",
+    },
+  });
+  await Promise.resolve();
+  const notification = JSON.parse(output.at(-1)!);
+  assertEquals(notification.method, "_opensac/session_event");
+  assertEquals(notification.params, {
+    sessionId: "session-1",
+    event: "approval_review",
+    requestId: "approval-1",
+    status: "reviewing",
+    runId: "run-1",
+    toolName: "bash",
+  });
+  await bridge.close();
+});
+
+test("ACPBridge initialize advertises approval review and takeover features", async () => {
+  const client = new FakeBridgeClient();
+  const output: string[] = [];
+  const bridge = new ACPBridge({
+    client,
+    context: { source: "acp", workDir: "/tmp" },
+    write: (line) => {
+      output.push(line);
+    },
+  });
+  await bridge.handle(request("initialize", '"9"'));
+  const response = JSON.parse(output.at(-1)!);
+  assertEquals(response.result._meta["opensac.dev"].features, [
+    "approvalReview",
+    "approvalTakeover",
+  ]);
+  await bridge.close();
 });
