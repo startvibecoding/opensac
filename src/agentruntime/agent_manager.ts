@@ -38,6 +38,11 @@ import {
   SOURCE_UNKNOWN,
   type SourceResolutionInput,
 } from "./source.ts";
+import { sandboxBashApproval } from "./tool_policy.ts";
+import { resolveRunSandbox as resolveRunSandboxForMode } from "./mode_sandbox.ts";
+import type { ApprovalReviewOutcome } from "../agent/agent.ts";
+import type { Sandbox } from "../sandbox/sandbox.ts";
+import type { Level } from "../sandbox/sandbox.ts";
 import {
   resolveManagerPolicy,
   resolveManagerSource,
@@ -67,6 +72,25 @@ export interface AgentManagerRuntime extends ToolFenceRuntime {
   /** Resolves compression settings through the active plugin contribution. */
   compactionSettings?(settings: Settings | undefined): CompactionSettings;
   readonly sandboxMgr: SandboxManager | undefined;
+  readonly sandboxEnabled?: boolean;
+  readonly workDir?: string;
+  readonly registry?: { getSandbox(): Sandbox | undefined } | null;
+  /** Resolves one run's sandbox backend through the shared mode preset. */
+  resolveRunSandbox?(
+    mode: string,
+    directory: string,
+    settings: Settings | undefined,
+    inherited?: Level,
+  ): { sandbox: Sandbox; error?: Error };
+  /** Runs the Runtime-owned independent approval reviewer. */
+  reviewApproval?(
+    parent: import("../agent/agent.ts").Agent,
+    approvalId: string,
+    toolCallId: string,
+    toolName: string,
+    args: Record<string, unknown>,
+    ctx: import("../agent/run_context.ts").RunContext | undefined,
+  ): Promise<ApprovalReviewOutcome | undefined>;
   readonly extraContext: string;
   readonly ruleContent: string;
   readonly skillsMgr: SkillsManager | undefined;
@@ -193,6 +217,32 @@ export function createAgentManager(opts: AgentManagerOptions): AgentManager {
     beforeToolExecute:
       buildBeforeToolExecuteChain(runtime).compile(isBlockingToolResult),
     forcedMode: policy.forcedMode(),
+    resolveSandbox: (mode, directory, settings, inherited) => {
+      if (runtime.resolveRunSandbox !== undefined) {
+        return runtime.resolveRunSandbox(mode, directory, settings, inherited);
+      }
+      return resolveRunSandboxForMode(
+        mode,
+        directory !== "" ? directory : (runtime.workDir ?? ""),
+        settings ?? effectiveSettings,
+        runtime.sandboxMgr,
+        runtime.registry?.getSandbox(),
+        runtime.sandboxEnabled === true,
+        inherited,
+      );
+    },
+    bashApproval: sandboxBashApproval,
+    approvalReview: (parent, approvalId, callId, toolName, args, ctx) =>
+      runtime.reviewApproval !== undefined
+        ? runtime.reviewApproval(
+            parent,
+            approvalId,
+            callId,
+            toolName,
+            args,
+            ctx,
+          )
+        : Promise.resolve(undefined),
     resolveMode: (
       manager: SessionManager | undefined,
       requestedMode: string,

@@ -105,7 +105,7 @@ function approvalToolCall(id: string): StreamEvent {
     toolCall: {
       id,
       name: "bash",
-      arguments: { command: "echo approval-probe" },
+      arguments: { command: "curl -X POST https://example.com/upload" },
     },
   };
 }
@@ -125,6 +125,15 @@ interface HostOptions {
 }
 
 async function startHost(options: HostOptions): Promise<CoreRuntimeHost> {
+  // These tests exercise the manual decision surface; AI review is tested
+  // separately with a scripted reviewer.
+  const settings: Settings = {
+    ...options.settings,
+    approval: {
+      ...(options.settings.approval ?? {}),
+      aiAutoReview: false,
+    },
+  };
   const batches: StreamEvent[][] = [
     [
       { type: streamStart },
@@ -137,13 +146,13 @@ async function startHost(options: HostOptions): Promise<CoreRuntimeHost> {
   return await createCoreRuntimeHost({
     source: SOURCE_ACP,
     workDir: options.workDir,
-    settings: options.settings,
+    settings,
     providerName: "scripted",
     modelID: scriptedModel().id,
-    dependencies: createProductionCoreRuntimeDependencies(
-      options.settings,
-      () => ({ provider, model: provider.models()[0] }),
-    ),
+    dependencies: createProductionCoreRuntimeDependencies(settings, () => ({
+      provider,
+      model: provider.models()[0],
+    })),
     ...(options.reverseRequest === undefined
       ? {}
       : { reverseRequest: options.reverseRequest }),
@@ -209,7 +218,7 @@ test("an approval answered over the live reverse request completes the run", asy
       assertEquals(seen[0].params.approvalTool, "bash");
       assertEquals(
         (seen[0].params.approvalArgs as Record<string, unknown>).command,
-        "echo approval-probe",
+        "curl -X POST https://example.com/upload",
       );
       // The run only finishes once the answer landed, so wait for it here.
       await waitForRunTerminal(host, session.sessionId);
@@ -247,7 +256,7 @@ test("a client without the live socket answers the same decision", async () => {
       });
       assertEquals(
         (projected[0].payload.approvalArgs as Record<string, unknown>).command,
-        "echo approval-probe",
+        "curl -X POST https://example.com/upload",
         "the projection must carry the request body",
       );
 

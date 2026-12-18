@@ -318,7 +318,6 @@ function cmdMode(host: CommandHost, parts: string[]): CommandResult {
   const tr = host.translator;
   if (parts.length > 1) {
     switch (parts[1]) {
-      case "plan":
       case "agent":
       case "yolo":
       case "os":

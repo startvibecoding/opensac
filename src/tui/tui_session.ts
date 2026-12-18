@@ -2036,12 +2036,9 @@ export class TUISession implements CommandHost {
     this.input.updateSuggestions();
   }
 
-  /** Cycles plan → agent → yolo → os (Go cycleMode). */
+  /** Cycles agent → yolo → os. */
   cycleMode(): void {
     switch (this.#mode) {
-      case "plan":
-        this.#mode = "agent";
-        break;
       case "agent":
         this.#mode = "yolo";
         break;
@@ -2049,10 +2046,8 @@ export class TUISession implements CommandHost {
         this.#mode = "os";
         break;
       case "os":
-        this.#mode = "plan";
-        break;
       default:
-        this.#mode = "yolo";
+        this.#mode = "agent";
     }
     this.#syncSessionConfig();
     this.controller.addMessage(

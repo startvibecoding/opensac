@@ -6,25 +6,47 @@
 import { runtime } from "../platform/runtime.ts";
 import * as path from "../compat/path.ts";
 import { lookPathSync, shellArgs, tempDir } from "../platform/platform.ts";
+import { protectedGitPaths } from "./git_paths.ts";
 import {
   type CommandSpec,
   type ExecOpts,
+  type GitAccessSandbox,
   type Options,
-  type Sandbox,
 } from "./sandbox.ts";
 import { Level } from "./sandbox.ts";
+import { createFilePolicy, type FilePolicy } from "./policy.ts";
+import { gitWritePaths } from "./git_paths.ts";
 
 /** Implements sandboxing using macOS sandbox-exec (Seatbelt). */
-export class MacSandbox implements Sandbox {
+export class MacSandbox implements GitAccessSandbox {
   #level: Level;
   #projectDir: string;
   #options: Options;
   #available: boolean | undefined;
+  #filePolicy: FilePolicy;
 
   constructor(projectDir: string, level: Level, opts: Options = {}) {
     this.#level = level;
     this.#projectDir = path.resolve(projectDir);
     this.#options = opts;
+    this.#filePolicy = createFilePolicy(this.#projectDir, level, opts);
+  }
+
+  checkFileAccess(target: string, write: boolean): Error | undefined {
+    return this.#filePolicy.checkFileAccess(target, write);
+  }
+
+  gitWriteProtected(): boolean {
+    return this.#options.protectGit === true;
+  }
+
+  gitWriteScope(): string {
+    if (this.#level === Level.Strict) {
+      throw new Error(
+        "legacy strict sandbox is read-only; migrate to standard to enable project writes",
+      );
+    }
+    return JSON.stringify(gitWritePaths(this.#projectDir));
   }
 
   /** Checks if sandbox-exec is available on this system. */
@@ -66,7 +88,25 @@ export class MacSandbox implements Sandbox {
     cmd: string,
     opts: ExecOpts,
   ): CommandSpec {
-    const profile = this.buildProfile(opts);
+    return this.#wrap(false, shell, cmd, opts);
+  }
+
+  wrapCommandWithGitAccess(
+    _signal: AbortSignal | undefined,
+    shell: string,
+    cmd: string,
+    opts: ExecOpts,
+  ): CommandSpec {
+    return this.#wrap(true, shell, cmd, opts);
+  }
+
+  #wrap(
+    allowGitWrite: boolean,
+    shell: string,
+    cmd: string,
+    opts: ExecOpts,
+  ): CommandSpec {
+    const profile = this.buildProfile(opts, allowGitWrite);
 
     // Create a temporary profile file with a unique name to avoid races.
     let profilePath: string;
@@ -100,7 +140,7 @@ export class MacSandbox implements Sandbox {
   }
 
   /** Generates a Seatbelt profile string based on the level and policy. */
-  buildProfile(opts: ExecOpts): string {
+  buildProfile(opts: ExecOpts, allowGitWrite = false): string {
     let b = "";
 
     // Default-deny policy; only explicitly allowed operations are permitted.
@@ -150,6 +190,14 @@ export class MacSandbox implements Sandbox {
       p = seatbeltQuotePath(p);
       if (p !== "") {
         b += `(deny file-read* file-write* (subpath "${p}"))\n`;
+      }
+    }
+    if (this.#options.protectGit === true && !allowGitWrite) {
+      for (const p of protectedGitPaths(this.#projectDir)) {
+        const quoted = seatbeltQuotePath(p);
+        if (quoted !== "") {
+          b += `(deny file-write* (subpath "${quoted}"))\n`;
+        }
       }
     }
 

@@ -66,11 +66,9 @@ import {
 } from "../context/tokenizer.ts";
 import { type Hint } from "../imageproc/mod.ts";
 import { type Registry, type ToolContext } from "../tools/tool.ts";
-import { type Sandbox } from "../sandbox/sandbox.ts";
 import type { Manager as SessionManager } from "../session/manager.ts";
 import { runUserEntryID } from "../session/run_user_message.ts";
 import { type IterationBudgetPolicy } from "./iteration_budget.ts";
-import { needsApproval } from "./agent_approval.ts";
 import {
   type AgentContext,
   cloneAgentContext,
@@ -213,9 +211,21 @@ import {
   type TaskPlan,
 } from "../tools/mod.ts";
 import { createNoneSandbox } from "../sandbox/none.ts";
-import { contextWithGitAccess, gitAccessRequired } from "../sandbox/git.ts";
-import { Level } from "../sandbox/sandbox.ts";
-import { bashCommandArg } from "./agent_approval.ts";
+import { contextWithGitAccess, contextWithGitScope } from "../sandbox/git.ts";
+import { Level, type Sandbox } from "../sandbox/sandbox.ts";
+import {
+  aiReviewEnabled,
+  appendReviewIntent,
+  approvalReviewDecision,
+  approvalReviewOperation,
+  bashCommandArg,
+  type ApprovalReview,
+  type ApprovalReviewRequest,
+  type BashDecision,
+  needsApproval,
+  reviewUserIntent,
+  sanitizeReviewOperation,
+} from "./agent_approval.ts";
 import {
   buildOutputRecoveryMessage,
   buildStreamRecoveryMessage,
@@ -414,6 +424,25 @@ export interface Config {
   maxTokens?: number;
   maxTokensUserSet?: boolean;
   sandboxMgr?: Sandbox;
+  /** The per-run sandbox backend resolved by the Runtime for this Run. */
+  runSandbox?: Sandbox;
+  /** Set when the required run sandbox could not be realized. */
+  sandboxError?: Error;
+  /** Step-wise bash approval classifier owned by the shared Runtime. */
+  bashApproval?: (
+    command: string,
+    backend: Sandbox | undefined,
+    blacklist: string[],
+  ) => BashDecision;
+  /** Runtime-owned independent reviewer for Agent-mode approvals. */
+  approvalReview?: (
+    parent: Agent,
+    approvalId: string,
+    toolCallId: string,
+    toolName: string,
+    args: Record<string, unknown>,
+    ctx: RunContext | undefined,
+  ) => Promise<ApprovalReviewOutcome | undefined>;
   settings?: Settings;
   /** Auto-approval (allow.json): autoEdit, editPaths, bash rules. */
   allow?: AllowConfig;
@@ -524,6 +553,13 @@ export interface TurnUpdate {
   context?: AgentContext | null;
   model?: Model;
   thinkingLevel?: ThinkingLevel;
+}
+
+/** Returned from the Runtime-owned approval reviewer callback. */
+export interface ApprovalReviewOutcome {
+  review: ApprovalReview;
+  /** True when the user took over and the approval falls back to manual. */
+  takenOver?: boolean;
 }
 
 /** Passed to BeforeToolCall. */
@@ -696,6 +732,8 @@ export class Agent {
   /** Pending tool-approval decision resolvers keyed by approval ID. */
   #pendingApprovals = new Map<string, (approved: boolean) => void>();
   #approvalCounter = 0;
+  /** Bounded, sanitized user intent used as approval-review material. */
+  #reviewIntent = "";
   /** Pending question-answer resolvers keyed by question ID. */
   #pendingQuestions = new Map<string, (answer: string) => void>();
   #questionCounter = 0;
@@ -841,7 +879,7 @@ export class Agent {
     }
     let toolDefs = registry.modeTools(this.config.mode ?? "");
     let hostedTools: ToolDefinition[] = [];
-    if (this.config.minimalTools !== true) {
+    if (this.config.minimalTools !== true && this.config.mode !== "os") {
       hostedTools =
         nativeWebToolDefinitions(this.config.settings, this.config.provider) ??
         [];
@@ -1429,7 +1467,11 @@ export class Agent {
    * NeedsApproval reports whether a tool call needs user approval under the
    * agent's current mode, allow rules, and settings.
    */
-  needsApproval(toolName: string, args: Record<string, unknown>): boolean {
+  needsApproval(
+    toolName: string,
+    args: Record<string, unknown>,
+    decision?: BashDecision,
+  ): boolean {
     return needsApproval(
       {
         mode: this.config.mode ?? "",
@@ -1438,7 +1480,99 @@ export class Agent {
       },
       toolName,
       args,
+      decision,
     );
+  }
+
+  /** Reports whether the AI reviewer is the active Agent-mode approver. */
+  aiReviewEnabled(): boolean {
+    return aiReviewEnabled(this.config.mode ?? "", this.config.settings);
+  }
+
+  /** Returns the sandbox backend this run's tools should use. */
+  approvalSandbox(): Sandbox | undefined {
+    if (this.config.runSandbox !== undefined) return this.config.runSandbox;
+    return this.config.sandboxMgr;
+  }
+
+  /** Reports whether the effective run sandbox enforces isolation. */
+  sandboxed(): boolean {
+    const backend = this.approvalSandbox();
+    return backend !== undefined && backend.level() !== Level.None;
+  }
+
+  /** Evaluates one bash call through the Runtime step-wise classifier. */
+  bashDecision(toolName: string, args: Record<string, unknown>): BashDecision {
+    if (
+      toolName !== "bash" ||
+      this.config.mode !== "agent" ||
+      this.config.bashApproval === undefined
+    ) {
+      return {};
+    }
+    const command = bashCommandArg(args) ?? "";
+    const blacklist = this.config.settings?.approval?.bashBlacklist ?? [];
+    return this.config.bashApproval(command, this.approvalSandbox(), blacklist);
+  }
+
+  /**
+   * Builds the bounded review material for one pending approval. It is called
+   * by the Runtime reviewer and re-run after review to reject stale input.
+   */
+  approvalReviewInput(
+    tool: string,
+    args: Record<string, unknown>,
+  ): { ok: boolean; request?: ApprovalReviewRequest } {
+    if (tool === "" || args === undefined || args === null) {
+      return { ok: false };
+    }
+    const operation = approvalReviewOperation(tool, args);
+    if (operation === "") return { ok: false };
+    if (this.#reviewIntent === "") return { ok: false };
+    const request: ApprovalReviewRequest = {
+      tool,
+      operation,
+      intent: this.#reviewIntent,
+    };
+    if (args["async"] === true) request.async = true;
+    if (tool === "git_access") {
+      const reason = typeof args["reason"] === "string" ? args["reason"] : "";
+      const grant = sanitizeReviewOperation(reason, 4096);
+      if (grant === "") return { ok: false };
+      request.grant = grant;
+    }
+    const registry = this.#registry;
+    if (registry !== undefined) {
+      const workDir = sanitizeReviewOperation(registry.getWorkDir(), 1024);
+      if (workDir === "") return { ok: false };
+      request.workDir = workDir;
+      if (tool === "write" || tool === "edit" || tool === "insert") {
+        let target = "";
+        try {
+          target = registry.resolvePath(operation);
+        } catch {
+          return { ok: false };
+        }
+        if (sanitizeReviewOperation(target, 1024) === "") {
+          return { ok: false };
+        }
+        request.operation = target;
+      }
+    }
+    const backend = this.approvalSandbox();
+    if (backend !== undefined) {
+      switch (backend.level()) {
+        case Level.Strict:
+          request.sandbox = "strict";
+          break;
+        case Level.Standard:
+          request.sandbox = "standard";
+          break;
+        default:
+          request.sandbox = "none";
+      }
+    }
+    return { ok: true, request };
   }
 
   /**
@@ -1966,6 +2100,7 @@ export class Agent {
     for (const msg of messages) {
       this.sendEvent(ch, { type: EVENT_MESSAGE_START, message: msg });
       this.sendEvent(ch, { type: EVENT_MESSAGE_END, message: msg });
+      this.#reviewIntent = appendReviewIntent(this.#reviewIntent, msg);
       this.#messages = [...this.#messages, msg];
       this.#messageIds = [...this.#messageIds, ""];
       this.#context.messages = [...this.#context.messages, msg];
@@ -3430,45 +3565,124 @@ export class Agent {
           return toolResult(reason, undefined, true);
         }
       }
-      // Git metadata one-shot approval.
-      let gitAccessApproved = false;
+      // A required run sandbox that could not be realized fails closed.
+      if (tc.name === "bash" && this.config.sandboxError !== undefined) {
+        const reason = this.config.sandboxError.message;
+        this.sendEvent(ch, {
+          type: EVENT_TOOL_EXECUTION_END,
+          toolCallId: tc.id,
+          toolName: tc.name,
+          toolResult: reason,
+          toolError: this.config.sandboxError,
+          toolExecutionState: TOOL_EXECUTION_INTERRUPTED,
+        });
+        return toolResult(reason, undefined, true);
+      }
+      const approval = this.bashDecision(tc.name, params);
+      if ((approval.blockReason ?? "") !== "") {
+        const reason = approval.blockReason ?? "";
+        this.sendEvent(ch, {
+          type: EVENT_TOOL_EXECUTION_END,
+          toolCallId: tc.id,
+          toolName: tc.name,
+          toolResult: reason,
+          toolError: new Error(reason),
+          toolExecutionState: TOOL_EXECUTION_INTERRUPTED,
+        });
+        return toolResult(reason, undefined, true);
+      }
       if (
-        tc.name === "bash" &&
-        this.config.mode !== "yolo" &&
-        this.config.mode !== "os" &&
-        this.config.sandboxMgr !== undefined &&
-        this.config.sandboxMgr.level() !== Level.None
+        (tc.name === "write" || tc.name === "edit" || tc.name === "insert") &&
+        this.config.runSandbox !== undefined &&
+        this.sandboxed()
       ) {
-        const command = bashCommandArg(params);
-        if (command !== undefined && gitAccessRequired(command, "")) {
-          const request = {
-            command,
-            reason:
-              "This command may access protected .git metadata. Allow once?",
-          };
-          gitAccessApproved = await this.resolveToolApproval(
-            ctx,
-            ch,
-            tc.id,
-            "git_access",
-            request,
-          );
-          if (!gitAccessApproved) {
-            const reason =
-              "Git metadata access denied; .git is protected by the sandbox";
+        const rawPath = params["path"];
+        if (typeof rawPath === "string" && rawPath !== "") {
+          let resolved = "";
+          try {
+            resolved = this.#registry!.resolvePath(rawPath);
+          } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
             this.sendEvent(ch, {
               type: EVENT_TOOL_EXECUTION_END,
               toolCallId: tc.id,
               toolName: tc.name,
-              toolResult: reason,
-              toolError: new Error(reason),
+              toolResult: message,
+              toolError: new Error(message),
               toolExecutionState: TOOL_EXECUTION_INTERRUPTED,
             });
-            return toolResult(reason, undefined, true);
+            return toolResult(message, undefined, true);
           }
+          const policy = this.config.runSandbox as Sandbox & {
+            checkFileAccess?: (p: string, w: boolean) => Error | undefined;
+          };
+          const accessErr = policy.checkFileAccess?.(resolved, true);
+          if (accessErr !== undefined) {
+            this.sendEvent(ch, {
+              type: EVENT_TOOL_EXECUTION_END,
+              toolCallId: tc.id,
+              toolName: tc.name,
+              toolResult: accessErr.message,
+              toolError: accessErr,
+              toolExecutionState: TOOL_EXECUTION_INTERRUPTED,
+            });
+            return toolResult(accessErr.message, undefined, true);
+          }
+          params = { ...params, path: resolved };
         }
       }
-      if (this.needsApproval(tc.name, params)) {
+      // Step-wise approval: one-shot Git metadata access is decided separately
+      // and must not be combined with other command segments.
+      let gitAccessApproved = false;
+      let gitScope = "";
+      if (approval.gitAccess === true) {
+        const command = bashCommandArg(params) ?? "";
+        const backend = this.approvalSandbox() as
+          (Sandbox & { gitWriteScope?: () => string }) | undefined;
+        try {
+          gitScope = backend?.gitWriteScope?.() ?? "";
+        } catch (err) {
+          const reason = err instanceof Error ? err.message : String(err);
+          this.sendEvent(ch, {
+            type: EVENT_TOOL_EXECUTION_END,
+            toolCallId: tc.id,
+            toolName: tc.name,
+            toolResult: reason,
+            toolError: new Error(reason),
+            toolExecutionState: TOOL_EXECUTION_INTERRUPTED,
+          });
+          return toolResult(reason, undefined, true);
+        }
+        const request: Record<string, unknown> = {
+          command,
+          reason:
+            "Allow Git metadata writes for this command only: " + gitScope,
+          workDir: this.#registry?.getWorkDir() ?? "",
+          agentId: this.#id,
+        };
+        if (params["async"] === true) request["async"] = true;
+        gitAccessApproved = await this.resolveToolApproval(
+          ctx,
+          ch,
+          tc.id,
+          "git_access",
+          request,
+        );
+        if (!gitAccessApproved) {
+          const reason =
+            "Git metadata access denied; .git is protected by the sandbox";
+          this.sendEvent(ch, {
+            type: EVENT_TOOL_EXECUTION_END,
+            toolCallId: tc.id,
+            toolName: tc.name,
+            toolResult: reason,
+            toolError: new Error(reason),
+            toolExecutionState: TOOL_EXECUTION_INTERRUPTED,
+          });
+          return toolResult(reason, undefined, true);
+        }
+      }
+      if (!gitAccessApproved && this.needsApproval(tc.name, params, approval)) {
         const approved = await this.resolveToolApproval(
           ctx,
           ch,
@@ -3477,7 +3691,7 @@ export class Agent {
           params,
         );
         if (!approved) {
-          const reason = "Tool execution denied by user";
+          const reason = "Tool execution denied by reviewer";
           this.sendEvent(ch, {
             type: EVENT_TOOL_EXECUTION_END,
             toolCallId: tc.id,
@@ -3513,8 +3727,15 @@ export class Agent {
           },
         };
         toolCtx = contextWithQuestionAsker(toolCtx, asker);
+        if (this.config.runSandbox !== undefined) {
+          toolCtx = { ...toolCtx, runSandbox: this.config.runSandbox };
+        }
         if (toolCtx.signal !== undefined) {
-          contextWithGitAccess(toolCtx.signal, gitAccessApproved);
+          if (gitAccessApproved && gitScope !== "") {
+            contextWithGitScope(toolCtx.signal, gitScope);
+          } else {
+            contextWithGitAccess(toolCtx.signal, gitAccessApproved);
+          }
         }
         let claim: ToolExecutionClaim = { kind: "skipped" };
         try {
@@ -3715,10 +3936,12 @@ export class Agent {
   }
 
   /**
-   * Resolves one tool approval: a durable decision lookup, then a configured
-   * approval handler, then an interactive request raced against cancellation.
+   * Resolves one tool approval: a durable decision lookup, then the Runtime AI
+   * reviewer when Agent-mode AI review is enabled, then a configured approval
+   * handler, then an interactive request raced against cancellation. AI review
+   * failures deny the call and never fall back to a manual wait.
    */
-  resolveToolApproval(
+  async resolveToolApproval(
     ctx: RunContext,
     ch: EventSink,
     toolCallId: string,
@@ -3731,8 +3954,49 @@ export class Agent {
         toolName,
         args,
       );
-      if (found) return Promise.resolve(approved);
+      if (found) return approved;
     }
+    if (this.aiReviewEnabled()) {
+      if (this.config.approvalReview === undefined) return false;
+      this.#approvalCounter += 1;
+      const approvalId = `approval-${this.#id}-${this.#approvalCounter}`;
+      let outcome: ApprovalReviewOutcome | undefined;
+      try {
+        outcome = await this.config.approvalReview(
+          this,
+          approvalId,
+          toolCallId,
+          toolName,
+          args,
+          ctx,
+        );
+      } catch {
+        return false;
+      }
+      if (outcome === undefined) return false;
+      if (outcome.takenOver === true) {
+        return this.resolveToolApprovalManual(
+          ctx,
+          ch,
+          toolCallId,
+          toolName,
+          args,
+        );
+      }
+      const decision = approvalReviewDecision(outcome.review);
+      return decision.decided && decision.approved;
+    }
+    return this.resolveToolApprovalManual(ctx, ch, toolCallId, toolName, args);
+  }
+
+  /** Manual approval path: configured handler, then interactive event wait. */
+  resolveToolApprovalManual(
+    ctx: RunContext,
+    ch: EventSink,
+    toolCallId: string,
+    toolName: string,
+    args: Record<string, unknown>,
+  ): Promise<boolean> {
     if (this.config.approvalHandler !== undefined) {
       return Promise.resolve(
         this.config.approvalHandler(toolCallId, toolName, args),
@@ -3891,6 +4155,9 @@ export class Agent {
       wallClock = normalized.maxWallClock;
     }
     const runStart = Date.now();
+    if (this.aiReviewEnabled()) {
+      this.#reviewIntent = reviewUserIntent(this.#messages);
+    }
     this.setRunContext(runCtx);
     try {
       let consecutiveNoText = 0;
@@ -3990,6 +4257,7 @@ export class Agent {
             for (const msg of steeringMessages) {
               this.sendEvent(ch, { type: EVENT_MESSAGE_START, message: msg });
               this.sendEvent(ch, { type: EVENT_MESSAGE_END, message: msg });
+              this.#reviewIntent = appendReviewIntent(this.#reviewIntent, msg);
               this.#messages = [...this.#messages, msg];
               this.#messageIds = [...this.#messageIds, ""];
               this.#context.messages = [...this.#context.messages, msg];
@@ -5023,6 +5291,7 @@ export class Agent {
             for (const msg of steeringMessages) {
               this.sendEvent(ch, { type: EVENT_MESSAGE_START, message: msg });
               this.sendEvent(ch, { type: EVENT_MESSAGE_END, message: msg });
+              this.#reviewIntent = appendReviewIntent(this.#reviewIntent, msg);
               this.#messages = [...this.#messages, msg];
               this.#messageIds = [...this.#messageIds, ""];
               this.#context.messages = [...this.#context.messages, msg];

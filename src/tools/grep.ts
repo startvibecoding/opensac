@@ -107,7 +107,7 @@ export class GrepTool implements Tool {
     const pv = params["path"];
     if (typeof pv === "string" && pv !== "") {
       try {
-        searchPath = this.#registry.resolvePath(pv);
+        searchPath = this.#registry.resolveToolPath(ctx, pv, false);
       } catch (err) {
         throw new Error(`invalid path: ${messageOf(err)}`);
       }
@@ -167,7 +167,13 @@ export class GrepTool implements Tool {
     let scan: GrepScan;
     try {
       scan = await scanGrepFiles(
-        walkGrepFiles(searchPath, includeGlob, ctx.signal),
+        walkGrepFiles(
+          searchPath,
+          includeGlob,
+          ctx.signal,
+          (target) =>
+            this.#registry.checkFileAccess(ctx, target, false) === undefined,
+        ),
         (lines, remaining) => matcher.match(lines, remaining),
         maxResults,
         ctx.signal,
@@ -300,11 +306,15 @@ async function* walkGrepFiles(
   root: string,
   includeGlob: GlobSet | null,
   signal: AbortSignal | undefined,
+  allow?: (target: string) => boolean,
 ): AsyncGenerator<GrepFile> {
   throwIfAborted(signal);
   const info = nodeRuntime.lstatSync(root);
   if (!info.isDirectory) {
-    if (shouldIncludeGrepPath(root, path.basename(root), includeGlob)) {
+    if (
+      (allow === undefined || allow(root)) &&
+      shouldIncludeGrepPath(root, path.basename(root), includeGlob)
+    ) {
       yield { path: root, rel: path.basename(root) };
     }
     return;
@@ -312,7 +322,7 @@ async function* walkGrepFiles(
 
   const stack = new IgnoreStack(false, false, 0);
   stack.loadBaseRules(root);
-  yield* walkGrepDir(root, root, stack, includeGlob, signal);
+  yield* walkGrepDir(root, root, stack, includeGlob, signal, allow);
 }
 
 async function* walkGrepDir(
@@ -321,6 +331,7 @@ async function* walkGrepDir(
   stack: IgnoreStack,
   includeGlob: GlobSet | null,
   signal: AbortSignal | undefined,
+  allow?: (target: string) => boolean,
 ): AsyncGenerator<GrepFile> {
   throwIfAborted(signal);
   stack.push(dir);
@@ -335,9 +346,17 @@ async function* walkGrepDir(
       throwIfAborted(signal);
       const full = path.join(dir, entry.name);
       const isDir = entry.isDirectory;
+      if (allow !== undefined && !allow(full)) continue;
       if (stack.isIgnored(full, isDir)) continue;
       if (isDir) {
-        yield* walkGrepDir(root, full, stack.clone(), includeGlob, signal);
+        yield* walkGrepDir(
+          root,
+          full,
+          stack.clone(),
+          includeGlob,
+          signal,
+          allow,
+        );
         continue;
       }
       let rel: string;

@@ -726,9 +726,9 @@ const SETTINGS_CYCLES: Record<string, { values: string[]; def: string }> = {
     values: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
     def: "medium",
   },
-  defaultMode: { values: ["plan", "agent", "yolo", "os"], def: "yolo" },
+  defaultMode: { values: ["agent", "yolo", "os"], def: "yolo" },
   "sandbox.level": {
-    values: ["none", "standard", "strict"],
+    values: ["none", "standard"],
     def: "none",
   },
 };
@@ -791,6 +791,11 @@ export class SettingsDialog implements DialogController {
               "defaultMode",
               tr.text("settings.field.default_mode"),
               this.#value(s.defaultMode ?? "yolo"),
+            ),
+            this.#item(
+              "approval.aiAutoReview",
+              tr.text("settings.field.ai_review"),
+              this.#yesNo(s.approval?.aiAutoReview === true),
             ),
             this.#doneItem(),
           ],
@@ -1026,11 +1031,6 @@ export class SettingsDialog implements DialogController {
           title: tr.text("settings.category.sandbox"),
           items: [
             this.#item(
-              "sandbox.enabled",
-              tr.text("settings.label.enabled"),
-              this.#yesNo(s.sandbox?.enabled === true),
-            ),
-            this.#item(
               "sandbox.level",
               tr.text("settings.field.level"),
               this.#value(s.sandbox?.level ?? "none"),
@@ -1131,9 +1131,14 @@ export class SettingsDialog implements DialogController {
           title: tr.text("settings.category.approval"),
           items: [
             this.#item(
+              "approval.aiAutoReview",
+              tr.text("settings.field.ai_review"),
+              this.#yesNo(s.approval?.aiAutoReview !== false),
+            ),
+            this.#item(
               "approval.confirmBeforeWrite",
               tr.text("settings.field.confirm_before_write"),
-              this.#boolPtrSummary(s.approval?.confirmBeforeWrite, true),
+              this.#boolPtrSummary(s.approval?.confirmBeforeWrite, false),
             ),
             this.#inputItem(
               "approval.bashWhitelist",
@@ -1256,7 +1261,8 @@ export class SettingsDialog implements DialogController {
           label: tr.text("settings.category.approval"),
           description: tr.text(
             "settings.summary.approval",
-            this.#boolPtrSummary(s.approval?.confirmBeforeWrite, true),
+            this.#yesNo(s.approval?.aiAutoReview === true),
+            this.#boolPtrSummary(s.approval?.confirmBeforeWrite, false),
             (s.approval?.bashWhitelist ?? []).length,
             (s.approval?.bashBlacklist ?? []).length,
           ),
@@ -1515,7 +1521,23 @@ export class SettingsDialog implements DialogController {
       return;
     }
     if (value === "approval.confirmBeforeWrite") {
-      this.#cycleOptionalBool("approval.confirmBeforeWrite", true);
+      const s = this.#settings;
+      this.#save({
+        approval: {
+          ...(s.approval ?? {}),
+          confirmBeforeWrite: s.approval?.confirmBeforeWrite !== true,
+        },
+      });
+      return;
+    }
+    if (value === "approval.aiAutoReview") {
+      const s = this.#settings;
+      this.#save({
+        approval: {
+          ...(s.approval ?? {}),
+          aiAutoReview: s.approval?.aiAutoReview !== true,
+        },
+      });
       return;
     }
     // Plain booleans: flip and save.
@@ -1604,6 +1626,21 @@ export class SettingsDialog implements DialogController {
     const current = this.#readField(field) ?? spec.def;
     const idx = spec.values.indexOf(current);
     const next = spec.values[(idx + 1) % spec.values.length];
+    if (field === "sandbox.level") {
+      const s = this.#settings;
+      this.#save({
+        sandbox: {
+          ...(s.sandbox ?? {
+            enabled: false,
+            level: "none",
+            allowNetwork: false,
+          }),
+          enabled: next !== "none",
+          level: next,
+        },
+      });
+      return;
+    }
     this.#save({ [field]: next });
   }
 

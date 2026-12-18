@@ -71,7 +71,7 @@ export class FindTool implements Tool {
   }
 
   async execute(
-    _ctx: ToolContext,
+    ctx: ToolContext,
     params: Record<string, unknown>,
   ): Promise<ToolResult> {
     const pattern =
@@ -86,7 +86,7 @@ export class FindTool implements Tool {
     const pv = params["path"];
     if (typeof pv === "string" && pv !== "") {
       try {
-        searchPath = this.#registry.resolvePath(pv);
+        searchPath = this.#registry.resolveToolPath(ctx, pv, false);
       } catch (err) {
         throw new Error(`invalid path: ${messageOf(err)}`);
       }
@@ -124,6 +124,8 @@ export class FindTool implements Tool {
       maxResults,
       results,
       null,
+      (target) =>
+        this.#registry.checkFileAccess(ctx, target, false) === undefined,
     );
 
     results.sort();
@@ -143,6 +145,7 @@ async function walk(
   maxResults: number,
   out: string[],
   parentStack: IgnoreStack | null,
+  allow?: (target: string) => boolean,
 ): Promise<void> {
   if (out.length >= maxResults) return;
 
@@ -167,6 +170,7 @@ async function walk(
     if (out.length >= maxResults) return;
     const full = path.join(dir, entry.name);
     const isDir = entry.isDirectory;
+    if (allow !== undefined && !allow(full)) continue;
     if (stack.isIgnored(full, isDir)) continue;
 
     if (isDir) {
@@ -180,6 +184,7 @@ async function walk(
         maxResults,
         out,
         stack,
+        allow,
       );
       continue;
     }

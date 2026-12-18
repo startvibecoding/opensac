@@ -63,6 +63,8 @@ export interface ToolContext {
   parentMode?: string;
   /** The per-run iteration budget handle owned by the agent loop. */
   iterationBudget?: IterationBudget;
+  /** The per-run sandbox backend resolved by the Runtime for this Run. */
+  runSandbox?: Sandbox;
 }
 
 /**
@@ -355,6 +357,36 @@ export class Registry {
   /** Returns tool definitions for all registered tools. */
   definitions(): ToolDefinition[] {
     return this.all().map((t) => toolDefinition(t));
+  }
+
+  /** Returns the effective sandbox backend for one tool call. */
+  runSandbox(ctx: ToolContext | undefined): Sandbox | undefined {
+    return ctx?.runSandbox ?? this.#sandbox;
+  }
+
+  /** Resolves a path and enforces the run sandbox's file-level policy. */
+  resolveToolPath(
+    ctx: ToolContext | undefined,
+    p: string,
+    write: boolean,
+  ): string {
+    const resolved = this.resolvePath(p);
+    const err = this.checkFileAccess(ctx, resolved, write);
+    if (err !== undefined) throw err;
+    return resolved;
+  }
+
+  /** Checks one resolved path against the effective backend's file policy. */
+  checkFileAccess(
+    ctx: ToolContext | undefined,
+    target: string,
+    write: boolean,
+  ): Error | undefined {
+    const backend = this.runSandbox(ctx);
+    if (backend?.checkFileAccess !== undefined) {
+      return backend.checkFileAccess(target, write);
+    }
+    return undefined;
   }
 
   getSandbox(): Sandbox | undefined {

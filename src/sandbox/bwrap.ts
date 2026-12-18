@@ -2,7 +2,9 @@ import { runtime as nodeRuntime } from "../platform/runtime.ts";
 import * as path from "../compat/path.ts";
 import { lookPathSync } from "../platform/platform.ts";
 import { normalizeTmpSize, pathsOverlap } from "./policy.ts";
-import { protectedGitPaths, uniquePaths } from "./git_paths.ts";
+import { createFilePolicy, type FilePolicy } from "./policy.ts";
+import { gitScopeFromContext } from "./git.ts";
+import { gitWritePaths, protectedGitPaths, uniquePaths } from "./git_paths.ts";
 import {
   type CommandSpec,
   type ExecOpts,
@@ -107,12 +109,12 @@ export class BwrapSandbox implements GitAccessSandbox {
   #capabilities: BwrapCapabilities | undefined;
   #options: Options;
   #gitPaths: string[];
+  #filePolicy: FilePolicy;
 
   constructor(projectDir: string, level: Level, opts: Options = {}) {
     const absDir = path.resolve(projectDir);
     const bwrapPath = opts.bwrapPath || findBwrap();
-    // .git is intentionally visible to sandboxed commands. Keep resolving its
-    // paths for one-shot Git access handling, but do not deny them.
+    // Resolve protected Git metadata for one-shot write handling.
     const gitPaths = opts.protectGit ? protectedGitPaths(absDir) : [];
 
     const effective: Options = { ...opts };
@@ -132,6 +134,24 @@ export class BwrapSandbox implements GitAccessSandbox {
     this.#bwrapPath = bwrapPath;
     this.#options = effective;
     this.#gitPaths = uniquePaths(gitPaths);
+    this.#filePolicy = createFilePolicy(absDir, level, effective);
+  }
+
+  checkFileAccess(target: string, write: boolean): Error | undefined {
+    return this.#filePolicy.checkFileAccess(target, write);
+  }
+
+  gitWriteProtected(): boolean {
+    return this.#options.protectGit === true;
+  }
+
+  gitWriteScope(): string {
+    if (this.#level === Level.Strict) {
+      throw new Error(
+        "legacy strict sandbox is read-only; migrate to standard to enable project writes",
+      );
+    }
+    return JSON.stringify(gitWritePaths(this.#projectDir));
   }
 
   /** Checks if bwrap is available on this system. */
@@ -234,12 +254,33 @@ export class BwrapSandbox implements GitAccessSandbox {
    * temporary transform.
    */
   wrapCommandWithGitAccess(
-    _signal: AbortSignal | undefined,
+    signal: AbortSignal | undefined,
     shell: string,
     cmd: string,
     opts: ExecOpts,
   ): CommandSpec {
-    const gitPaths = this.#gitPaths;
+    const requestedScope = gitScopeFromContext(signal);
+    if (requestedScope !== "" && requestedScope !== this.gitWriteScope()) {
+      throw new Error("Git write scope changed after approval");
+    }
+    let gitPaths =
+      this.#gitPaths.length > 0
+        ? this.#gitPaths
+        : protectedGitPaths(this.#projectDir);
+    if (requestedScope !== "") {
+      try {
+        const parsed = JSON.parse(requestedScope) as unknown;
+        if (
+          Array.isArray(parsed) &&
+          parsed.length > 0 &&
+          parsed.every((p) => typeof p === "string")
+        ) {
+          gitPaths = parsed as string[];
+        }
+      } catch {
+        throw new Error("Git write scope is invalid");
+      }
+    }
     const deniedPaths = (this.#options.deniedPaths ?? []).filter(
       (p) => !containsPath(gitPaths, p),
     );
@@ -253,6 +294,7 @@ export class BwrapSandbox implements GitAccessSandbox {
       ...this.#options,
       deniedPaths,
       allowedWrite,
+      protectGit: false,
     };
     return this.#spec(effective, shell, cmd, opts);
   }
@@ -335,6 +377,13 @@ export class BwrapSandbox implements GitAccessSandbox {
         args.push("--ro-bind", this.#projectDir, this.#projectDir);
       } else {
         args.push("--bind", this.#projectDir, this.#projectDir);
+      }
+      if (options.protectGit) {
+        for (const gitPath of this.#gitPaths) {
+          if (existsSync(gitPath, true)) {
+            args.push("--ro-bind", gitPath, gitPath);
+          }
+        }
       }
     }
 

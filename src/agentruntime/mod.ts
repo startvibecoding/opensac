@@ -25,6 +25,8 @@ export * from "./event_hub.ts";
 export * from "./agent_manager.ts";
 export * from "./session_options.ts";
 export * from "./tool_policy.ts";
+export * from "./mode_sandbox.ts";
+export * from "./approval_review.ts";
 export * from "./attachment.ts";
 export * from "./media_type.ts";
 export * from "./input.ts";

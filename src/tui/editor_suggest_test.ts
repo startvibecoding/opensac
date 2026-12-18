@@ -266,10 +266,10 @@ test("commandArgumentSuggestionItems suggests known arguments", () => {
   const mode = commandArgumentSuggestionItems("/mode ");
   assertEquals(
     mode.map((i) => i.value),
-    ["/mode plan", "/mode agent", "/mode yolo", "/mode os"],
+    ["/mode agent", "/mode yolo", "/mode os"],
   );
   const modeP = commandArgumentSuggestionItems("/mode p");
-  assertEquals(modeP.length, 4); // full list; dropdown filters by prefix
+  assertEquals(modeP.length, 3); // full list; dropdown filters by prefix
 
   const tuilang = commandArgumentSuggestionItems("/tuilang global ");
   assertEquals(

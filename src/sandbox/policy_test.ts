@@ -3,7 +3,8 @@
 import { runtime } from "../platform/runtime.ts";
 import { assert, assertEquals, assertThrows } from "../compat/assert.ts";
 import * as path from "../compat/path.ts";
-import { normalizeOptions, parseTmpSize } from "./policy.ts";
+import { normalizeOptions, parseTmpSize, createFilePolicy } from "./policy.ts";
+import { Level } from "./sandbox.ts";
 import { test } from "#testing";
 
 test("normalizeTmpSize", () => {
@@ -52,12 +53,12 @@ test("normalizeOptions rejects overlapping allow and deny", () => {
   assert((err as Error).message.includes("overlaps"));
 });
 
-test("normalizeOptions keeps .git visible", () => {
+test("normalizeOptions preserves explicit .git deny", () => {
   const project = runtime.makeTempDirSync({ prefix: "sbx-" });
   const opts = normalizeOptions(project, {
     deniedPaths: [path.join(project, ".git")],
   });
-  assertEquals(opts.deniedPaths, []);
+  assertEquals(opts.deniedPaths, [path.join(project, ".git")]);
 });
 
 test("normalizeOptions canonicalizes relative paths", () => {
@@ -74,4 +75,23 @@ test("normalizeOptions rejects deny containing project", () => {
     normalizeOptions(project, { deniedPaths: [path.dirname(project)] }),
   );
   assert((err as Error).message.includes("contains project"));
+});
+
+test("FilePolicy protects project configuration and Git writes", () => {
+  const project = runtime.makeTempDirSync({ prefix: "sbx-" });
+  const policy = createFilePolicy(project, Level.Standard, {});
+  assert(
+    policy.checkFileAccess(
+      path.join(project, ".opensac", "settings.json"),
+      true,
+    ) !== undefined,
+  );
+  assert(
+    policy.checkFileAccess(path.join(project, ".git", "config"), true) !==
+      undefined,
+  );
+  assert(
+    policy.checkFileAccess(path.join(project, "src", "index.ts"), true) ===
+      undefined,
+  );
 });

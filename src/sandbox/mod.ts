@@ -17,6 +17,8 @@ export {
 } from "./sandbox.ts";
 export {
   canonicalSandboxPath,
+  createFilePolicy,
+  FilePolicy,
   normalizeOptions,
   normalizeTmpSize,
   parseTmpSize,
@@ -24,11 +26,13 @@ export {
 } from "./policy.ts";
 export {
   contextWithGitAccess,
+  contextWithGitScope,
   gitAccessFromContext,
   gitAccessRequired,
+  gitScopeFromContext,
   isGitDeniedPath,
 } from "./git.ts";
-export { protectedGitPaths, uniquePaths } from "./git_paths.ts";
+export { gitWritePaths, protectedGitPaths, uniquePaths } from "./git_paths.ts";
 export { createNoneSandbox, NoneSandbox } from "./none.ts";
 export {
   type BwrapCapabilities,

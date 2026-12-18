@@ -18,7 +18,7 @@ import {
   thinkingXHigh,
 } from "../provider/types.ts";
 import { qualifiedModel } from "../provider/factory/factory.ts";
-import { MODE_AGENT, MODE_OS, MODE_PLAN, MODE_YOLO } from "./source.ts";
+import { MODE_AGENT, MODE_OS, MODE_YOLO } from "./source.ts";
 
 /** One select option in a mutable session setting. */
 export interface SessionConfigOption {
@@ -52,6 +52,20 @@ export const CONFIG_OPTION_WEB_SEARCH = "web_search";
  * with `forkWithExpert` instead.
  */
 export const CONFIG_OPTION_EXPERT = "expert";
+
+/** The three selectable work modes (legacy read-only planning is not a mode). */
+export function modeChoices(): SessionConfigOptionChoice[] {
+  return [
+    { value: MODE_AGENT, name: "Agent" },
+    { value: MODE_YOLO, name: "Yolo" },
+    { value: MODE_OS, name: "OS" },
+  ];
+}
+
+/** Values of the selectable work modes in selector order. */
+export function selectableModes(): string[] {
+  return modeChoices().map((choice) => choice.value);
+}
 
 /** The set of providers available to a session runtime. */
 export type ProviderCatalog = Record<string, Provider>;
@@ -143,12 +157,7 @@ export function sessionConfigOptionsWithProviders(
       name: "Mode",
       category: "mode",
       currentValue: mode,
-      options: [
-        { value: MODE_AGENT, name: "Agent" },
-        { value: MODE_PLAN, name: "Plan" },
-        { value: MODE_YOLO, name: "Yolo" },
-        { value: MODE_OS, name: "OS" },
-      ],
+      options: modeChoices(),
     },
   ];
   if (model !== null && model.reasoning) {

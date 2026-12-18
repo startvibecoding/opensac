@@ -51,9 +51,12 @@ import {
 } from "../tools/tool.ts";
 import {
   type AgentLoopConfig,
+  type ApprovalReviewOutcome,
   type Config,
   createAgentWithLoopConfig,
 } from "./agent.ts";
+import type { BashDecision } from "./agent_approval.ts";
+import { type Sandbox } from "../sandbox/sandbox.ts";
 import {
   type BeforeToolCallContext,
   type BeforeToolExecuteContext,
@@ -100,6 +103,26 @@ export interface AgentFactoryOptions {
    */
   expertIdentity?: string;
   expertRoster?: string;
+  /** Resolves the per-run sandbox backend (mode preset + inheritance). */
+  resolveSandbox?: (
+    mode: string,
+    directory: string,
+    settings: Settings | undefined,
+    inherited?: import("../sandbox/sandbox.ts").Level,
+  ) => { sandbox: Sandbox; error?: Error };
+  bashApproval?: (
+    command: string,
+    backend: Sandbox | undefined,
+    blacklist: string[],
+  ) => BashDecision;
+  approvalReview?: (
+    parent: import("./agent.ts").Agent,
+    approvalId: string,
+    toolCallId: string,
+    toolName: string,
+    args: Record<string, unknown>,
+    ctx: import("./run_context.ts").RunContext | undefined,
+  ) => Promise<ApprovalReviewOutcome | undefined>;
 }
 
 /** Specifies per-agent overrides. */
@@ -184,6 +207,11 @@ export class AgentFactory {
     | undefined;
   expertIdentity = "";
   expertRoster = "";
+  /** Per-run sandbox resolution and inherited parent sandbox boundary. */
+  resolveSandbox?: AgentFactoryOptions["resolveSandbox"];
+  bashApproval?: AgentFactoryOptions["bashApproval"];
+  approvalReview?: AgentFactoryOptions["approvalReview"];
+  parentSandbox?: Sandbox;
   /**
    * Installed by AgentManager during shared Runtime assembly. Used only for
    * manager-created top-level agents, never for child agents.
@@ -277,6 +305,9 @@ export function createAgentFactory(
   f.beforeToolCallForSession = opts.beforeToolCallForSession;
   f.expertIdentity = opts.expertIdentity ?? "";
   f.expertRoster = opts.expertRoster ?? "";
+  f.resolveSandbox = opts.resolveSandbox;
+  f.bashApproval = opts.bashApproval;
+  f.approvalReview = opts.approvalReview;
   return f;
 }
 
@@ -351,7 +382,20 @@ function createAgentFromFactory(
   }
 
   // Create per-agent Registry with isolated workDir/sandbox/JobManager.
-  const sb = sandboxForMode(f, mode);
+  let sb: Sandbox;
+  let sandboxError: Error | undefined;
+  if (f.resolveSandbox !== undefined) {
+    const resolved = f.resolveSandbox(
+      mode,
+      workDir,
+      f.settings,
+      f.parentSandbox?.level(),
+    );
+    sb = resolved.sandbox;
+    sandboxError = resolved.error;
+  } else {
+    sb = sandboxForMode(f, mode);
+  }
   const registry = createRegistryWithConfig({
     workDir,
     sandbox: sb,
@@ -423,6 +467,10 @@ function createAgentFromFactory(
     thinkingLevel,
     maxTokens: resolveMaxTokens(model),
     sandboxMgr: sb,
+    runSandbox: sb,
+    sandboxError,
+    bashApproval: f.bashApproval,
+    approvalReview: f.approvalReview,
     settings: f.settings,
     allow: f.allow,
     session: sess,
@@ -494,6 +542,9 @@ export function withParentRuntimeConfig(
     keepRecentTokens: 0,
   };
   clone.approvalHandler = cfg.approvalHandler;
+  clone.bashApproval = cfg.bashApproval;
+  clone.approvalReview = cfg.approvalReview;
+  clone.parentSandbox = cfg.runSandbox;
   clone.beforeToolCall = cfg.beforeToolCall;
   clone.beforeToolExecute = cfg.beforeToolExecute;
   clone.forcedMode = cfg.forcedMode ?? "";

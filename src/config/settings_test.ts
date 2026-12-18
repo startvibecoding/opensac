@@ -215,9 +215,10 @@ test("core settings serialize explicit values", () => {
   });
 });
 
-test("default settings confirmBeforeWrite and plan tool", () => {
+test("default settings approval and plan tool", () => {
   const s = defaultSettings();
-  assertEquals(s.approval!.confirmBeforeWrite, true);
+  assertEquals(s.approval!.confirmBeforeWrite, false);
+  assertEquals(s.approval!.aiAutoReview, true);
   assert(isPlanToolEnabled(s));
   assert(isUpdateCheckEnabled(s));
 });
@@ -606,7 +607,8 @@ test("loadSettingsWithMeta creates sparse default file", () => {
       `"maxRetries": 5`,
       `"baseDelayMs": 3000`,
       `"approval"`,
-      `"confirmBeforeWrite": true`,
+      `"aiAutoReview": true`,
+      `"confirmBeforeWrite": false`,
     ]) {
       assert(text.includes(want), `missing ${want}`);
     }
@@ -757,6 +759,34 @@ test("loadSettingsFor applies env overrides and project settings", () => {
   });
 });
 
+test("project settings cannot change the global approval reviewer", () => {
+  withConfigDir((tmp) => {
+    const project = path.join(tmp, "proj");
+    nodeRuntime.mkdirSync(path.join(project, ".opensac"), { recursive: true });
+    const configDir = path.join(tmp, "config");
+    nodeRuntime.mkdirSync(configDir, { recursive: true });
+    nodeRuntime.writeTextFileSync(
+      path.join(configDir, "settings.json"),
+      JSON.stringify({ approval: { aiAutoReview: false } }),
+    );
+    nodeRuntime.writeTextFileSync(
+      path.join(project, ".opensac", "settings.json"),
+      JSON.stringify({ approval: { aiAutoReview: true } }),
+    );
+    assertEquals(loadSettingsFor(project).approval?.aiAutoReview, false);
+    const prev = nodeRuntime.cwd();
+    nodeRuntime.chdir(project);
+    try {
+      assertEquals(
+        loadSettingsWithMeta().settings.approval?.aiAutoReview,
+        false,
+      );
+    } finally {
+      nodeRuntime.chdir(prev);
+    }
+  });
+});
+
 test("isProjectDir", () => {
   const tmp = nodeRuntime.makeTempDirSync({ prefix: "proj-" });
   assertEquals(isProjectDir(""), false);
@@ -894,5 +924,15 @@ test("dshMarket settings round-trip sparsely", () => {
       enabled: false,
       catalogFile: "/tmp/local-plugins.json",
     });
+  });
+});
+
+test("legacy global settings without aiAutoReview keep manual approval", () => {
+  withConfigDir((tmp) => {
+    const p = path.join(tmp, "config", "settings.json");
+    nodeRuntime.mkdirSync(path.dirname(p), { recursive: true });
+    nodeRuntime.writeTextFileSync(p, JSON.stringify({ approval: {} }));
+    assertEquals(loadSettingsFor(".").approval?.aiAutoReview, false);
+    assertEquals(loadGlobalSettingsOrDefault().approval?.aiAutoReview, false);
   });
 });

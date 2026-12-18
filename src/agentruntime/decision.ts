@@ -5,6 +5,7 @@
 // the `(DecisionRequest, error)` multiple return maps to a returned request
 // that throws on failure.
 
+import { type ApprovalReviewAudit } from "../agent/agent_approval.ts";
 import { type DecisionRecord } from "./decision_record.ts";
 import { replayDecisions } from "./decision_replay.ts";
 
@@ -14,6 +15,14 @@ export type DecisionKind = string;
 export const DECISION_APPROVAL: DecisionKind = "approval";
 export const DECISION_QUESTION: DecisionKind = "question";
 
+/** The one-shot target bound to an approval decision. */
+export interface ApprovalTarget {
+  callId: string;
+  operation: string;
+  scope: string;
+  deadline: Date;
+}
+
 /** The adapter-neutral identity of a pending decision. */
 export interface DecisionRequest {
   id: string;
@@ -22,6 +31,8 @@ export interface DecisionRequest {
   kind: DecisionKind;
   /** Adapter-owned resume callback bound after registration. */
   resolve?: (value: string) => void;
+  /** Approval target bound by the Runtime, used for review/take-over. */
+  target?: ApprovalTarget;
 }
 
 /** The adapter-neutral result of resolving a decision. */
@@ -30,6 +41,8 @@ export interface DecisionResolution {
   kind?: DecisionKind;
   status: string;
   value?: string;
+  /** Audit metadata for an AI-reviewed approval decision. */
+  review?: ApprovalReviewAudit;
 }
 
 /**
@@ -41,6 +54,54 @@ export class DecisionService {
   #resolving = new Set<string>();
   #resolved = new Map<string, DecisionResolution>();
   #resolvedRequests = new Map<string, DecisionRequest>();
+  #reviewCancels = new Map<string, () => void>();
+  #takenOver = new Set<string>();
+
+  /**
+   * Installs the in-flight reviewer's cancellation hook so a user take-over
+   * stops the reviewer before opening manual approval.
+   */
+  setApprovalReviewCancel(id: string, cancel: () => void): void {
+    if (id === "" || !this.#pending.has(id)) return;
+    this.#reviewCancels.set(id, cancel);
+  }
+
+  clearApprovalReviewCancel(id: string): void {
+    this.#reviewCancels.delete(id);
+  }
+
+  /**
+   * Revokes the AI reviewer's submission eligibility for one pending approval.
+   * Returns true when a live reviewer was taken over; the caller then falls
+   * back to manual approval on the same pending request ID.
+   */
+  takeOverApprovalReview(id: string): boolean {
+    if (id === "") return false;
+    const request = this.#pending.get(id);
+    if (request === undefined || request.kind !== DECISION_APPROVAL)
+      return false;
+    if (
+      request.target !== undefined &&
+      Date.now() >= request.target.deadline.getTime()
+    ) {
+      return false;
+    }
+    const cancel = this.#reviewCancels.get(id);
+    if (cancel === undefined) return false;
+    this.#takenOver.add(id);
+    this.#reviewCancels.delete(id);
+    try {
+      cancel();
+    } catch {
+      // The reviewer is best-effort to stop; eligibility is already revoked.
+    }
+    return true;
+  }
+
+  /** Reports whether one pending approval was taken over by the user. */
+  wasTakenOverApprovalReview(id: string): boolean {
+    return this.#takenOver.has(id);
+  }
 
   /**
    * Restores the latest pending durable decisions without binding protocol
@@ -164,6 +225,13 @@ export class DecisionService {
     ) {
       throw new Error(`decision kind mismatch: ${resolution.id}`);
     }
+    if (
+      resolution.review !== undefined &&
+      request.target !== undefined &&
+      Date.now() >= request.target.deadline.getTime()
+    ) {
+      throw new Error(`approval review is no longer active: ${resolution.id}`);
+    }
     if (this.#resolving.has(resolution.id)) {
       throw new Error(
         `decision resolution is already in progress: ${resolution.id}`,
@@ -194,6 +262,8 @@ export class DecisionService {
     this.#resolving.delete(resolution.id);
     this.#pending.delete(resolution.id);
     this.#resolvers.delete(resolution.id);
+    this.#reviewCancels.delete(resolution.id);
+    this.#takenOver.delete(resolution.id);
     this.#resolved.set(resolution.id, resolution);
     this.#resolvedRequests.set(resolution.id, request);
     return request;
@@ -213,6 +283,15 @@ export class DecisionService {
       requests.push(request);
       const resolver = this.#resolvers.get(id);
       if (resolver !== undefined) callbacks.set(id, resolver);
+      const cancelReview = this.#reviewCancels.get(id);
+      if (cancelReview !== undefined) {
+        this.#reviewCancels.delete(id);
+        try {
+          cancelReview();
+        } catch {
+          // The review is already stopped; clearing proceeds regardless.
+        }
+      }
       this.#resolving.add(id);
     }
     const cleared: DecisionRequest[] = [];
@@ -230,6 +309,8 @@ export class DecisionService {
       if (callbackErr === null) {
         this.#pending.delete(request.id);
         this.#resolvers.delete(request.id);
+        this.#reviewCancels.delete(request.id);
+        this.#takenOver.delete(request.id);
         this.#resolved.set(request.id, {
           id: request.id,
           kind: request.kind,

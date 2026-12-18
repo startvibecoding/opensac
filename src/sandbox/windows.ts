@@ -1,8 +1,15 @@
 import { runtime } from "../platform/runtime.ts";
 import * as path from "../compat/path.ts";
 import { shellArgs } from "../platform/platform.ts";
-import { type CommandSpec, type ExecOpts, type Sandbox } from "./sandbox.ts";
+import {
+  type CommandSpec,
+  type ExecOpts,
+  type Options,
+  type Sandbox,
+} from "./sandbox.ts";
 import { Level } from "./sandbox.ts";
+import { createFilePolicy, type FilePolicy } from "./policy.ts";
+import { gitWritePaths } from "./git_paths.ts";
 
 /**
  * Implements a basic sandbox for Windows.
@@ -14,10 +21,31 @@ import { Level } from "./sandbox.ts";
 export class WinSandbox implements Sandbox {
   #level: Level;
   #projectDir: string;
+  #options: Options;
+  #filePolicy: FilePolicy;
 
-  constructor(projectDir: string, level: Level) {
+  constructor(projectDir: string, level: Level, opts: Options = {}) {
     this.#level = level;
     this.#projectDir = path.resolve(projectDir);
+    this.#options = opts;
+    this.#filePolicy = createFilePolicy(this.#projectDir, level, opts);
+  }
+
+  checkFileAccess(target: string, write: boolean): Error | undefined {
+    return this.#filePolicy.checkFileAccess(target, write);
+  }
+
+  gitWriteProtected(): boolean {
+    return this.#options.protectGit === true;
+  }
+
+  gitWriteScope(): string {
+    if (this.#level === Level.Strict) {
+      throw new Error(
+        "legacy strict sandbox is read-only; migrate to standard to enable project writes",
+      );
+    }
+    return JSON.stringify(gitWritePaths(this.#projectDir));
   }
 
   /** Returns the resolved project directory. */
@@ -109,8 +137,12 @@ export class WinSandbox implements Sandbox {
 }
 
 /** Creates a new Windows sandbox. */
-export function createWinSandbox(projectDir: string, level: Level): WinSandbox {
-  return new WinSandbox(projectDir, level);
+export function createWinSandbox(
+  projectDir: string,
+  level: Level,
+  opts: Options = {},
+): WinSandbox {
+  return new WinSandbox(projectDir, level, opts);
 }
 
 function splitEnvVar(s: string): [string, string | undefined] {

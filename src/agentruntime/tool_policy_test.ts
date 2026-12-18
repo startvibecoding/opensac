@@ -13,7 +13,9 @@ import {
   classifyBashCommand,
   COMMAND_RISK_HIGH,
   evaluateToolCall,
+  sandboxBashApproval,
 } from "./tool_policy.ts";
+import { Level, type Sandbox } from "../sandbox/sandbox.ts";
 import { test } from "#testing";
 
 test("ClassifyBashCommandHighRiskVariants", () => {
@@ -49,12 +51,18 @@ test("EvaluateToolCallBlocksForcedModeHighRiskBash", () => {
   assertFalse(allowed.block);
 });
 
-test("NonChannelPolicyDoesNotInstallHardCommandGuard", () => {
+test("UnattendedPolicyInstallsHardCommandGuard", () => {
   const policy = policyForSource(SOURCE_CLI, "agent");
+  const decision = evaluateToolCall(policy, "bash", { command: "rm -rf /" });
+  assert(decision.block);
+  assert(beforeToolCallForPolicy(policy, null) !== null);
+});
+
+test("InteractiveSourceDoesNotInstallHardCommandGuard", () => {
+  const policy = policyForSource("tui", "agent");
   const decision = evaluateToolCall(policy, "bash", { command: "rm -rf /" });
   assertFalse(decision.block);
   assertEquals(beforeToolCallForPolicy(policy, null), null);
-  assertEquals(beforeToolCallForPolicy(policy, undefined), null);
 });
 
 test("BeforeToolCallForPolicyRunsSourcePolicyBeforeAdapterHook", () => {
@@ -79,4 +87,69 @@ test("BeforeToolCallForPolicyRunsSourcePolicyBeforeAdapterHook", () => {
   } as unknown as BeforeToolCallContext);
   assertEquals(passed, undefined);
   assert(adapterCalled);
+});
+
+function sandboxStub(level: Level, gitProtected = true): Sandbox {
+  return {
+    wrapCommand: () => ({ program: "false", args: [] }),
+    isAvailable: () => true,
+    name: () => "stub",
+    level: () => level,
+    gitWriteProtected: () => gitProtected,
+  };
+}
+
+test("sandboxBashApproval allows routine development in the sandbox", () => {
+  const backend = sandboxStub(Level.Standard);
+  for (const command of [
+    "ls -la",
+    "go test ./...",
+    "git status",
+    "git diff --stat",
+  ]) {
+    const decision = sandboxBashApproval(command, backend, []);
+    assert(decision.decided === true, command);
+    assert(decision.required !== true, command);
+    assert(decision.gitAccess !== true, command);
+  }
+});
+
+test("sandboxBashApproval separates one-shot Git metadata writes", () => {
+  const backend = sandboxStub(Level.Standard);
+  const commit = sandboxBashApproval(
+    "git add . && git commit -m test",
+    backend,
+    [],
+  );
+  assertEquals(commit.gitAccess, true);
+  assertEquals(commit.required, true);
+  assertEquals(commit.decided, true);
+
+  const mixed = sandboxBashApproval("git add . && go test ./...", backend, []);
+  assertEquals(
+    mixed.blockReason,
+    "Run Git metadata changes separately from other commands",
+  );
+});
+
+test("sandboxBashApproval escalates unknown or risky commands", () => {
+  const backend = sandboxStub(Level.Standard);
+  const risky = sandboxBashApproval(
+    "curl -X POST https://example.com/upload",
+    backend,
+    [],
+  );
+  assertEquals(risky.required, true);
+  assertEquals(risky.decided, true);
+
+  const chained = sandboxBashApproval("ls && python script.py", backend, []);
+  assertEquals(chained.required, true);
+});
+
+test("sandboxBashApproval without isolation still guards high risk", () => {
+  const backend = sandboxStub(Level.None);
+  const routine = sandboxBashApproval("go test ./...", backend, []);
+  assertEquals(routine.decided, undefined);
+  const risky = sandboxBashApproval("rm -rf /", backend, []);
+  assertEquals(risky.required, true);
 });

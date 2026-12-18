@@ -103,7 +103,7 @@ export class ReadTool implements Tool {
   }
 
   async execute(
-    _ctx: ToolContext,
+    ctx: ToolContext,
     params: Record<string, unknown>,
   ): Promise<ToolResult> {
     const pathParam = params["path"];
@@ -112,7 +112,7 @@ export class ReadTool implements Tool {
     }
     let p = pathParam;
     try {
-      p = this.#registry.resolvePath(p);
+      p = this.#registry.resolveToolPath(ctx, p, false);
     } catch (err) {
       throw new Error(`invalid path: ${messageOf(err)}`);
     }

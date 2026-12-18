@@ -209,8 +209,19 @@ export class BashTool implements Tool, ExecutionTimeoutProvider {
 
     const env = this.baseEnv();
 
-    const sb = this.#registry.getSandbox();
+    const sb = ctx.runSandbox ?? this.#registry.getSandbox();
     const additionalDirs = this.#registry.getAdditionalDirectories();
+
+    if (sb && sb.level() !== Level.None && !sb.isAvailable()) {
+      const provider = sb as unknown as { availabilityError?: () => Error };
+      const detail =
+        typeof provider.availabilityError === "function"
+          ? provider.availabilityError()
+          : undefined;
+      throw new Error(
+        `required sandbox ${sb.name()} is unavailable${detail ? `: ${detail.message}` : ""}`,
+      );
+    }
 
     if (sb && sb.isAvailable()) {
       const opts: ExecOpts = {
