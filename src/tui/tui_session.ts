@@ -1946,12 +1946,20 @@ export class TUISession implements CommandHost {
     workDir: string,
   ): Promise<TUISessionView> {
     try {
-      return await this.#service.openSession({ sessionId, workDir });
+      return await this.#service.openSession({
+        sessionId,
+        workDir,
+        source: SOURCE_TUI,
+      });
     } catch (error) {
       if (!isSessionNotResident(error)) throw error;
       // The answer arrives before any work starts, so re-opening and sending the
       // same request again is safe and is what the dedicated code asks for.
-      return await this.#service.openSession({ sessionId, workDir });
+      return await this.#service.openSession({
+        sessionId,
+        workDir,
+        source: SOURCE_TUI,
+      });
     }
   }
 

@@ -320,17 +320,23 @@ export function parseSessionIdParams(
  */
 export function parseSessionOpenParams(
   params: CoreRpcParams | undefined,
-): { sessionId: string; workDir?: string } | undefined {
+): { sessionId: string; workDir?: string; source?: string } | undefined {
   const base = parseSessionIdParams(params);
   if (base === undefined) return undefined;
   const object = runtimeParamsObject(params)!;
   const workDir = optionalString(object, "workDir");
-  if (workDir === null) return undefined;
+  const source = optionalString(object, "source");
+  if (workDir === null || source === null) return undefined;
   // An empty or blank `workDir` means "not supplied", exactly like omitting the
   // key: a front end that serializes an unset directory must not silently scope
   // the open to a path that cannot match any session's cwd.
   const trimmed = (workDir ?? "").trim();
-  return trimmed === "" ? base : { ...base, workDir: trimmed };
+  const trimmedSource = (source ?? "").trim();
+  return {
+    ...base,
+    ...(trimmed === "" ? {} : { workDir: trimmed }),
+    ...(trimmedSource === "" ? {} : { source: trimmedSource }),
+  };
 }
 
 /** Parses one persisted-session listing request (optional work directory). */

@@ -31,6 +31,7 @@ import {
   SOURCE_TUI,
   SOURCE_UNKNOWN,
   SOURCE_WE_CHAT,
+  SOURCE_WEB,
   SourceConflictError,
   sourceFromSessionHeader,
   sourceWaitsForMembers,
@@ -263,8 +264,12 @@ test("IsValidMode and member waiting", () => {
   assert(isValidMode("yolo"));
   assertFalse(isValidMode("bogus"));
   assert(sourceWaitsForMembers(SOURCE_TUI));
+  assert(sourceWaitsForMembers(SOURCE_WEB));
   assert(sourceWaitsForMembers(SOURCE_ACP));
   assertFalse(sourceWaitsForMembers(SOURCE_CLI));
+  const web = resolvePolicy({ requested: SOURCE_WEB }, "", "yolo", "yolo");
+  assertEquals(web.error, null);
+  assertEquals(web.resolution.source, SOURCE_WEB);
 });
 
 test("ResolveSourceFromSession rejects an empty session ID", () => {

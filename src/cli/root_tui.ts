@@ -19,6 +19,7 @@ import { type Settings } from "../config/mod.ts";
 import { configDir } from "../config/mod.ts";
 import { CoreClient } from "../core/client.ts";
 import { nodeReentryArgs } from "../core/node_entry.ts";
+import { SOURCE_TUI } from "../agentruntime/source.ts";
 import { resolveCoreConfig } from "../core/config.ts";
 import { CORE_PROTOCOL_VERSION } from "../core/server.ts";
 import { current as appVersionCurrent } from "../version/version.ts";
@@ -150,6 +151,7 @@ export async function runInteractiveAction(
     version: appVersionCurrent(),
     protocolVersion: CORE_PROTOCOL_VERSION,
     config: resolveCoreConfig(settings),
+    source: SOURCE_TUI,
   });
   // A registered Core built from different code can answer nothing this client
   // asks, so it is replaced instead of blocking startup behind a manual

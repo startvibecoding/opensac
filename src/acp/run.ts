@@ -10,6 +10,7 @@ import {
 import { CORE_PROTOCOL_VERSION } from "../core/server.ts";
 import { configDir, loadSettings } from "../config/mod.ts";
 import { current as appVersionCurrent } from "../version/version.ts";
+import { SOURCE_ACP } from "../agentruntime/source.ts";
 import { ACPBridge } from "./bridge.ts";
 import { ACPBridgeClient, type BridgeCoreClient } from "./bridge_client.ts";
 import {
@@ -84,6 +85,7 @@ async function createDefaultACPCoreClient(): Promise<BridgeCoreClient> {
     version: appVersionCurrent(),
     protocolVersion: CORE_PROTOCOL_VERSION,
     config: resolveCoreConfig(settings),
+    source: SOURCE_ACP,
   });
   const discovery = await core.ensureStarted();
   if (discovery.status !== "ready") {
@@ -114,6 +116,7 @@ export function standaloneACPCoreDependencies(
         version: appVersionCurrent(),
         protocolVersion: CORE_PROTOCOL_VERSION,
         parentDir: join(configDir(), "standalone"),
+        source: SOURCE_ACP,
         ...overrides,
       });
       return new ACPBridgeClient({ core: privateCore.client });

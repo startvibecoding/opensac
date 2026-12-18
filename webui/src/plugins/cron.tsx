@@ -195,6 +195,7 @@ function CronPanel({ core }: WebuiPluginComponentProps): ReactNode {
             >
               <option value="yolo">yolo</option>
               <option value="agent">agent</option>
+              <option value="os">os</option>
             </select>
           </PluginField>
           <PluginField label="Prompt" wide>

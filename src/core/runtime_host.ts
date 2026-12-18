@@ -2179,8 +2179,15 @@ function cronJobFromInput(
   }
   if ((job.name ?? "").trim() === "") throw new Error("name is required");
   if ((job.prompt ?? "").trim() === "") throw new Error("prompt is required");
-  if (job.mode !== "" && job.mode !== "agent" && job.mode !== "yolo") {
-    throw new Error(`mode ${JSON.stringify(job.mode)} must be agent or yolo`);
+  if (
+    job.mode !== "" &&
+    job.mode !== "agent" &&
+    job.mode !== "yolo" &&
+    job.mode !== "os"
+  ) {
+    throw new Error(
+      `mode ${JSON.stringify(job.mode)} must be agent, yolo, or os`,
+    );
   }
   return normalizeJobSchedule(job);
 }
@@ -5503,7 +5510,12 @@ export async function createCoreRuntimeHost(
       const existing = sessions.get(input.sessionId);
       if (existing !== undefined) return cloneSession(existing.view);
       const record = createRecord(
-        { workDir: input.workDir ?? options.workDir },
+        {
+          workDir: input.workDir ?? options.workDir,
+          ...(input.source === undefined || input.source.trim() === ""
+            ? {}
+            : { source: input.source }),
+        },
         input.sessionId,
         true,
       );

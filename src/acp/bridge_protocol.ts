@@ -65,6 +65,10 @@ export function mapACPRequestToCore(
     case "session/load":
       return coreRequest(id, "session.open", {
         sessionId: stringValue(params.sessionId ?? params.sessionID) ?? "",
+        // Reopening through the same entry keeps its RuntimeSource; otherwise
+        // the Core falls back to the host default and an interactive ACP
+        // session would resolve an unattended run policy.
+        source: context.source,
       });
     case "session/prompt":
       return coreRequest(id, "session.prompt", {

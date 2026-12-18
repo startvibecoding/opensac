@@ -246,7 +246,7 @@ function cronFieldIsWildcard(field: string): boolean {
 /**
  * Validates a job's mode and schedule and computes its NextRun. It is the
  * canonical normalization for management surfaces that create or update jobs:
- * an empty mode defaults to yolo, only agent/yolo are accepted, and an empty
+ * an empty mode defaults to yolo, agent/yolo/os are accepted, and an empty
  * (or @once) schedule marks the job one-shot with no next run.
  *
  * Returns a new normalized job rather than mutating the input (Go mutates the
@@ -255,8 +255,8 @@ function cronFieldIsWildcard(field: string): boolean {
 export function normalizeJobSchedule(job: CronJob): CronJob {
   if (!job) throw new Error("cron job required");
   const mode = job.mode || "yolo";
-  if (mode !== "agent" && mode !== "yolo") {
-    throw new Error("mode must be agent or yolo");
+  if (mode !== "agent" && mode !== "yolo" && mode !== "os") {
+    throw new Error("mode must be agent, yolo, or os");
   }
 
   const { next, isOneShot } = parseSchedule(job.schedule ?? "", new Date());

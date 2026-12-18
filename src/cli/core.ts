@@ -58,7 +58,7 @@ import {
   type CoreServerStartFailure,
   isCoreServerStartFailure,
 } from "../core/server.ts";
-import { SOURCE_UNKNOWN } from "../agentruntime/source.ts";
+import { SOURCE_CRON, SOURCE_UNKNOWN } from "../agentruntime/source.ts";
 import { createPluginHostProvider } from "../agentruntime/plugin/bootstrap.ts";
 import { createAppearanceController } from "../agentruntime/plugin/appearance_controller.ts";
 import { createDshMarketController } from "../agentruntime/plugin/dsh_market.ts";
@@ -275,7 +275,10 @@ function createLazyProductionRuntimeHost(
     if (signal.aborted) throw new Error("cron run aborted");
     const current = runtimeHost ?? (await load());
     const session = job.sessionId
-      ? await current.openSession({ sessionId: job.sessionId })
+      ? await current.openSession({
+          sessionId: job.sessionId,
+          source: SOURCE_CRON,
+        })
       : await current.createSession({
           workDir: job.workDir ?? nodeRuntime.cwd(),
         });

@@ -1,5 +1,5 @@
 import { runtime as nodeRuntime } from "../platform/runtime.ts";
-import { assert, assertEquals } from "../compat/assert.ts";
+import { assert, assertEquals, assertThrows } from "../compat/assert.ts";
 import { closeAll } from "../db/mod.ts";
 import { KnowledgeBaseDAO } from "../dao/mod.ts";
 import {
@@ -668,3 +668,26 @@ function assertKnowledgeGraphRowCounts(
     [snapshots, chunks, fts, evidence],
   );
 }
+
+test("knowledge base rejects os mode because its roles need file tools", () => {
+  const sessionDir = nodeRuntime.makeTempDirSync({
+    prefix: "opensac-session-",
+  });
+  const rootDir = nodeRuntime.makeTempDirSync({ prefix: "opensac-root-" });
+  try {
+    assertThrows(() =>
+      createKnowledgeBase(sessionDir, {
+        name: "OS",
+        rootDir,
+        preprocessProfile: "documents",
+        provider: "",
+        model: "",
+        mode: "os",
+        schedule: "manual",
+        enabled: true,
+      }),
+    );
+  } finally {
+    closeAll();
+  }
+});

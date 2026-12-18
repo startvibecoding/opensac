@@ -24,6 +24,7 @@ export type Source = RuntimeSource;
 
 export const SOURCE_UNKNOWN: RuntimeSource = "";
 export const SOURCE_TUI: RuntimeSource = "tui";
+export const SOURCE_WEB: RuntimeSource = "web";
 export const SOURCE_WE_CHAT: RuntimeSource = "wechat";
 export const SOURCE_FEISHU: RuntimeSource = "feishu";
 export const SOURCE_ACP: RuntimeSource = "acp";
@@ -165,6 +166,7 @@ export function sourceFromSessionHeader(
 export function sourceWaitsForMembers(source: RuntimeSource): boolean {
   switch (source) {
     case SOURCE_TUI:
+    case SOURCE_WEB:
     case SOURCE_ACP:
       return true;
     default:
@@ -363,6 +365,7 @@ export function resolveSourceFromSession(
 function isKnownRequestedSource(source: RuntimeSource): boolean {
   switch (source) {
     case SOURCE_TUI:
+    case SOURCE_WEB:
     case SOURCE_WE_CHAT:
     case SOURCE_FEISHU:
     case SOURCE_ACP:

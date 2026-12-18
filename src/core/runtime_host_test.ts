@@ -445,10 +445,18 @@ test("Core-owned session identity is minted, listed, and reopens with its persis
     const manager = openByIDExact(getSessionDir(settings), session.sessionId);
     manager.appendModeChange("plan");
     await host.closeSession({ sessionId: session.sessionId });
-    const reopened = await host.openSession({ sessionId: session.sessionId });
+    const reopened = await host.openSession({
+      sessionId: session.sessionId,
+      source: SOURCE_TUI,
+    });
     assertEquals(reopened.sessionId, session.sessionId);
     assertEquals(reopened.workDir, workDir);
     assertEquals(reopened.mode, "plan");
+    assertEquals(
+      reopened.source,
+      SOURCE_TUI,
+      "an explicit open source replaces the Core host fallback",
+    );
     await host.close();
   } finally {
     await nodeRuntime.remove(workDir, { recursive: true });

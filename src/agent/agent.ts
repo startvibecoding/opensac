@@ -1503,11 +1503,7 @@ export class Agent {
 
   /** Evaluates one bash call through the Runtime step-wise classifier. */
   bashDecision(toolName: string, args: Record<string, unknown>): BashDecision {
-    if (
-      toolName !== "bash" ||
-      this.config.mode !== "agent" ||
-      this.config.bashApproval === undefined
-    ) {
+    if (toolName !== "bash" || this.config.bashApproval === undefined) {
       return {};
     }
     const command = bashCommandArg(args) ?? "";
@@ -3579,7 +3575,7 @@ export class Agent {
         return toolResult(reason, undefined, true);
       }
       const approval = this.bashDecision(tc.name, params);
-      if ((approval.blockReason ?? "") !== "") {
+      if ((approval.blockReason ?? "") !== "" && this.config.mode === "agent") {
         const reason = approval.blockReason ?? "";
         this.sendEvent(ch, {
           type: EVENT_TOOL_EXECUTION_END,
@@ -3661,25 +3657,35 @@ export class Agent {
           agentId: this.#id,
         };
         if (params["async"] === true) request["async"] = true;
-        gitAccessApproved = await this.resolveToolApproval(
-          ctx,
-          ch,
-          tc.id,
-          "git_access",
-          request,
-        );
-        if (!gitAccessApproved) {
-          const reason =
-            "Git metadata access denied; .git is protected by the sandbox";
-          this.sendEvent(ch, {
-            type: EVENT_TOOL_EXECUTION_END,
-            toolCallId: tc.id,
-            toolName: tc.name,
-            toolResult: reason,
-            toolError: new Error(reason),
-            toolExecutionState: TOOL_EXECUTION_INTERRUPTED,
-          });
-          return toolResult(reason, undefined, true);
+        if (this.config.mode !== "agent") {
+          // YOLO/OS auto-execute and have no interactive approval layer. When
+          // a sandbox is explicitly enabled, restore the workspace-writable
+          // Git behavior with the same one-shot scope a reviewer would grant;
+          // a blacklisted command still falls through to needsApproval below.
+          if (!this.needsApproval(tc.name, params, approval)) {
+            gitAccessApproved = true;
+          }
+        } else {
+          gitAccessApproved = await this.resolveToolApproval(
+            ctx,
+            ch,
+            tc.id,
+            "git_access",
+            request,
+          );
+          if (!gitAccessApproved) {
+            const reason =
+              "Git metadata access denied; .git is protected by the sandbox";
+            this.sendEvent(ch, {
+              type: EVENT_TOOL_EXECUTION_END,
+              toolCallId: tc.id,
+              toolName: tc.name,
+              toolResult: reason,
+              toolError: new Error(reason),
+              toolExecutionState: TOOL_EXECUTION_INTERRUPTED,
+            });
+            return toolResult(reason, undefined, true);
+          }
         }
       }
       if (!gitAccessApproved && this.needsApproval(tc.name, params, approval)) {

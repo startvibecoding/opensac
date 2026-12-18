@@ -141,6 +141,13 @@ export interface CoreClientOptions {
   /** Optional cancellation signal for discovery and RPC requests. */
   signal?: AbortSignal;
   /**
+   * Runtime source this client represents (for example `tui`, `cli`, `acp`).
+   * It is sent when the client transparently re-opens a session the Core
+   * reports as not resident, so the reopened session keeps its interactive or
+   * unattended policy instead of falling back to the Core host default.
+   */
+  source?: string;
+  /**
    * Ignore the conservative dead-PID shortcut and verify the endpoint
    * identity instead. Reserved for recovery/diagnostic callers that already
    * hold the Core lock.
@@ -440,6 +447,7 @@ export class CoreClient {
   readonly #takeoverWaitMs: number;
   readonly #eventSocketOpenTimeoutMs: number;
   readonly #signal?: AbortSignal;
+  readonly #source: string;
   readonly #ignoreProcessLiveness: boolean;
   readonly #wouldStopAncestor: (pid: number) => boolean | Promise<boolean>;
 
@@ -479,6 +487,8 @@ export class CoreClient {
       options.eventSocketOpenTimeoutMs,
     );
     this.#signal = options.signal;
+    this.#source =
+      typeof options.source === "string" ? options.source.trim() : "";
     this.#ignoreProcessLiveness = options.ignoreProcessLiveness === true;
     this.#wouldStopAncestor = options.wouldStopAncestor ?? isAncestorProcess;
 
@@ -750,7 +760,14 @@ export class CoreClient {
     sessionId: string,
     signal?: AbortSignal,
   ): Promise<void> {
-    await this.call(CORE_RUNTIME_METHODS.sessionOpen, { sessionId }, signal);
+    await this.call(
+      CORE_RUNTIME_METHODS.sessionOpen,
+      {
+        sessionId,
+        ...(this.#source === "" ? {} : { source: this.#source }),
+      },
+      signal,
+    );
   }
 
   async connectEvents(signal?: AbortSignal): Promise<CoreEventConnection> {

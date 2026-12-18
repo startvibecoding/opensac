@@ -61,12 +61,7 @@ export function resolveRunSandbox(
   if (manager !== undefined && manager.getActive().level() < level) {
     level = manager.getActive().level();
   }
-  if (
-    level === Level.None &&
-    (enabled ||
-      mode === MODE_AGENT ||
-      (manager !== undefined && manager.fallbackError() !== undefined))
-  ) {
+  if (level === Level.None && (enabled || mode === MODE_AGENT)) {
     level = Level.Standard;
   }
   if (level === Level.None) {

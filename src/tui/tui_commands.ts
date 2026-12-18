@@ -23,6 +23,7 @@ import {
   type Settings,
 } from "../config/settings.ts";
 import { ensureRuleFile, ruleFilePath } from "../contextfiles/contextfiles.ts";
+import { SOURCE_TUI } from "../agentruntime/source.ts";
 import {
   type TUIAgentView,
   type TUIEsmObjectiveView,
@@ -352,6 +353,7 @@ export class TuiCommands {
       const view = await this.#host.service.openSession({
         sessionId: detail.sessionId,
         workDir: detail.workDir,
+        source: SOURCE_TUI,
       });
       await this.#host.resumePersistedSession(
         detail.sessionId,

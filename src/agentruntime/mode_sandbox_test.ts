@@ -112,3 +112,28 @@ test("resolveRunSandbox agent fails closed when the backend cannot be realized",
   assert(resolved.error !== undefined);
   assert(resolved.error.message.includes("bash requires standard sandbox"));
 });
+
+test("resolveRunSandbox ignores a stale fallback error in yolo and os", () => {
+  const project = runtime.makeTempDirSync({ prefix: "opensac-run-sbx-" });
+  const settings = settingsWith({
+    enabled: false,
+    level: "none",
+    allowNetwork: false,
+  });
+  const invalidManager = createManager(project, { deniedPaths: [project] });
+  // Simulate the manager having attempted a best-effort standard sandbox once.
+  invalidManager.setLevel(Level.Standard);
+  assert(invalidManager.fallbackError() !== undefined);
+  for (const mode of [MODE_YOLO, MODE_OS]) {
+    const resolved = resolveRunSandbox(
+      mode,
+      project,
+      settings,
+      invalidManager,
+      undefined,
+      false,
+    );
+    assertEquals(resolved.sandbox.level(), Level.None);
+    assertEquals(resolved.error, undefined);
+  }
+});

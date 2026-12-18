@@ -31,6 +31,8 @@ export interface PrivateCoreOptions {
   stopTimeoutMs?: number;
   /** Bounded readiness budget for starting the private Core. */
   startTimeoutMs?: number;
+  /** Runtime source the private Core's client represents (for example `acp`). */
+  source?: string;
   /** Creates the private state directory. Defaults to a unique directory. */
   createStateDir?: (parentDir: string) => Promise<string>;
   /** Removes a stopped private Core's state directory. Defaults to remove. */
@@ -106,6 +108,9 @@ export async function startPrivateCore(
   };
   if (options.startTimeoutMs !== undefined) {
     clientOptions.startTimeoutMs = options.startTimeoutMs;
+  }
+  if (options.source !== undefined && options.source.trim() !== "") {
+    clientOptions.source = options.source.trim();
   }
   const createLauncher = options.createLauncher;
   if (createLauncher !== undefined) {

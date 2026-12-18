@@ -7,6 +7,7 @@ import {
   policyForSource,
   SOURCE_CLI,
   SOURCE_WE_CHAT,
+  SOURCE_WEB,
 } from "./source.ts";
 import {
   beforeToolCallForPolicy,
@@ -59,10 +60,12 @@ test("UnattendedPolicyInstallsHardCommandGuard", () => {
 });
 
 test("InteractiveSourceDoesNotInstallHardCommandGuard", () => {
-  const policy = policyForSource("tui", "agent");
-  const decision = evaluateToolCall(policy, "bash", { command: "rm -rf /" });
-  assertFalse(decision.block);
-  assertEquals(beforeToolCallForPolicy(policy, null), null);
+  for (const source of ["tui", SOURCE_WEB]) {
+    const policy = policyForSource(source, "agent");
+    const decision = evaluateToolCall(policy, "bash", { command: "rm -rf /" });
+    assertFalse(decision.block);
+    assertEquals(beforeToolCallForPolicy(policy, null), null);
+  }
 });
 
 test("BeforeToolCallForPolicyRunsSourcePolicyBeforeAdapterHook", () => {
@@ -130,6 +133,7 @@ test("sandboxBashApproval separates one-shot Git metadata writes", () => {
     mixed.blockReason,
     "Run Git metadata changes separately from other commands",
   );
+  assertEquals(mixed.gitAccess, true);
 });
 
 test("sandboxBashApproval escalates unknown or risky commands", () => {

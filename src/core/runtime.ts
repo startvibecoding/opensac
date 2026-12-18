@@ -40,6 +40,19 @@ export interface CoreSessionCreateInput {
   sessionId?: string;
 }
 
+/** One session-open request. */
+export interface CoreSessionOpenInput {
+  sessionId: string;
+  workDir?: string;
+  /**
+   * Runtime source of the front end opening the session. A persisted session
+   * reopened after a Core restart resolves its run policy from this identity,
+   * so an interactive TUI/WebUI open keeps interactive approval semantics
+   * instead of falling back to the Core host's unattended source.
+   */
+  source?: string;
+}
+
 /** One Runtime-materialized input resource staged before a prompt. */
 export interface CorePreparedInput {
   resourceId: string;
@@ -615,10 +628,7 @@ export interface CoreRuntimeHost {
    * session belongs to, exactly like ACP's `session/load`. A session that does
    * not belong to that directory is rejected rather than adopted under it.
    */
-  openSession(input: {
-    sessionId: string;
-    workDir?: string;
-  }): Promise<CoreSessionView>;
+  openSession(input: CoreSessionOpenInput): Promise<CoreSessionView>;
   closeSession(input: { sessionId: string }): Promise<void>;
   /** Removes one persisted session (Core-owned session lifecycle). */
   deleteSession(input: { sessionId: string }): Promise<void>;

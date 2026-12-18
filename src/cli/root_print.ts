@@ -12,6 +12,7 @@ import { CoreClient } from "../core/client.ts";
 import { resolveCoreConfig } from "../core/config.ts";
 import { CORE_PROTOCOL_VERSION } from "../core/server.ts";
 import { current as appVersionCurrent } from "../version/version.ts";
+import { SOURCE_CLI } from "../agentruntime/source.ts";
 import { createCoreClientTUIService } from "../tui/core_service.ts";
 import { tuiResumeOptions } from "./root_tui.ts";
 import { isDirectoryTarget } from "../tui/tui_session.ts";
@@ -102,6 +103,7 @@ async function openPrintService(
     version: appVersionCurrent(),
     protocolVersion: CORE_PROTOCOL_VERSION,
     config: resolveCoreConfig(deps.settings),
+    source: SOURCE_CLI,
   });
   const discovery = await core.ensureStarted();
   if (discovery.status !== "ready") {
@@ -145,7 +147,7 @@ async function openPrintSession(
       modelID: resolved.modelID,
       mode: resolved.mode,
       thinkingLevel: resolved.thinkingLevel,
-      source: "cli",
+      source: SOURCE_CLI,
       approvalPolicy: "print",
       questionPolicy: "unattended",
       ...(options.multiAgent === true
@@ -175,6 +177,7 @@ async function openPrintSession(
     return await service.openSession({
       sessionId: picked.sessionId,
       workDir,
+      source: SOURCE_CLI,
     });
   } catch (error) {
     // Only an absent target degrades to a fresh session, so a script passing a

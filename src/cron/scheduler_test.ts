@@ -331,6 +331,15 @@ test("NormalizeJobSchedule", () => {
   assert(job.oneShot === true);
   assertEquals(job.nextRun, null);
 
+  job = normalizeJobSchedule({
+    name: "n",
+    prompt: "p",
+    schedule: "@daily",
+    mode: "os",
+  });
+  assert(job.oneShot !== true);
+  assertEquals(job.mode, "os");
+
   assertThrows(() =>
     normalizeJobSchedule({ name: "n", prompt: "p", mode: "turbo" }),
   );

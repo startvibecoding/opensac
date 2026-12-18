@@ -416,6 +416,10 @@ export class CoreClient {
   async createSession(workDir: string): Promise<string> {
     const result = await this.call<{ sessionId: string }>("session.create", {
       workDir,
+      // The WebUI is an interactive projection; declaring its source keeps
+      // yolo/os runs on interactive approval semantics instead of the Core
+      // host's unattended fallback.
+      source: "web",
     });
     return result.sessionId;
   }
@@ -424,6 +428,7 @@ export class CoreClient {
   async openSession(sessionId: string, workDir?: string): Promise<void> {
     await this.call("session.open", {
       sessionId,
+      source: "web",
       ...(workDir === undefined || workDir === "" ? {} : { workDir }),
     });
   }

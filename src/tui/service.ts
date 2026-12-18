@@ -364,6 +364,7 @@ export interface TUIService {
   openSession(input: {
     sessionId: string;
     workDir?: string;
+    source?: string;
   }): Promise<TUISessionView>;
   closeSession(input: { sessionId: string }): Promise<void>;
   deleteSession(input: { sessionId: string }): Promise<void>;
@@ -917,6 +918,7 @@ export function createFakeTUIService(
     openSession(input: {
       sessionId: string;
       workDir?: string;
+      source?: string;
     }): Promise<TUISessionView> {
       // Reopening a persisted session (the production host keeps the row
       // after `closeSession`) rebinds it instead of rejecting.

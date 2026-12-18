@@ -865,6 +865,11 @@ export function validateKnowledgeBaseSpec(spec: KnowledgeBaseSpec): void {
       );
   }
   if (spec.mode === "") spec.mode = "yolo";
+  if (spec.mode === "os") {
+    throw new Error(
+      'knowledge base mode "os" is unsupported; use agent or yolo',
+    );
+  }
   if (spec.schedule === "") spec.schedule = "manual";
   if (spec.schedule.length > 128 || /[\r\n]/.test(spec.schedule)) {
     throw new Error("invalid knowledge base schedule");

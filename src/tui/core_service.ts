@@ -318,13 +318,16 @@ export function createCoreClientTUIService(
     async openSession(input: {
       sessionId: string;
       workDir?: string;
+      source?: string;
     }): Promise<TUISessionView> {
-      const raw = await client.call<unknown>(
-        CORE_RUNTIME_METHODS.sessionOpen,
-        input.workDir === undefined || input.workDir === ""
-          ? { sessionId: input.sessionId }
-          : { sessionId: input.sessionId, workDir: input.workDir },
-      );
+      const source = (input.source ?? "").trim();
+      const raw = await client.call<unknown>(CORE_RUNTIME_METHODS.sessionOpen, {
+        sessionId: input.sessionId,
+        ...(input.workDir === undefined || input.workDir === ""
+          ? {}
+          : { workDir: input.workDir }),
+        ...(source === "" ? {} : { source }),
+      });
       return toSessionView(raw, now);
     },
 

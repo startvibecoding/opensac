@@ -919,11 +919,19 @@ test("CoreRuntimeDispatcher forwards the advanced agent, delegate, ESM, and tran
 });
 
 test("session.open tolerates a blank workDir and keeps a real one", async () => {
-  const seen: Array<{ sessionId: string; workDir?: string }> = [];
+  const seen: Array<{
+    sessionId: string;
+    workDir?: string;
+    source?: string;
+  }> = [];
   const dispatcher = new CoreRuntimeDispatcher({
     host: {
       ...testHost(),
-      async openSession(input: { sessionId: string; workDir?: string }) {
+      async openSession(input: {
+        sessionId: string;
+        workDir?: string;
+        source?: string;
+      }) {
         seen.push({ ...input });
         return { sessionId: input.sessionId } as never;
       },
@@ -950,6 +958,10 @@ test("session.open tolerates a blank workDir and keeps a real one", async () => 
   // A real directory is passed through, trimmed.
   await call({ sessionId: "s-1", workDir: " /workspace/app " });
   assertEquals(seen[2], { sessionId: "s-1", workDir: "/workspace/app" });
+
+  // The opening front end's RuntimeSource is preserved for run policy.
+  await call({ sessionId: "s-1", source: " tui " });
+  assertEquals(seen[3], { sessionId: "s-1", source: "tui" });
 
   // A present non-string is still a malformed request, not an absent one.
   const before = seen.length;

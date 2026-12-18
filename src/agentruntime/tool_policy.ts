@@ -527,6 +527,7 @@ export function sandboxBashApproval(
         required: true,
         decided: true,
         blockReason: "Run Git metadata changes separately from other commands",
+        gitAccess: true,
       };
     }
     return { required, decided: true, gitAccess: true };

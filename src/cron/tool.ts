@@ -100,8 +100,9 @@ export class CronTool implements Tool {
         },
         mode: {
           type: "string",
-          description: "Agent mode for the task: agent, yolo (default: yolo)",
-          enum: ["agent", "yolo"],
+          description:
+            "Agent mode for the task: agent, yolo, os (default: yolo)",
+          enum: ["agent", "yolo", "os"],
         },
       },
       required: ["action"],
