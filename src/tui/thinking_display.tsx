@@ -58,3 +58,26 @@ export function CompactThinkingRow({
     </Text>
   );
 }
+
+/**
+ * Collapses a committed transcript thinking row to one guaranteed-single-line
+ * summary: the flattened preview plus a hidden-line count. The full reasoning
+ * stays available in the scrollable Ctrl+O details modal.
+ */
+export function collapseThinkingRow(
+  content: string,
+  prefix: string,
+  translator: Translator,
+  width: number,
+): string {
+  const flat = content.replace(/\s+/g, " ").trim();
+  if (flat === "") return truncateDisplay(prefix.trimEnd(), width, true);
+  const hidden = Math.max(content.split("\n").length - 1, 0);
+  const suffix =
+    hidden > 0 ? ` (${translator.text("thinking.more_lines", hidden)})` : "";
+  const budget = Math.max(width - displayWidth(prefix + suffix, true), 0);
+  const preview = truncateDisplay(flat, budget, true);
+  // Truncate once more against the full row so a very narrow terminal (where
+  // prefix + suffix alone overflow) still cannot wrap and desynchronize Ink.
+  return truncateDisplay(`${prefix}${preview}${suffix}`, width, true);
+}

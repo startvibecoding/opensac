@@ -25,7 +25,10 @@ import { renderHeader } from "./header.ts";
 import { type ToolResultEntry, TranscriptStore } from "./transcript_store.ts";
 import type { Translator } from "./i18n.ts";
 import { formatToolGroup, formatToolRow } from "./tool_row_format.ts";
-import { CompactThinkingRow } from "./thinking_display.tsx";
+import {
+  collapseThinkingRow,
+  CompactThinkingRow,
+} from "./thinking_display.tsx";
 import { CompactToolRow, toolCallLabel } from "./tool_execution_display.tsx";
 import { stripANSI } from "./renderutil.ts";
 import { renderMarkdown, renderStreamingMarkdown } from "./markdown.ts";
@@ -378,13 +381,19 @@ function renderRow(
     return <Text key={row.id}>{row.text}</Text>;
   }
   if (row.kind === "think") {
-    const prefix = store
-      ? storeTranslator(store).text("transcript.think_prefix")
+    // Thinking rows are collapsed by default: one dim italic preview row in
+    // the committed transcript, while the full reasoning stays scrollable in
+    // the Ctrl+O details modal.
+    const translator = store ? storeTranslator(store) : undefined;
+    const prefix = translator
+      ? translator.text("transcript.think_prefix")
       : "[think]: ";
+    const text = translator
+      ? collapseThinkingRow(row.text, prefix, translator, width)
+      : `${prefix}${row.text.replace(/\s+/g, " ").trim()}`;
     return (
       <Text key={row.id} dimColor italic>
-        {prefix}
-        {streaming ? clip(row.text, 4) : row.text}
+        {text}
       </Text>
     );
   }
