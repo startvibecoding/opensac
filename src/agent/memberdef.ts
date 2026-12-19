@@ -11,7 +11,7 @@ export interface MemberDef {
   role: string; // "lead" | "member"
   description: string;
   prompt: string; // persona system prompt, injected via SystemPromptExtra
-  mode: string; // ""|plan|agent|yolo|os
+  mode: string; // ""|legacy plan|agent|yolo|os
   tools: string[];
   maxIterations: number;
   workDir: string;

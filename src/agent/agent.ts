@@ -423,7 +423,7 @@ export interface Config {
   /** User-configured provider/vendor name (e.g. "longcat", "openai"). */
   vendor?: string;
   model?: Model;
-  /** "plan", "agent", "yolo", "os". */
+  /** Legacy read-only "plan", "agent", "yolo", or "os". */
   mode?: string;
   thinkingLevel?: ThinkingLevel;
   maxTokens?: number;

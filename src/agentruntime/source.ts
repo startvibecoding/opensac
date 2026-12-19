@@ -31,6 +31,15 @@ export const SOURCE_ACP: RuntimeSource = "acp";
 export const SOURCE_CLI: RuntimeSource = "cli";
 export const SOURCE_CRON: RuntimeSource = "cron";
 
+/**
+ * Migration bridge: legacy read-only `plan` execution mode.
+ *
+ * New callers must use the `/plan` prompt planning turn or restrict tools
+ * explicitly; this mode remains only so persisted sessions, workflow workers,
+ * and older clients keep their read-only behavior. Owner: this Runtime source
+ * and mode resolver. Removal condition: once persisted sessions and workflow
+ * definitions no longer emit `plan`, remove this mode and its mode checks.
+ */
 export const MODE_PLAN = "plan";
 export const MODE_AGENT = "agent";
 export const MODE_YOLO = "yolo";

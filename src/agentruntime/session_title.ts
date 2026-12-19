@@ -13,7 +13,11 @@ import {
 import { type Model, type ThinkingLevel } from "../provider/types.ts";
 import { type Provider } from "../provider/provider.ts";
 import { createUserMessage, type Message } from "../provider/types.ts";
-import { acquireMutation, latestSessionTitle } from "../session/mod.ts";
+import {
+  acquireMutation,
+  latestSessionTitle,
+  runtimeLeaseLost,
+} from "../session/mod.ts";
 import type { Manager as SessionManager } from "../session/manager.ts";
 import { LsTool } from "../tools/ls.ts";
 import { ReadTool } from "../tools/read.ts";
@@ -134,14 +138,16 @@ export async function generateSessionTitle(
     const header = manager.getHeader();
     const sessionId = header?.id ?? "";
     const guard =
-      sessionDir !== "" && sessionId !== ""
+      sessionDir !== "" &&
+      sessionId !== "" &&
+      runtimeLeaseLost(sessionDir, sessionId) === undefined
         ? acquireMutation(sessionDir, sessionId)
         : null;
     try {
       if (manager.getHeader() !== null && manager.getFile() !== "") {
         manager.reload();
       }
-      if ((await currentSessionTitle(manager)) !== "") return "";
+      if (currentSessionTitle(manager) !== "") return "";
       if (runtime.closed) throw new Error("agent runtime is closed");
       manager.appendSessionTitle(trimmed, "auto");
       opts.onTitle?.(trimmed);
@@ -248,7 +254,7 @@ const sessionTitleAgentPrompt = `Create the session title now. Use read or ls on
  * failure fails closed: an optional title request must not risk overwriting a
  * title whose state cannot be established.
  */
-async function currentSessionTitle(manager: SessionManager): Promise<string> {
+function currentSessionTitle(manager: SessionManager): string {
   const info = manager.getLatestSessionInfo();
   if (info !== null && info.name.trim() !== "") {
     return info.name.trim();

@@ -229,6 +229,34 @@ export class AppController {
     this.contextUsage = undefined;
   }
 
+  /**
+   * Drops every projection scoped to the current session when the front end
+   * adopts another session. Session identity is Core-owned; the controller only
+   * resets its own transcript, activity, plan, decision, and run-handle caches so
+   * nothing from the previous session can bleed into the next one.
+   */
+  resetSessionState(): void {
+    this.store.resetTranscriptState();
+    this.activities.clear();
+    this.activityManager.clear();
+    this.#thinkBlockOpen = false;
+    this.contextUsage = undefined;
+    this.#currentPlan = undefined;
+    this.#planByToolCall.clear();
+    this.#decisionDeadlines.clear();
+    this.approvalQueue.length = 0;
+    this.questionQueue.length = 0;
+    this.shownApproval = undefined;
+    this.shownQuestion = undefined;
+    this.waitingForApproval = false;
+    this.waitingForQuestion = false;
+    this.reviewingApprovals.length = 0;
+    this.isThinking = false;
+    this.runTerminalHandled = false;
+    this.#run = undefined;
+    this.#tokenSpeedMeter.reset();
+  }
+
   attachRun(run: RunHandle | undefined): void {
     this.#run = run;
     this.runTerminalHandled = false;

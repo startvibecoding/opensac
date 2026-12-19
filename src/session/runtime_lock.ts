@@ -44,34 +44,115 @@ export const runtimeHeartbeatTiming = {
 /** Raised when a Session lease is already held by another process. */
 export class RuntimeLeaseBusyError extends Error {
   override name = "RuntimeLeaseBusyError";
+  readonly sessionId: string;
+
+  constructor(sessionId = "") {
+    const id = sessionId.trim();
+    super(
+      id === "" || id === "empty" || id === "empty session id"
+        ? "session runtime lease is busy"
+        : `session ${sessionId} already has an active run`,
+    );
+    this.sessionId = sessionId;
+  }
 }
 /** Raised when the fenced owner/epoch/token no longer matches this process. */
 export class RuntimeLeaseLostError extends Error {
   override name = "RuntimeLeaseLostError";
+  readonly sessionId: string;
+
+  constructor(sessionId = "") {
+    super(
+      sessionId.trim() === ""
+        ? "session runtime lease was lost"
+        : `session ${sessionId} lost its runtime lease`,
+    );
+    this.sessionId = sessionId;
+  }
 }
 /** Raised when explicit acquisition targets a Session that does not exist. */
 export class RuntimeSessionNotFoundError extends Error {
   override name = "RuntimeSessionNotFoundError";
+  readonly sessionId: string;
+
+  constructor(sessionId = "") {
+    super(
+      sessionId.trim() === ""
+        ? "session not found"
+        : `session not found: ${sessionId}`,
+    );
+    this.sessionId = sessionId;
+  }
 }
 /** Raised when a Session already has an active durable Run. */
 export class SessionRunActiveError extends Error {
   override name = "SessionRunActiveError";
+  readonly sessionId: string;
+
+  constructor(sessionId = "") {
+    super(
+      sessionId.trim() === ""
+        ? "session already has an active run"
+        : `session ${sessionId} already has an active run`,
+    );
+    this.sessionId = sessionId;
+  }
 }
 /** Raised when a Session has an active durable Run requiring reconciliation. */
 export class SessionRecoveryRequiredError extends Error {
   override name = "SessionRecoveryRequiredError";
+  readonly sessionId: string;
+
+  constructor(sessionId = "") {
+    super(
+      sessionId.trim() === ""
+        ? "session requires run recovery"
+        : `session ${sessionId} requires run recovery`,
+    );
+    this.sessionId = sessionId;
+  }
 }
 /** Raised when recovery is requested for a Session with no active durable Run. */
 export class SessionRecoveryNotNeededError extends Error {
   override name = "SessionRecoveryNotNeededError";
+  readonly sessionId: string;
+
+  constructor(sessionId = "") {
+    super(
+      sessionId.trim() === ""
+        ? "session has no active run to recover"
+        : `session ${sessionId} has no active run to recover`,
+    );
+    this.sessionId = sessionId;
+  }
 }
 /** Raised when the lease's bound Run does not match the expected Run. */
 export class RuntimeLeaseRunMismatchError extends Error {
   override name = "RuntimeLeaseRunMismatchError";
+  readonly runId: string;
+
+  constructor(runId = "") {
+    super(
+      runId.trim() === ""
+        ? "runtime lease Run does not match"
+        : `run ${runId} does not match the active runtime lease`,
+    );
+    this.runId = runId;
+  }
 }
 /** Raised when the lease purpose does not allow the requested operation. */
 export class RuntimeLeasePurposeError extends Error {
   override name = "RuntimeLeasePurposeError";
+  readonly purpose: string;
+
+  constructor(purpose = "") {
+    super(
+      purpose === ""
+        ? "runtime lease purpose does not allow this operation"
+        : `runtime lease purpose ${purpose} does not allow this operation`,
+    );
+    this.purpose = purpose;
+  }
 }
 
 /** Describes why a process owns the Session-wide lease. */

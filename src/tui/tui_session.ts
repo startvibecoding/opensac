@@ -178,6 +178,8 @@ export class TUISession implements CommandHost {
   /** Explicit resume target from `-r` / `--session`. */
   #resumeSession = "";
   #busy = false;
+  /** Orders in-flight session config writes so only the latest applies. */
+  #configSyncSeq = 0;
   /** The front-end-neutral service owning session/run semantics. */
   readonly #service: TUIService;
   /** The Core-owned session view (set once the service session is bound). */
@@ -593,6 +595,7 @@ export class TUISession implements CommandHost {
   #syncSessionConfig(rollback?: { next: string; previous: string }): void {
     const sessionId = this.#sessionView?.sessionId;
     if (sessionId === undefined) return;
+    const seq = ++this.#configSyncSeq;
     void this.#service
       .setSessionConfig({
         sessionId,
@@ -603,11 +606,39 @@ export class TUISession implements CommandHost {
         capabilities: { multiAgent: this.#multiAgent },
       })
       .then((view) => {
+        // A session switch or a newer config write supersedes this response.
+        if (
+          this.currentSessionID() !== sessionId ||
+          seq !== this.#configSyncSeq
+        ) {
+          return;
+        }
         this.#sessionView = view;
+        if (view.providerName.trim() !== "") {
+          this.#providerName = view.providerName;
+        }
+        if (view.modelID.trim() !== "") this.#modelID = view.modelID;
+        if (view.mode.trim() !== "") this.#mode = view.mode.trim();
+        if (view.thinkingLevel.trim() !== "") {
+          this.#thinking = view.thinkingLevel;
+        }
+        if (typeof view.capabilities.multiAgent === "boolean") {
+          this.#multiAgent = view.capabilities.multiAgent;
+        }
+        this.refreshHeader();
+        this.requestRender();
       })
       .catch((error) => {
+        if (
+          this.currentSessionID() !== sessionId ||
+          seq !== this.#configSyncSeq
+        ) {
+          return;
+        }
         if (rollback !== undefined && this.#mode === rollback.next) {
           this.#mode = rollback.previous;
+          this.refreshHeader();
+          this.requestRender();
         }
         this.controller.addMessage(errorMessage(error), "error");
       });
@@ -1247,6 +1278,11 @@ export class TUISession implements CommandHost {
       reloadSettings: () => this.reloadSettings(),
       requestRender: () => this.requestRender(),
       switchSession: async (detail) => {
+        if (this.#busy) {
+          throw new Error(
+            this.translator.text("commands.running_cannot_open", "/sessions"),
+          );
+        }
         // The Core owns session identity: open it there, scoped to the
         // directory the listing found it in, and adopt the view.
         // A switched-to session is a continuation, so it reprints its stored
@@ -1255,9 +1291,13 @@ export class TUISession implements CommandHost {
         await this.resumePersistedSession(detail.sessionId, detail.workDir);
       },
       newSession: async () => {
+        if (this.#busy) {
+          throw new Error(
+            this.translator.text("commands.running_cannot_open", "/sessions"),
+          );
+        }
         // The Core mints the persisted identity; no client-side session row.
         await this.createFreshSession();
-        this.controller.store.resetTranscriptState();
       },
       deleteSession: async (id) => {
         await this.#service.deleteSession({ sessionId: id });
@@ -1753,10 +1793,34 @@ export class TUISession implements CommandHost {
 
   /** Adopts one Core-owned session view as the live session (switch/fork). */
   adoptSession(view: TUISessionView): void {
+    this.#configSyncSeq++;
     this.#sessionView = view;
     this.#workDir = view.workDir !== "" ? view.workDir : this.#workDir;
     this.#sessionTitle = (view.title ?? "").trim();
+    // The Core view is canonical for every session-scoped configuration. A
+    // resumed or switched session must not keep the previous session's local
+    // provider/model/mode/thinking/capabilities and write them back on the
+    // next config sync.
+    if (view.providerName.trim() !== "") {
+      this.#providerName = view.providerName;
+    }
+    if (view.modelID.trim() !== "") this.#modelID = view.modelID;
+    this.#mode = view.mode.trim() !== "" ? view.mode.trim() : "yolo";
+    if (view.thinkingLevel.trim() !== "") {
+      this.#thinking = view.thinkingLevel;
+    } else if (this.#settingsView !== undefined) {
+      this.#thinking = this.#settingsView.thinkingLevel;
+    }
+    if (typeof view.capabilities.multiAgent === "boolean") {
+      this.#multiAgent = view.capabilities.multiAgent;
+    }
+    this.#preparedInputs = [];
+    this.#activeRunID = "";
+    this.#esmObjective = null;
+    this.#esmActiveAgentId = "";
+    this.controller.resetSessionState();
     this.refreshHeader();
+    this.requestRender();
   }
 
   /**
@@ -1779,11 +1843,11 @@ export class TUISession implements CommandHost {
       }
       // One row naming the target and why it failed, then a usable session:
       // a bad `-r` must not leave the user with nothing.
+      await this.createFreshSession();
       this.controller.addMessage(
         `${this.translator.text("session.resume_failed", target)}: ${failure}`,
         "error",
       );
-      await this.createFreshSession();
       return;
     }
     if (this.#continueLast) {
@@ -1817,12 +1881,9 @@ export class TUISession implements CommandHost {
     // A caller that already opened the session to resolve the target passes the
     // view down rather than making the Core serve the same open twice.
     const view = resolvedView ?? (await this.#openScoped(sessionId, workDir));
+    // adoptSession adopts the canonical persisted config and resets every
+    // session-scoped projection before the durable transcript is reprinted.
     this.adoptSession(view);
-    // A persisted session mode wins; an empty one falls back to the yolo
-    // product default (the Runtime re-resolves source-forced modes).
-    this.setMode(view.mode !== "" ? view.mode : "yolo");
-    this.controller.store.resetTranscriptState();
-    this.controller.resetContextUsage();
     await this.replayDurableTranscript();
   }
 
@@ -1977,6 +2038,17 @@ export class TUISession implements CommandHost {
 
   /** Surfaces one Core-requested decision through the standard panel path. */
   #handleDecisionRequest(request: TUIDecisionRequest): void {
+    // A shared Core connection can carry decisions for another session (or a
+    // request left over from the session we just left). Never answer it with
+    // the currently selected session's identity.
+    const current = this.currentSessionID();
+    if (
+      request.sessionId !== "" &&
+      current !== "" &&
+      request.sessionId !== current
+    ) {
+      return;
+    }
     // The Runtime's deadline is recorded before the panel is built, so the
     // approval view shows the instant the Core will auto-reject at.
     this.controller.noteDecisionDeadline(request.requestId, request.expiresAt);

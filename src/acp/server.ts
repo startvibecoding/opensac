@@ -3338,6 +3338,7 @@ export class AcpServer {
       runId: runID,
       kind,
     };
+    const sessionDir = getSessionDir(this.settings);
     let source: string = SOURCE_ACP;
     const rt = this.sessionRuntime(sessionID);
     if (rt !== null && rt.runtime !== null) {
@@ -3352,13 +3353,15 @@ export class AcpServer {
         // A source conflict keeps the ACP-default source attribution.
       }
     }
-    recordDecisionEvent(new SessionRunEventSink(getSessionDir(this.settings)), {
-      request,
-      status,
-      value,
-      payload,
-      expiresAt,
-      source,
+    this.withSessionMutationLease(sessionID, () => {
+      recordDecisionEvent(new SessionRunEventSink(sessionDir), {
+        request,
+        status,
+        value,
+        payload,
+        expiresAt,
+        source,
+      });
     });
   }
 

@@ -1110,6 +1110,11 @@ export class SessionRuntime {
    */
   async setExpert(expertID: string): Promise<void> {
     this.ensureOpen();
+    if (this.execution?.active().active === true) {
+      throw new Error(
+        "expert binding cannot change while the session is running",
+      );
+    }
     const manager = this.manager;
     if (manager === undefined) {
       throw new Error("expert binding requires a session manager");

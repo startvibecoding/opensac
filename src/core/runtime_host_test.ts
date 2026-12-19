@@ -15,7 +15,10 @@ import {
 } from "../config/settings.ts";
 import { CoreSessionNotResidentError } from "./runtime_protocol.ts";
 import { openOrCreateSession } from "../agentruntime/session_lifecycle.ts";
-import { SessionRecoveryRequiredError } from "../session/mod.ts";
+import {
+  RuntimeLeaseBusyError,
+  SessionRecoveryRequiredError,
+} from "../session/mod.ts";
 import { createSQLiteCronStore } from "../cron/sqlite_store.ts";
 import { knowledgeBaseCronJobID } from "../agentruntime/knowledge_cron.ts";
 import {
@@ -55,6 +58,7 @@ import {
   streamToolCall,
 } from "../provider/types.ts";
 import { approvalReviewToolName } from "../agentruntime/approval_review.ts";
+import { checkpointToolName } from "../agent/compaction_checkpoint.ts";
 import { coreEventToAgentEvent } from "../tui/run_event_projection.ts";
 import { EVENT_TEXT_DELTA } from "../agent/events.ts";
 import { SOURCE_ACP, SOURCE_TUI } from "../agentruntime/source.ts";
@@ -2574,6 +2578,185 @@ test("production Core expert binding and fork stay Core-owned", async () => {
   });
 });
 
+test("production Core session config defaults, applies, and persists atomically", async () => {
+  await withIsolatedConfig(async () => {
+    const workDir = await nodeRuntime.makeTempDir({
+      prefix: "opensac-core-session-config-",
+    });
+    const modelA: Model = {
+      id: "model-a",
+      name: "Model A",
+      provider: "mock",
+      reasoning: false,
+      input: ["text"],
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      contextWindow: 8192,
+      maxTokens: 1024,
+    };
+    const modelB: Model = {
+      ...modelA,
+      id: "model-b",
+      name: "Model B",
+      reasoning: true,
+    };
+    const provider = new MockProvider("mock", [modelA, modelB], []);
+    try {
+      const settings = defaultSettings();
+      settings.sessionDir = join(workDir, "sessions");
+      settings.defaultMode = "agent";
+      settings.defaultThinkingLevel = "low";
+      const host = await createCoreRuntimeHost({
+        source: SOURCE_ACP,
+        workDir,
+        settings,
+        providerName: "mock",
+        modelID: modelA.id,
+        dependencies: createProductionCoreRuntimeDependencies(
+          settings,
+          (_settings, _providerName, modelID) => {
+            const model =
+              modelID === modelA.id
+                ? modelA
+                : modelID === modelB.id
+                  ? modelB
+                  : undefined;
+            if (model === undefined) {
+              throw new Error(`unknown model ${JSON.stringify(modelID)}`);
+            }
+            return { provider, model };
+          },
+        ),
+      });
+      try {
+        // A session created without an explicit mode resolves the Core-owned
+        // settings default instead of leaving an empty/mismatched mode.
+        const session = await host.createSession({ workDir });
+        assertEquals(session.mode, "agent");
+        assertEquals(session.modelID, "model-a");
+        assertEquals(session.thinkingLevel, "low");
+
+        const updated = await host.setSessionConfig({
+          sessionId: session.sessionId,
+          providerName: "mock",
+          modelID: "model-b",
+          mode: "os",
+          thinkingLevel: "high",
+        });
+        assertEquals(updated.providerName, "mock");
+        assertEquals(updated.modelID, "model-b");
+        assertEquals(updated.mode, "os");
+        assertEquals(updated.thinkingLevel, "high");
+
+        // A rejected patch must not half-apply the earlier valid fields.
+        await assertRejects(
+          () =>
+            host.setSessionConfig({
+              sessionId: session.sessionId,
+              providerName: "mock",
+              modelID: "missing-model",
+              mode: "agent",
+              thinkingLevel: "max",
+            }),
+          /unknown model/,
+        );
+        const unchanged = await host.setSessionConfig({
+          sessionId: session.sessionId,
+        });
+        assertEquals(unchanged.modelID, "model-b");
+        assertEquals(unchanged.mode, "os");
+        assertEquals(unchanged.thinkingLevel, "high");
+
+        await host.closeSession({ sessionId: session.sessionId });
+        const reopened = await host.openSession({
+          sessionId: session.sessionId,
+          source: SOURCE_TUI,
+        });
+        assertEquals(reopened.providerName, "mock");
+        assertEquals(reopened.modelID, "model-b");
+        assertEquals(reopened.mode, "os");
+        assertEquals(reopened.thinkingLevel, "high");
+      } finally {
+        await host.close();
+      }
+    } finally {
+      await nodeRuntime.remove(workDir, { recursive: true });
+      closeDatabases();
+    }
+  });
+});
+
+test("Core session config and capabilities persist after a completed run", async () => {
+  await withIsolatedConfig(async () => {
+    const workDir = await nodeRuntime.makeTempDir({
+      prefix: "opensac-core-post-run-config-",
+    });
+    const model: Model = {
+      id: "mock-model",
+      name: "Mock Model",
+      provider: "mock",
+      reasoning: false,
+      input: ["text"],
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      contextWindow: 8192,
+      maxTokens: 1024,
+    };
+    const provider = new MockProvider(
+      "mock",
+      [model],
+      [
+        { type: streamTextDelta, textDelta: "hello" },
+        { type: streamDone, stopReason: "stop" },
+      ],
+    );
+    try {
+      const settings = defaultSettings();
+      settings.sessionDir = join(workDir, "sessions");
+      const host = await createCoreRuntimeHost({
+        source: SOURCE_ACP,
+        workDir,
+        settings,
+        providerName: "mock",
+        modelID: model.id,
+        dependencies: createProductionCoreRuntimeDependencies(settings, () => ({
+          provider,
+          model,
+        })),
+      });
+      try {
+        const session = await host.createSession({ workDir });
+        const accepted = await host.prompt({
+          sessionId: session.sessionId,
+          text: "hi",
+        });
+        for await (const _event of host.subscribeRunEvents(
+          session.sessionId,
+          accepted.runId,
+        )) {
+          // drain to terminal; the run leaves a released lease tombstone
+        }
+        const updated = await host.setSessionConfig({
+          sessionId: session.sessionId,
+          mode: "os",
+          thinkingLevel: "high",
+        });
+        assertEquals(updated.mode, "os");
+        assertEquals(updated.thinkingLevel, "high");
+        const capability = await host.setSessionCapability({
+          sessionId: session.sessionId,
+          id: "browser",
+          enabled: true,
+        });
+        assertEquals(capability.browser.enabled, true);
+      } finally {
+        await host.close();
+      }
+    } finally {
+      await nodeRuntime.remove(workDir, { recursive: true });
+      closeDatabases();
+    }
+  });
+});
+
 test("production Core session mode rejects pairing OS with an expert team", async () => {
   await withIsolatedConfig(async () => {
     const workDir = await nodeRuntime.makeTempDir({
@@ -3500,8 +3683,15 @@ test("production Core compact runs as an event-only run", () =>
       "mock",
       [model],
       [
-        { type: streamTextDelta, textDelta: "summary" },
-        { type: streamDone, stopReason: "end_turn" },
+        {
+          type: streamToolCall,
+          toolCall: {
+            id: "compact-summary",
+            name: checkpointToolName,
+            arguments: JSON.stringify({ summary: "summary" }),
+          },
+        },
+        { type: streamDone, stopReason: "toolUse" },
       ],
     );
     try {
@@ -3554,6 +3744,66 @@ test("production Core compact runs as an event-only run", () =>
       assertEquals(terminal?.eventType, "run_finished");
       assertEquals(terminal?.payload.status, "completed");
       assertEquals(terminal?.payload.compact, "done");
+      await host.close();
+    } finally {
+      await nodeRuntime.remove(workDir, { recursive: true });
+    }
+  }));
+
+test("production Core compact rejects while a live run owns the session lease", () =>
+  withIsolatedConfig(async () => {
+    const workDir = await nodeRuntime.makeTempDir({
+      prefix: "opensac-core-compact-busy-",
+    });
+    const model = CORE_TEST_MODEL;
+    const provider = new SlowAbortProvider("mock", [model], []);
+    try {
+      const settings = defaultSettings();
+      settings.sessionDir = join(workDir, "sessions");
+      const host = await createCoreRuntimeHost({
+        source: SOURCE_ACP,
+        workDir,
+        settings,
+        providerName: "mock",
+        modelID: model.id,
+        dependencies: createProductionCoreRuntimeDependencies(settings, () => ({
+          provider,
+          model,
+        })),
+      });
+      const session = await host.createSession({ workDir });
+      const accepted = await host.prompt({
+        sessionId: session.sessionId,
+        text: "hi",
+      });
+      const draining = (async () => {
+        for await (const _event of host.subscribeRunEvents(
+          session.sessionId,
+          accepted.runId,
+        )) {
+          // drain
+        }
+      })();
+      await assertRejects(
+        () => host.compact({ sessionId: session.sessionId }),
+        RuntimeLeaseBusyError,
+        undefined,
+        "compaction must not reuse a live run's lease",
+      );
+      await assertRejects(
+        () =>
+          host.setExpert({
+            sessionId: session.sessionId,
+            expertId: "software-company",
+          }),
+        Error,
+        "expert binding cannot change while the session is running",
+      );
+      await host.cancelRun({
+        sessionId: session.sessionId,
+        runId: accepted.runId,
+      });
+      await draining;
       await host.close();
     } finally {
       await nodeRuntime.remove(workDir, { recursive: true });

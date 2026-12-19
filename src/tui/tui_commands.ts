@@ -358,6 +358,12 @@ export class TuiCommands {
 
   async switchSession(id: string): Promise<CommandResult> {
     const tr = this.#tr();
+    if (this.#host.busy) {
+      return {
+        message: tr.text("commands.running_cannot_open", "/sessions"),
+        error: true,
+      };
+    }
     const resolved = await this.#resolveSession(id);
     if (resolved.ambiguous === true) {
       return { message: tr.text("sessions.ambiguous_id", id), error: true };

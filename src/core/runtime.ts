@@ -466,6 +466,22 @@ export interface CoreSessionRuntime {
   rebindSource?(source: string): void;
   /** Resolves, validates, persists, and applies one session mode change. */
   setMode?(mode: string): Promise<string>;
+  /**
+   * Validates, persists, and applies one atomic session configuration patch.
+   * A rejected patch must leave both the Runtime and the persisted session
+   * unchanged, so a front end never observes a half-applied composition.
+   */
+  setConfig?(input: {
+    providerName?: string;
+    modelID?: string;
+    mode?: string;
+    thinkingLevel?: string;
+  }): Promise<{
+    providerName: string;
+    modelID: string;
+    mode: string;
+    thinkingLevel: string;
+  }>;
   /** Projects the managed agent registry (delegate/ESM sub-agents). */
   listAgents?(): Promise<CoreAgentView[]>;
   /** Destroys one managed agent and its children. */
@@ -488,7 +504,10 @@ export interface CoreSessionRuntime {
    */
   persistedSummary?(): {
     workDir?: string;
+    providerName?: string;
+    modelID?: string;
     mode?: string;
+    thinkingLevel?: string;
     title?: string;
   };
   /** Projects a newly persisted automatic title onto the live view. */

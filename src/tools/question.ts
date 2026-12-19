@@ -24,7 +24,7 @@ export interface QuestionAsker {
   ): Promise<string> | string;
 }
 
-/** Asks the user a multiple-choice question during plan mode. */
+/** Asks the user a multiple-choice question during planning or legacy plan mode. */
 export class QuestionTool implements Tool {
   // The registry argument is retained for parity with the Go constructor.
   constructor(_r: Registry) {}

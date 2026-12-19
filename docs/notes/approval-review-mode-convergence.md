@@ -50,6 +50,6 @@
 
 ## 待继续
 
-- 旧 `plan` 模式的兼容残留：`src/agentruntime/source.ts` / 持久化会话恢复测试以及 `src/acp/server.ts` 仍接受旧 `plan` 值作为兼容输入；未做破坏性删除，避免破坏既有持久化会话。
+- 旧 `plan` 模式仅作为显式迁移桥保留在 `src/agentruntime/source.ts` 的 `MODE_PLAN`（拥有者：Runtime source/mode resolver；移除条件：持久化会话与 workflow 定义不再产出 `plan` 后删除该模式及相关分支）；新调用方继续使用 `/plan` prompt 规划或显式工具白名单，不做破坏性删除以免破坏既有持久化会话。
 - 已知测试观察：`production Core compact runs as an event-only run` 在本次改动前即因 mock provider 未输出 `submit_checkpoint` 而失败，与本切片无关。
 

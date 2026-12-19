@@ -13,7 +13,7 @@ import { type Message } from "../provider/types.ts";
 
 /** The subset of Agent config the approval decision depends on. */
 export interface ApprovalConfig {
-  /** Current execution mode: "plan", "agent", "yolo", or "os". */
+  /** Current execution mode: "agent", "yolo", "os", or legacy read-only "plan". */
   mode: string;
   /** Auto-approval rules (allow.json): autoEdit, editPaths, bash rules. */
   allow?: AllowConfig;

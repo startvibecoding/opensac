@@ -57,8 +57,8 @@ export function acpToolContributions(
   const contributions: RegistryContribution[] = [
     {
       id: "acp:question-tool",
-      // The interactive question tool is exposed in plan/agent modes (see
-      // Registry.ModeTools). ACP maps it to request_permission.
+      // The interactive question tool is exposed in legacy plan and agent
+      // modes (see Registry.ModeTools). ACP maps it to request_permission.
       register(registry: Registry): void {
         registry.register(new QuestionTool(registry));
       },

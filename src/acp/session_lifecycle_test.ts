@@ -25,6 +25,7 @@ import {
 import type { ExecutionRuntime } from "../agentruntime/execution.ts";
 import { PHASE_PERSISTENCE } from "../agentruntime/error_info.ts";
 import { listAllDetailed, openByIDExact } from "../session/manager.ts";
+import { acquireMutation } from "../session/mod.ts";
 import { test } from "#testing";
 
 class SyncBuffer implements AcpServerSink {
@@ -414,6 +415,42 @@ test("decision ledger persists, replays, and terminalizes on close", () => {
   server.clearSessionDecisions(id);
   const terminal = server.loadPersistedDecisionRecords(id);
   assertEquals(terminal[terminal.length - 1].status, "cancelled");
+});
+
+test("decision ledger writes succeed after a released mutation tombstone", () => {
+  const { server, sessionDir, root } = createFixture();
+  const workA = path.join(root, "a");
+  const id = makeSession(sessionDir, workA, "sess-dec-tombstone");
+  const guard = acquireMutation(sessionDir, id);
+  guard.release();
+
+  server.persistDecisionRecord(
+    id,
+    "run-1",
+    "q1",
+    DECISION_QUESTION,
+    "pending",
+    "",
+    {
+      sessionId: id,
+      question: "Proceed?",
+      options: ["yes", "no"],
+      timeoutMs: 1000,
+    },
+  );
+  server.persistDecisionRecord(
+    id,
+    "run-1",
+    "q1",
+    DECISION_QUESTION,
+    "cancelled",
+    "",
+    { reason: "closed" },
+  );
+  const records = server.loadPersistedDecisionRecords(id);
+  assertEquals(records.length, 2);
+  assertEquals(records[0].status, "pending");
+  assertEquals(records[1].status, "cancelled");
 });
 
 test("acpFailureRPCError projects mismatch and generic envelopes", () => {

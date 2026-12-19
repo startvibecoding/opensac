@@ -234,7 +234,7 @@ execution workflow.
       ]
     });
 
-Prefer plan mode before edits, explicit rollback, and a final validation phase.
+Prefer a read-only planning pass before edits, explicit rollback, and a final validation phase.
 `,
 };
 

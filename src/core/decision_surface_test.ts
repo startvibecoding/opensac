@@ -34,6 +34,7 @@ import {
   loadDecisionRecords,
 } from "../agentruntime/decision_events.ts";
 import { SessionRunEventSink } from "../agentruntime/run_event.ts";
+import { acquireMutation } from "../session/mod.ts";
 import { type CoreRpcResponse } from "./protocol.ts";
 import { CORE_RUNTIME_METHODS } from "./runtime_protocol.ts";
 import { type CoreReverseRequest, type CoreRuntimeHost } from "./runtime.ts";
@@ -365,6 +366,54 @@ test("a pending decision whose run is gone is terminalized on session restore", 
         (record) => record.id === "question-resolved-1",
       );
       assertEquals(resolved.at(-1)?.status, "resolved");
+      await host.close();
+    } finally {
+      await nodeRuntime.remove(workDir, { recursive: true });
+    }
+  });
+});
+
+test("a released session tombstone does not block restore decision terminalization", async () => {
+  await withIsolatedConfig(async () => {
+    const workDir = await nodeRuntime.makeTempDir({
+      prefix: "opensac-core-decision-tombstone-",
+    });
+    try {
+      const settings = defaultSettings();
+      const sessionDir = settings.sessionDir ?? "";
+      const host = await startHost({ settings, workDir });
+      const session = await host.createSession({ workDir, mode: "agent" });
+      await host.closeSession({ sessionId: session.sessionId });
+      const sessionId = session.sessionId;
+      // A completed mutation leaves a released lease tombstone behind. Restore
+      // cleanup must still write the canonical decision terminal event.
+      const guard = acquireMutation(sessionDir, sessionId);
+      try {
+        recordDecisionEvent(new SessionRunEventSink(sessionDir), {
+          request: {
+            id: "approval-tombstone-1",
+            sessionId,
+            runId: "gone-run",
+            kind: "approval",
+          },
+          status: "pending",
+          value: "",
+          payload: {
+            approvalTool: "bash",
+            approvalArgs: { command: "echo hi" },
+          },
+          source: "test",
+        });
+      } finally {
+        guard.release();
+      }
+
+      await host.openSession({ sessionId, workDir });
+      assertEquals(await host.pendingDecisions({ sessionId }), []);
+      const records = loadDecisionRecords(sessionDir, sessionId).filter(
+        (record) => record.id === "approval-tombstone-1",
+      );
+      assertEquals(records.at(-1)?.status, "cancelled");
       await host.close();
     } finally {
       await nodeRuntime.remove(workDir, { recursive: true });

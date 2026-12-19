@@ -169,7 +169,7 @@ import {
   validateEnvName,
 } from "../config/env.ts";
 import {
-  currentRuntimeLeaseBinding,
+  acquireMutation,
   DeliveryOperationAbsentError,
   generateID,
   getDeliveryOperation,
@@ -179,8 +179,13 @@ import {
   openByIDExact,
   reopenFailedDeliveryOperation,
   type RuntimeLeaseGuard,
+  runtimeLeaseLost,
 } from "../session/mod.ts";
-import { acquireExecutionAdmission } from "../agentruntime/execution_admission.ts";
+import {
+  acquireExecutionAdmission,
+  acquireSessionMutation,
+} from "../agentruntime/execution_admission.ts";
+import { getActiveDurableRun } from "../agentruntime/run_queries.ts";
 import { inspectSessionExecutions } from "../agentruntime/execution.ts";
 import { RecoveryCoordinator } from "../agentruntime/recovery_coordinator.ts";
 import { deliveryFailureRetryable } from "../agentruntime/delivery_coordinator.ts";
@@ -192,9 +197,11 @@ import {
 } from "../agentruntime/knowledgebase.ts";
 import {
   MODE_OS,
+  MODE_YOLO,
   resolveUnattendedMode,
   SOURCE_ACP,
 } from "../agentruntime/source.ts";
+import { validateThinkingLevel } from "../agentruntime/session_options.ts";
 import {
   clientsForSettings,
   createLocalIndex,
@@ -3736,40 +3743,75 @@ function terminalizeUnrecoverableDecisions(
   activeRunId: string,
 ): void {
   if (sessionDir === "" || sessionId === "") return;
+  // A still-active durable Run owns its decision ledger: leave it to the live
+  // loop or the shared recovery path instead of racing a mutation lease.
+  const active =
+    activeRunId.trim() !== ""
+      ? activeRunId.trim()
+      : (getActiveDurableRun(sessionDir, sessionId)?.id ?? "");
+  if (active !== "") return;
   const records = loadRunDecisionRecords(sessionDir, sessionId, "");
   const now = new Date();
   const pending = replayDecisionsAt(records, now);
-  const sink = new SessionRunEventSink(sessionDir);
-  for (const record of expiredDecisions(records, now)) {
-    recordDecisionEvent(sink, {
-      request: {
-        id: record.id,
-        sessionId,
-        runId: record.runId,
-        kind: record.kind,
-      },
-      status: "timed_out",
-      value: "",
-      payload: { reason: "decision expired while the session was offline" },
-      source: decisionSourceRuntime,
-    });
-  }
-  for (const record of pending.values()) {
-    if (record.runId === activeRunId && activeRunId !== "") continue;
-    recordDecisionEvent(sink, {
-      request: {
-        id: record.id,
-        sessionId,
-        runId: record.runId,
-        kind: record.kind,
-      },
-      status: "cancelled",
-      value: "",
-      payload: {
-        reason: "decision execution was not recoverable after session restore",
-      },
-      source: decisionSourceRuntime,
-    });
+  const expired = expiredDecisions(records, now);
+  if (expired.length === 0 && pending.size === 0) return;
+  withRuntimeMutationLease(sessionDir, sessionId, () => {
+    const sink = new SessionRunEventSink(sessionDir);
+    for (const record of expired) {
+      recordDecisionEvent(sink, {
+        request: {
+          id: record.id,
+          sessionId,
+          runId: record.runId,
+          kind: record.kind,
+        },
+        status: "timed_out",
+        value: "",
+        payload: { reason: "decision expired while the session was offline" },
+        source: decisionSourceRuntime,
+      });
+    }
+    for (const record of pending.values()) {
+      if (record.runId === active && active !== "") continue;
+      recordDecisionEvent(sink, {
+        request: {
+          id: record.id,
+          sessionId,
+          runId: record.runId,
+          kind: record.kind,
+        },
+        status: "cancelled",
+        value: "",
+        payload: {
+          reason:
+            "decision execution was not recoverable after session restore",
+        },
+        source: decisionSourceRuntime,
+      });
+    }
+  });
+}
+
+/**
+ * Runs one synchronous session metadata write under the shared Runtime lease.
+ * A local lease already authorizes this process; otherwise a short mutation
+ * lease is acquired and released. Protected writes require this after a prior
+ * lease release left the fencing tombstone in the session database.
+ */
+function withRuntimeMutationLease<T>(
+  sessionDir: string,
+  sessionId: string,
+  mutate: () => T,
+): T {
+  const dir = sessionDir.trim();
+  const id = sessionId.trim();
+  if (dir === "" || id === "") return mutate();
+  if (runtimeLeaseLost(dir, id) !== undefined) return mutate();
+  const guard = acquireMutation(dir, id);
+  try {
+    return mutate();
+  } finally {
+    guard.release();
   }
 }
 
@@ -3778,11 +3820,15 @@ class ProductionCoreSessionRuntime implements CoreSessionRuntime {
   readonly #settings: Settings;
   readonly #workDir: string;
   #source: string;
-  readonly #providerName: string;
-  readonly #modelID: string;
+  #providerName: string;
+  #modelID: string;
   #mode: string;
+  readonly #defaultMode: string;
   readonly #explicitMode: boolean;
-  readonly #thinkingLevel: string;
+  readonly #explicitProvider: boolean;
+  readonly #explicitModel: boolean;
+  readonly #explicitThinking: boolean;
+  #thinkingLevel: string;
   readonly #providerFactory: typeof createProvider;
   #pluginHost?: PluginLoader;
   readonly #pluginHostProvider: PluginHostProvider | undefined;
@@ -3794,6 +3840,7 @@ class ProductionCoreSessionRuntime implements CoreSessionRuntime {
   readonly #approvalPolicy: string;
   readonly #questionPolicy: string;
   #manager: Manager | undefined;
+  #bindingsLoaded = false;
   #runtime: SessionRuntime | undefined;
   readonly #activeSkills = new Map<string, boolean>();
   /** Lazily-built shared AgentManager (delegate tool + ESM role agents). */
@@ -3842,12 +3889,21 @@ class ProductionCoreSessionRuntime implements CoreSessionRuntime {
     this.#settings = input.settings;
     this.#workDir = input.workDir;
     this.#source = input.source;
-    this.#providerName = input.providerName;
-    this.#modelID = input.modelID;
+    this.#providerName = input.providerName.trim();
+    this.#modelID = input.modelID.trim();
     this.#explicitMode = (input.mode ?? "").trim() !== "";
-    this.#mode = input.mode ?? input.settings.defaultMode ?? "yolo";
-    this.#thinkingLevel =
-      input.thinkingLevel ?? input.settings.defaultThinkingLevel ?? "";
+    this.#explicitProvider = this.#providerName !== "";
+    this.#explicitModel = this.#modelID !== "";
+    this.#explicitThinking = (input.thinkingLevel ?? "").trim() !== "";
+    this.#defaultMode = (input.settings.defaultMode ?? "").trim();
+    this.#mode = this.#explicitMode
+      ? (input.mode ?? "").trim()
+      : this.#defaultMode !== ""
+        ? this.#defaultMode
+        : MODE_YOLO;
+    this.#thinkingLevel = this.#explicitThinking
+      ? (input.thinkingLevel ?? "").trim()
+      : (input.settings.defaultThinkingLevel ?? "").trim();
     this.#multiAgentEnabled = input.capabilities?.multiAgent === true;
     this.#approvalPolicy =
       (input.approvalPolicy ?? "").trim() !== ""
@@ -3879,7 +3935,50 @@ class ProductionCoreSessionRuntime implements CoreSessionRuntime {
           id: this.sessionId,
         });
     this.#manager = manager;
+    if (!this.#bindingsLoaded) {
+      this.#bindingsLoaded = true;
+      this.#loadPersistedBindings(manager);
+    }
     return manager;
+  }
+
+  /**
+   * Loads the newest persisted session configuration once. Reopening an
+   * existing session uses the persisted model, mode, and thinking level as the
+   * canonical binding so the view, Runtime, and run records cannot disagree.
+   */
+  #loadPersistedBindings(manager: Manager): void {
+    const modelChange = manager.getLatestModelChange();
+    if (
+      (this.#openExisting || !this.#explicitProvider) &&
+      modelChange !== null &&
+      modelChange.provider.trim() !== ""
+    ) {
+      this.#providerName = modelChange.provider.trim();
+    }
+    if (
+      (this.#openExisting || !this.#explicitModel) &&
+      modelChange !== null &&
+      modelChange.modelId.trim() !== ""
+    ) {
+      this.#modelID = modelChange.modelId.trim();
+    }
+    const modeChange = manager.getLatestModeChange();
+    if (
+      (this.#openExisting || !this.#explicitMode) &&
+      modeChange !== null &&
+      modeChange.mode.trim() !== ""
+    ) {
+      this.#mode = modeChange.mode.trim();
+    }
+    const thinkingChange = manager.getLatestThinkingLevelChange();
+    if (
+      (this.#openExisting || !this.#explicitThinking) &&
+      thinkingChange !== null &&
+      thinkingChange.thinkingLevel.trim() !== ""
+    ) {
+      this.#thinkingLevel = thinkingChange.thinkingLevel.trim();
+    }
   }
 
   /**
@@ -3892,14 +3991,27 @@ class ProductionCoreSessionRuntime implements CoreSessionRuntime {
     this.#titleListener = listener;
   }
 
-  persistedSummary(): { workDir?: string; mode?: string; title?: string } {
+  persistedSummary(): {
+    workDir?: string;
+    providerName?: string;
+    modelID?: string;
+    mode?: string;
+    thinkingLevel?: string;
+    title?: string;
+  } {
     const manager = this.#ensureManager();
     const header = manager.getHeader();
-    const mode = manager.getLatestModeChange()?.mode ?? "";
     const title = manager.getLatestSessionInfo()?.name.trim() ?? "";
     return {
       workDir: header?.cwd ?? this.#workDir,
-      ...(mode.trim() === "" ? {} : { mode }),
+      ...(this.#providerName === ""
+        ? {}
+        : { providerName: this.#providerName }),
+      ...(this.#modelID === "" ? {} : { modelID: this.#modelID }),
+      ...(this.#mode.trim() === "" ? {} : { mode: this.#mode }),
+      ...(this.#thinkingLevel.trim() === ""
+        ? {}
+        : { thinkingLevel: this.#thinkingLevel }),
       ...(title === "" ? {} : { title }),
     };
   }
@@ -4019,15 +4131,233 @@ class ProductionCoreSessionRuntime implements CoreSessionRuntime {
       pluginHost,
     });
     runtime.setDecisions(new DecisionService());
-    if (!this.#explicitMode) {
-      const persistedMode = manager.getLatestModeChange();
-      if (persistedMode !== null && persistedMode.mode.trim() !== "") {
-        this.#mode = runtime.resolvePolicy("", persistedMode.mode, "yolo").mode;
-      }
-    }
-    runtime.mode = this.#mode;
+    const effectiveMode = runtime.resolvePolicy(
+      this.#mode,
+      "",
+      this.#defaultMode,
+    ).mode;
+    this.#mode = effectiveMode;
+    runtime.mode = effectiveMode;
+    this.#configureRuntimeSession(runtime);
     this.#runtime = runtime;
     return { manager, runtime };
+  }
+
+  /**
+   * Mirrors the canonical session bindings into the live SessionRuntime. A
+   * session with no configured provider still opens: execution resolves the
+   * provider later through the same factory and reports its failure there.
+   */
+  #configureRuntimeSession(runtime: SessionRuntime): void {
+    if (this.#providerName === "" || this.#modelID === "") return;
+    try {
+      const created = this.#providerFactory(
+        this.#settings,
+        this.#providerName,
+        this.#modelID,
+        { requireModel: true },
+      );
+      runtime.configureSession(
+        created.provider,
+        this.#providerName,
+        created.model,
+        this.#mode,
+        this.#thinkingLevel,
+      );
+      this.#mode = runtime.mode;
+    } catch {
+      // Opening/configuring a session must not fail because a provider is not
+      // currently configured; the first execution reports the real cause.
+    }
+  }
+
+  /**
+   * Runs one session metadata/config persistence mutation under the shared
+   * Runtime lease. A locally held lease already authorizes this process (the
+   * common case while a run or title write is active); otherwise a short
+   * mutation lease is taken and released, leaving the durable tombstone the
+   * write fence expects.
+   */
+  async #withSessionMutation<T>(
+    manager: Manager,
+    mutate: () => T | Promise<T>,
+  ): Promise<T> {
+    const sessionDir = manager.getSessionDir();
+    if (sessionDir.trim() === "" || this.sessionId.trim() === "") {
+      return await mutate();
+    }
+    if (runtimeLeaseLost(sessionDir, this.sessionId) !== undefined) {
+      return await mutate();
+    }
+    const guard = await acquireSessionMutation(
+      undefined,
+      sessionDir,
+      this.sessionId,
+    );
+    try {
+      return await mutate();
+    } finally {
+      guard.release();
+    }
+  }
+
+  /**
+   * Validates and applies one complete session configuration patch. Nothing is
+   * mutated or persisted until every requested field has been validated, so a
+   * rejected switch (for example OS with an expert team) cannot leave a
+   * half-updated view or runtime.
+   */
+  async setConfig(input: {
+    providerName?: string;
+    modelID?: string;
+    mode?: string;
+    thinkingLevel?: string;
+  }): Promise<{
+    providerName: string;
+    modelID: string;
+    mode: string;
+    thinkingLevel: string;
+  }> {
+    const { manager, runtime } = await this.#ensureRuntime();
+    return await this.#withSessionMutation(manager, () => {
+      // Re-read persisted state under the mutation lease so a write from
+      // another front end is not overwritten with a stale manager cursor.
+      manager.reload();
+      const persistedModel = manager.getLatestModelChange();
+      if (persistedModel !== null) {
+        if (persistedModel.provider.trim() !== "") {
+          this.#providerName = persistedModel.provider.trim();
+        }
+        if (persistedModel.modelId.trim() !== "") {
+          this.#modelID = persistedModel.modelId.trim();
+        }
+      }
+      const persistedModeEntry = manager.getLatestModeChange();
+      if (
+        persistedModeEntry !== null &&
+        persistedModeEntry.mode.trim() !== ""
+      ) {
+        this.#mode = persistedModeEntry.mode.trim();
+      }
+      const persistedThinking = manager.getLatestThinkingLevelChange();
+      if (
+        persistedThinking !== null &&
+        persistedThinking.thinkingLevel.trim() !== ""
+      ) {
+        this.#thinkingLevel = persistedThinking.thinkingLevel.trim();
+      }
+      const nextProvider =
+        input.providerName === undefined
+          ? this.#providerName
+          : input.providerName.trim();
+      const nextModelID =
+        input.modelID === undefined ? this.#modelID : input.modelID.trim();
+      const nextModeInput = input.mode === undefined ? "" : input.mode.trim();
+      const nextMode = runtime.resolvePolicy(
+        this.#mode,
+        nextModeInput,
+        this.#defaultMode,
+      ).mode;
+      const nextThinking =
+        input.thinkingLevel === undefined
+          ? this.#thinkingLevel
+          : input.thinkingLevel.trim();
+      if (input.thinkingLevel !== undefined && nextThinking !== "") {
+        validateThinkingLevel(nextThinking);
+      }
+      const binding = runtime.expertState().binding;
+      if (nextMode === MODE_OS && binding !== null && binding.team) {
+        throw new Error(
+          "OS mode only supports bash and cannot run an expert team",
+        );
+      }
+      const providerChanged = nextProvider !== this.#providerName;
+      const modelChanged = nextModelID !== this.#modelID;
+      const providerBound = nextProvider !== "" && nextModelID !== "";
+      const runtimeBindingStale =
+        providerBound &&
+        (runtime.provider === null ||
+          runtime.model === null ||
+          runtime.providerName !== nextProvider ||
+          runtime.model.id !== nextModelID);
+      let created:
+        | {
+            provider: import("../provider/provider.ts").Provider;
+            model: import("../provider/types.ts").Model;
+          }
+        | undefined;
+      if (
+        providerBound &&
+        (providerChanged || modelChanged || runtimeBindingStale)
+      ) {
+        try {
+          created = this.#providerFactory(
+            this.#settings,
+            nextProvider,
+            nextModelID,
+            { requireModel: true },
+          );
+        } catch (error) {
+          // A stale external provider binding must not block unrelated local
+          // changes such as mode, but an explicit provider/model switch must
+          // fail before anything is applied or persisted.
+          if (providerChanged || modelChanged) throw error;
+        }
+      }
+      // Apply to the Runtime before recording persistence; all fallible checks
+      // have completed above.
+      if (created !== undefined) {
+        runtime.configureSession(
+          created.provider,
+          nextProvider,
+          created.model,
+          nextMode,
+          nextThinking,
+        );
+      } else {
+        if (providerChanged || modelChanged || runtimeBindingStale) {
+          runtime.provider = null;
+          runtime.model = null;
+          runtime.providerName = nextProvider;
+        }
+        runtime.mode = nextMode;
+        runtime.thinkingLevel = nextThinking;
+      }
+      const persistedMode = runtime.mode;
+      if (
+        input.mode !== undefined &&
+        manager.getLatestModeChange()?.mode !== persistedMode
+      ) {
+        manager.appendModeChange(persistedMode);
+      }
+      if (
+        (providerChanged || modelChanged) &&
+        nextProvider !== "" &&
+        nextModelID !== "" &&
+        (manager.getLatestModelChange()?.provider !== nextProvider ||
+          manager.getLatestModelChange()?.modelId !== nextModelID)
+      ) {
+        manager.appendModelChange(nextProvider, nextModelID);
+      }
+      if (
+        input.thinkingLevel !== undefined &&
+        nextThinking !== "" &&
+        manager.getLatestThinkingLevelChange()?.thinkingLevel !== nextThinking
+      ) {
+        manager.appendThinkingLevelChange(nextThinking);
+      }
+      this.#providerName = nextProvider;
+      this.#modelID = nextModelID;
+      this.#mode = persistedMode;
+      this.#thinkingLevel =
+        created !== undefined ? runtime.thinkingLevel : nextThinking;
+      return {
+        providerName: this.#providerName,
+        modelID: this.#modelID,
+        mode: this.#mode,
+        thinkingLevel: this.#thinkingLevel,
+      };
+    });
   }
 
   /**
@@ -4045,19 +4375,26 @@ class ProductionCoreSessionRuntime implements CoreSessionRuntime {
   /** Resolves, validates, persists, and applies one session mode change. */
   async setMode(mode: string): Promise<string> {
     const { manager, runtime } = await this.#ensureRuntime();
-    const resolved = runtime.resolvePolicy(runtime.mode, mode, "yolo").mode;
-    const binding = runtime.expertState().binding;
-    if (resolved === MODE_OS && binding !== null && binding.team) {
-      throw new Error(
-        "OS mode only supports bash and cannot run an expert team",
-      );
-    }
-    if (manager.getLatestModeChange()?.mode !== resolved) {
-      manager.appendModeChange(resolved);
-    }
-    runtime.mode = resolved;
-    this.#mode = resolved;
-    return this.#mode;
+    return await this.#withSessionMutation(manager, () => {
+      manager.reload();
+      const resolved = runtime.resolvePolicy(
+        runtime.mode,
+        mode,
+        this.#defaultMode,
+      ).mode;
+      const binding = runtime.expertState().binding;
+      if (resolved === MODE_OS && binding !== null && binding.team) {
+        throw new Error(
+          "OS mode only supports bash and cannot run an expert team",
+        );
+      }
+      if (manager.getLatestModeChange()?.mode !== resolved) {
+        manager.appendModeChange(resolved);
+      }
+      runtime.mode = resolved;
+      this.#mode = resolved;
+      return this.#mode;
+    });
   }
 
   async setSkillActive(input: {
@@ -4215,8 +4552,10 @@ class ProductionCoreSessionRuntime implements CoreSessionRuntime {
   }
 
   async setExpert(expertId: string): Promise<void> {
-    const { runtime } = await this.#ensureRuntime();
-    await runtime.setExpert(expertId);
+    const { manager, runtime } = await this.#ensureRuntime();
+    await this.#withSessionMutation(manager, async () => {
+      await runtime.setExpert(expertId);
+    });
   }
 
   // --- Managed agents (delegate tool + ESM role agents) ---------------------
@@ -4283,8 +4622,10 @@ class ProductionCoreSessionRuntime implements CoreSessionRuntime {
     id: string;
     enabled: boolean;
   }): Promise<CoreCapabilityView> {
-    const { runtime } = await this.#ensureRuntime();
-    runtime.setCapabilityOption(input.id, input.enabled);
+    const { manager, runtime } = await this.#ensureRuntime();
+    await this.#withSessionMutation(manager, () => {
+      runtime.setCapabilityOption(input.id, input.enabled);
+    });
     return await this.capabilityView();
   }
 
@@ -4536,7 +4877,7 @@ class ProductionCoreSessionRuntime implements CoreSessionRuntime {
   // --- Conversation compaction ----------------------------------------------
 
   async compact(): Promise<CorePromptExecution> {
-    const { runtime } = await this.#ensureRuntime();
+    const { manager, runtime } = await this.#ensureRuntime();
     const created = this.#providerFactory(
       this.#settings,
       this.#providerName,
@@ -4545,88 +4886,108 @@ class ProductionCoreSessionRuntime implements CoreSessionRuntime {
     );
     const runId = `compact_${generateID()}`;
     const sessionId = this.sessionId;
+    const sessionDir = manager.getSessionDir();
+    // Compaction writes the persisted compaction entry, which is fenced by the
+    // shared Runtime lease just like any other execution-path write. A live run
+    // (or another compaction) owns this lease, so admission fails fast instead
+    // of reusing a lease that belongs to that execution.
+    const admission = await acquireExecutionAdmission(
+      undefined,
+      sessionDir,
+      sessionId,
+    );
     // Compaction hydrates the persisted conversation onto a fresh agent; it is
     // an event-only run (no durable conversation turn) exactly like the
     // in-process compaction it replaces.
-    const agent = runtime.buildAgent({
-      provider: created.provider,
-      providerName: this.#providerName,
-      model: created.model,
-      settings: this.#settings,
-      allow: loadAllow(),
-      mode: this.#mode,
-      thinkingLevel: normalizeThinkingLevel(this.#thinkingLevel),
-      extraContext: runtime.extraContext,
-      ruleContent: runtime.ruleContent,
-      hydrateHistory: true,
-    });
+    let agent: ReturnType<SessionRuntime["buildAgent"]>;
+    try {
+      agent = runtime.buildAgent({
+        provider: created.provider,
+        providerName: this.#providerName,
+        model: created.model,
+        settings: this.#settings,
+        allow: loadAllow(),
+        mode: this.#mode,
+        thinkingLevel: normalizeThinkingLevel(this.#thinkingLevel),
+        extraContext: runtime.extraContext,
+        ruleContent: runtime.ruleContent,
+        hydrateHistory: true,
+      });
+    } catch (error) {
+      admission.release();
+      throw error;
+    }
     const events = (async function* () {
-      if (!agent.canForceCompact()) {
-        yield {
-          sessionId,
-          runId,
-          sequence: 0,
-          eventType: "run_finished",
-          payload: { status: "completed", compact: "skipped" },
-          terminal: true,
-        };
-        return;
-      }
-      const queue = new AsyncEventQueue<QueuedCoreEvent>();
-      const compactDone = (async () => {
-        try {
-          const error = await agent.compact(
-            createRunContext(),
-            (ev) => {
-              const shared = fromAgentEvent(ev);
-              queue.push({
-                eventType: "agent_event",
-                payload: {
-                  ...shared.payload,
-                  agentEvent: serializeAgentEvent(ev),
-                },
-              });
-              return true;
-            },
-            true,
-          );
-          if (error !== undefined && error !== null) {
-            queue.push({
-              eventType: "run_finished",
-              payload: { status: "failed", error: error.message },
-              terminal: true,
-            });
-          } else {
-            queue.push({
-              eventType: "run_finished",
-              payload: { status: "completed", compact: "done" },
-              terminal: true,
-            });
-          }
-        } catch (error) {
-          queue.push({
+      try {
+        if (!agent.canForceCompact()) {
+          yield {
+            sessionId,
+            runId,
+            sequence: 0,
             eventType: "run_finished",
-            payload: {
-              status: "failed",
-              error: error instanceof Error ? error.message : String(error),
-            },
+            payload: { status: "completed", compact: "skipped" },
             terminal: true,
-          });
-        } finally {
-          queue.close();
+          };
+          return;
         }
-      })();
-      for await (const item of queue.stream()) {
-        yield {
-          sessionId,
-          runId,
-          sequence: 0,
-          eventType: item.eventType,
-          payload: item.payload,
-          terminal: item.terminal === true,
-        };
+        const queue = new AsyncEventQueue<QueuedCoreEvent>();
+        const compactDone = (async () => {
+          try {
+            const error = await agent.compact(
+              createRunContext(),
+              (ev) => {
+                const shared = fromAgentEvent(ev);
+                queue.push({
+                  eventType: "agent_event",
+                  payload: {
+                    ...shared.payload,
+                    agentEvent: serializeAgentEvent(ev),
+                  },
+                });
+                return true;
+              },
+              true,
+            );
+            if (error !== undefined && error !== null) {
+              queue.push({
+                eventType: "run_finished",
+                payload: { status: "failed", error: error.message },
+                terminal: true,
+              });
+            } else {
+              queue.push({
+                eventType: "run_finished",
+                payload: { status: "completed", compact: "done" },
+                terminal: true,
+              });
+            }
+          } catch (error) {
+            queue.push({
+              eventType: "run_finished",
+              payload: {
+                status: "failed",
+                error: error instanceof Error ? error.message : String(error),
+              },
+              terminal: true,
+            });
+          } finally {
+            queue.close();
+          }
+        })();
+        for await (const item of queue.stream()) {
+          yield {
+            sessionId,
+            runId,
+            sequence: 0,
+            eventType: item.eventType,
+            payload: item.payload,
+            terminal: item.terminal === true,
+          };
+        }
+        await compactDone;
+      } finally {
+        admission.release();
       }
-      await compactDone;
     })();
     return { runId, agentId: agent.id(), events };
   }
@@ -4636,16 +4997,19 @@ class ProductionCoreSessionRuntime implements CoreSessionRuntime {
     const sessionDir = manager.getSessionDir();
     // The Runtime ownership fence revalidates a held execution lease before
     // any side effect. Acquire this run's admission here — the run-begin
-    // transaction binds it to the run — unless the caller already holds this
-    // session's lease (cron and knowledge-index runs wrap the call).
+    // transaction binds it to the run. A live run or another admitted
+    // operation already owns the session lease and must fail admission instead
+    // of letting this run rebind that lease to a different Run.
+    //
     // The admission wrapper reconciles a durable Run orphaned by an earlier
     // Core process through the shared lease-first recovery path, then retries,
     // so a restart surfaces a real recovery result instead of a raw
     // recovery-required error.
-    const admission =
-      currentRuntimeLeaseBinding(sessionDir, this.sessionId) === null
-        ? await acquireExecutionAdmission(undefined, sessionDir, this.sessionId)
-        : null;
+    const admission = await acquireExecutionAdmission(
+      undefined,
+      sessionDir,
+      this.sessionId,
+    );
     try {
       return await this.#promptOwned(input, manager, runtime, admission);
     } catch (error) {
@@ -5687,6 +6051,27 @@ export async function createCoreRuntimeHost(
     })();
   };
 
+  /**
+   * Waits for runs whose terminal event was already published to finish their
+   * stream cleanup (including the execution-admission release) before a new
+   * run or compaction acquires the session lease. A still-running run is not
+   * awaited here: its admission must reject the competing operation promptly.
+   */
+  const waitForTerminalRunDrains = async (
+    record: SessionRecord,
+  ): Promise<void> => {
+    for (;;) {
+      const terminalDrains = [...record.streamingRuns].filter((runId) => {
+        const run = record.runs.get(runId);
+        return run !== undefined && run.status !== "running";
+      });
+      if (terminalDrains.length === 0) return;
+      await Promise.all(
+        terminalDrains.map((runId) => waitForRunDrain(record, runId)),
+      );
+    }
+  };
+
   const createRecord = (
     input: CoreSessionCreateInput,
     sessionId = "",
@@ -5748,11 +6133,32 @@ export async function createCoreRuntimeHost(
       view.workDir = persisted.workDir;
     }
     if (
+      persisted?.providerName !== undefined &&
+      persisted.providerName.trim() !== "" &&
+      (input.providerName ?? "").trim() === ""
+    ) {
+      view.providerName = persisted.providerName;
+    }
+    if (
+      persisted?.modelID !== undefined &&
+      persisted.modelID.trim() !== "" &&
+      (input.modelID ?? "").trim() === ""
+    ) {
+      view.modelID = persisted.modelID;
+    }
+    if (
       persisted?.mode !== undefined &&
       persisted.mode.trim() !== "" &&
       (input.mode ?? "").trim() === ""
     ) {
       view.mode = persisted.mode;
+    }
+    if (
+      persisted?.thinkingLevel !== undefined &&
+      persisted.thinkingLevel.trim() !== "" &&
+      (input.thinkingLevel ?? "").trim() === ""
+    ) {
+      view.thinkingLevel = persisted.thinkingLevel;
     }
     if (persisted?.title !== undefined && persisted.title.trim() !== "") {
       view.title = persisted.title;
@@ -5941,6 +6347,9 @@ export async function createCoreRuntimeHost(
       const record = sessions.get(input.sessionId);
       if (record !== undefined) {
         await record.runtime.close();
+        for (const runId of [...record.streamingRuns]) {
+          await waitForRunDrain(record, runId);
+        }
         sessions.delete(input.sessionId);
       }
       // Deleting is Core-owned even when the session was never opened here.
@@ -5966,6 +6375,7 @@ export async function createCoreRuntimeHost(
 
     async prompt(input: CorePromptInput) {
       const record = requireSession(input.sessionId);
+      await waitForTerminalRunDrains(record);
       const accepted = await record.runtime.prompt(input);
       const timestamp = now();
       const run: CoreRunView = {
@@ -6173,18 +6583,38 @@ export async function createCoreRuntimeHost(
     async setSessionConfig(input) {
       await Promise.resolve();
       const record = requireSession(input.sessionId);
-      if (input.providerName !== undefined) {
-        record.view.providerName = input.providerName;
-      }
-      if (input.modelID !== undefined) record.view.modelID = input.modelID;
-      if (input.mode !== undefined) {
-        record.view.mode =
-          record.runtime.setMode === undefined
-            ? input.mode
-            : await record.runtime.setMode(input.mode);
-      }
-      if (input.thinkingLevel !== undefined) {
-        record.view.thinkingLevel = input.thinkingLevel;
+      if (record.runtime.setConfig !== undefined) {
+        const updated = await record.runtime.setConfig({
+          ...(input.providerName === undefined
+            ? {}
+            : { providerName: input.providerName }),
+          ...(input.modelID === undefined ? {} : { modelID: input.modelID }),
+          ...(input.mode === undefined ? {} : { mode: input.mode }),
+          ...(input.thinkingLevel === undefined
+            ? {}
+            : { thinkingLevel: input.thinkingLevel }),
+        });
+        record.view.providerName = updated.providerName;
+        record.view.modelID = updated.modelID;
+        record.view.mode = updated.mode;
+        record.view.thinkingLevel = updated.thinkingLevel;
+      } else {
+        // Lightweight test runtimes keep the legacy per-field contract, but
+        // the view is committed only after every fallible field succeeds.
+        const nextMode =
+          input.mode === undefined
+            ? record.view.mode
+            : record.runtime.setMode === undefined
+              ? input.mode
+              : await record.runtime.setMode(input.mode);
+        if (input.providerName !== undefined) {
+          record.view.providerName = input.providerName;
+        }
+        if (input.modelID !== undefined) record.view.modelID = input.modelID;
+        if (input.mode !== undefined) record.view.mode = nextMode;
+        if (input.thinkingLevel !== undefined) {
+          record.view.thinkingLevel = input.thinkingLevel;
+        }
       }
       if (input.capabilities !== undefined) {
         record.view.capabilities = { ...input.capabilities };
@@ -6633,6 +7063,7 @@ export async function createCoreRuntimeHost(
           "conversation compaction is not available in the Core Runtime",
         );
       }
+      await waitForTerminalRunDrains(record);
       const execution = await runCompact.call(record.runtime);
       const timestamp = now();
       const run: CoreRunView = {

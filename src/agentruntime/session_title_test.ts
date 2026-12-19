@@ -13,6 +13,7 @@ import {
   type StreamEvent,
 } from "../provider/mod.ts";
 import { createManager } from "../session/manager.ts";
+import { acquireExecutionAdmission } from "../session/mod.ts";
 import { closeDatabases } from "../session/root_db.ts";
 import { createNoneSandbox } from "../sandbox/none.ts";
 import { createRegistry } from "../tools/tool.ts";
@@ -170,6 +171,50 @@ test("GenerateSessionTitleUsesTransientToolCallAgent", async () => {
     assertEquals(provider.params.length, 2);
     assertEquals(manager.getLatestSessionInfo()?.name, name);
   } finally {
+    runtime.close();
+    closeDatabases();
+  }
+});
+
+test("GenerateSessionTitleReusesTheLocalActiveLease", async () => {
+  const { manager, runtime } = await titleFixture();
+  const sessionId = manager.getHeader()?.id ?? "";
+  assert(sessionId !== "", "fixture must create a session header");
+  const guard = acquireExecutionAdmission(manager.getSessionDir(), sessionId);
+  try {
+    manager.appendMessage(createUserMessage("给正在运行的会话生成标题"));
+    const model = testModel();
+    const provider = new ScriptedProvider(
+      [model],
+      [
+        [
+          { type: streamStart },
+          {
+            type: streamToolCall,
+            toolCall: {
+              id: "title-call",
+              name: sessionTitleToolName,
+              arguments: JSON.stringify({ title: "会话标题" }),
+            },
+          },
+          { type: streamDone, stopReason: "toolUse" },
+        ],
+        [
+          { type: streamStart },
+          { type: streamTextDelta, textDelta: "done" },
+          { type: streamDone, stopReason: "stop" },
+        ],
+      ],
+    );
+    const name = await runtime.generateSessionTitle(undefined, {
+      provider,
+      providerName: "scripted",
+      model,
+    });
+    assertEquals(name, "会话标题");
+    assertEquals(manager.getLatestSessionInfo()?.name, "会话标题");
+  } finally {
+    guard.release();
     runtime.close();
     closeDatabases();
   }

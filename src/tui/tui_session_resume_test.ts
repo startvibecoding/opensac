@@ -607,3 +607,181 @@ test("setMode rolls back the local mode when Core rejects the change", async () 
     guard.restore();
   }
 });
+
+test("setMode adopts the canonical config returned by Core", async () => {
+  const guard = isolateConfigDir();
+  try {
+    const service = createFakeTUIService();
+    const session = newSession(service);
+    await session.start();
+    const original = service.setSessionConfig.bind(service);
+    service.setSessionConfig = async (input) => {
+      const view = await original(input);
+      return { ...view, mode: "plan" };
+    };
+    session.setMode("agent");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assertEquals(session.mode, "plan");
+    await session.close();
+  } finally {
+    guard.restore();
+  }
+});
+
+test("a superseded config sync response cannot overwrite the latest mode", async () => {
+  const guard = isolateConfigDir();
+  try {
+    const service = createFakeTUIService();
+    const session = newSession(service);
+    await session.start();
+    const original = service.setSessionConfig.bind(service);
+    let releaseFirst: (() => void) | undefined;
+    service.setSessionConfig = async (input) => {
+      const view = await original(input);
+      const snapshot = { ...view, capabilities: { ...view.capabilities } };
+      if (input.mode === "agent") {
+        await new Promise<void>((resolve) => {
+          releaseFirst = resolve;
+        });
+      }
+      return snapshot;
+    };
+    session.setMode("agent");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    session.setMode("os");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assertEquals(session.mode, "os");
+    releaseFirst?.();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assertEquals(session.mode, "os");
+    await session.close();
+  } finally {
+    guard.restore();
+  }
+});
+
+test("switching sessions adopts canonical config without rewriting it", async () => {
+  const guard = isolateConfigDir();
+  try {
+    const service = createFakeTUIService();
+    const target = await service.createSession({
+      workDir: "/project",
+      providerName: "target-provider",
+      modelID: "target-model",
+      mode: "os",
+      thinkingLevel: "high",
+      capabilities: { multiAgent: true },
+    });
+    const syncs: unknown[] = [];
+    const original = service.setSessionConfig.bind(service);
+    service.setSessionConfig = (input) => {
+      syncs.push(input);
+      return original(input);
+    };
+
+    const session = newSession(service);
+    await session.start();
+    const ownId = session.currentSessionID();
+    const switched = await session.switchSession(target.sessionId);
+    assertEquals(switched.error, undefined, JSON.stringify(switched));
+    assertEquals(session.currentSessionID(), target.sessionId);
+    assertEquals(session.providerName, "target-provider");
+    assertEquals(session.modelID, "target-model");
+    assertEquals(session.mode, "os");
+    assertEquals(session.thinkingLevel, "high");
+    assertEquals(session.multiAgent, true);
+    assertEquals(
+      syncs.length,
+      0,
+      "adopting a session must not write the previous session's config back",
+    );
+
+    await session.switchSession(ownId);
+    assertEquals(session.currentSessionID(), ownId);
+    assertEquals(session.providerName, "test-provider");
+    assertEquals(session.modelID, "test-model");
+    assertEquals(session.mode, "yolo");
+    await session.close();
+  } finally {
+    guard.restore();
+  }
+});
+
+test("a stale config sync cannot overwrite the newly adopted session", async () => {
+  const guard = isolateConfigDir();
+  try {
+    const service = createFakeTUIService();
+    const target = await service.createSession({
+      workDir: "/project",
+      providerName: "target-provider",
+      modelID: "target-model",
+      mode: "os",
+    });
+    const session = newSession(service);
+    await session.start();
+    const firstId = session.currentSessionID();
+    const original = service.setSessionConfig.bind(service);
+    let release: (() => void) | undefined;
+    service.setSessionConfig = async (input) => {
+      const view = await original(input);
+      if (input.sessionId !== firstId) return view;
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return view;
+    };
+    session.setMode("agent");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await session.resumePersistedSession(target.sessionId, "/project");
+    assertEquals(session.currentSessionID(), target.sessionId);
+    release?.();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assertEquals(
+      session.currentSessionID(),
+      target.sessionId,
+      "the late response belongs to the session we left",
+    );
+    assertEquals(session.mode, "os");
+    assertEquals(session.modelID, "target-model");
+    await session.close();
+  } finally {
+    guard.restore();
+  }
+});
+
+test("session switch resets session-scoped decisions and ignores foreign ones", async () => {
+  const guard = isolateConfigDir();
+  try {
+    const service = createFakeTUIService();
+    const target = await service.createSession({
+      workDir: "/project",
+      providerName: "target-provider",
+      modelID: "target-model",
+    });
+    const session = newSession(service);
+    await session.start();
+    const firstId = session.currentSessionID();
+    service.requestDecision({
+      sessionId: firstId,
+      runId: "run-1",
+      requestId: "ap-first",
+      kind: "approval",
+      toolName: "write",
+    });
+    assertEquals(session.controller.shownApproval?.approvalID, "ap-first");
+    await session.resumePersistedSession(target.sessionId, "/project");
+    assertEquals(session.controller.shownApproval, undefined);
+    assertEquals(session.controller.approvalQueue.length, 0);
+    service.requestDecision({
+      sessionId: "another-session",
+      runId: "run-other",
+      requestId: "ap-other",
+      kind: "approval",
+      toolName: "write",
+    });
+    assertEquals(session.controller.shownApproval, undefined);
+    await session.close();
+  } finally {
+    guard.restore();
+  }
+});
